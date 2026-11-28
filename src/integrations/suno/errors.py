@@ -12,9 +12,11 @@ answer; they are the same family because the client resolves them the same way.
 
 from __future__ import annotations
 
-from typing import ClassVar
-
-from src.core.external_oauth import ProviderInvalidGrantError, ProviderUnauthorizedError
+from src.core.external_providers import (
+    ExternalProviderError,
+    ProviderInvalidGrantError,
+    ProviderUnauthorizedError,
+)
 
 __all__ = [
     "InvalidSunoCursor",
@@ -43,20 +45,12 @@ DEFAULT_RATE_LIMIT_RETRY_AFTER_S = 60
 CONFIRM_CREDIT_FIELD = "confirm_download_credit"
 
 
-class SunoError(Exception):
+class SunoError(ExternalProviderError):
     """Base of every Suno failure."""
 
-    code: ClassVar[str] = "suno_unavailable"
-    status_code: ClassVar[int] = 503
-    message: ClassVar[str] = "Suno is not available right now; try again later."
-
-    def __init__(
-        self, *, detail: dict[str, object] | None = None, retry_after: int | None = None
-    ) -> None:
-        super().__init__(self.code)
-        self.detail = detail
-        self.retry_after = retry_after
-        """Seconds for the ``Retry-After`` header; ``None`` sends none."""
+    code = "suno_unavailable"
+    status_code = 503
+    message = "Suno is not available right now; try again later."
 
 
 class SunoUnavailable(SunoError):

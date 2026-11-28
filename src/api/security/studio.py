@@ -18,7 +18,13 @@ if TYPE_CHECKING:
 
     from src.core.product import ProductConfig
 
-__all__ = ["STUDIO_FEATURE", "studio_chat_guard", "studio_feature_guard", "studio_runs_guard"]
+__all__ = [
+    "STUDIO_FEATURE",
+    "studio_chat_guard",
+    "studio_feature_guard",
+    "studio_runs_guard",
+    "suno_link_guard",
+]
 
 STUDIO_FEATURE: Final = "studio"
 
@@ -61,6 +67,25 @@ async def studio_runs_guard(
         NotFoundException: Planner runs are disabled.
     """
     if not get_settings().studio_runs_enabled:
+        raise NotFoundException()
+
+
+async def suno_link_guard(
+    _connection: ASGIConnection[Any, Any, Any, Any], _handler: BaseRouteHandler
+) -> None:
+    """Raise 404 unless the Suno link is served (``SUNO_LINK_ENABLED`` and ``STUDIO_ENABLED``).
+
+    Runs after :func:`studio_feature_guard` (which also checks the product) and before
+    ``auth_guard``, so a disabled link is as invisible as a disabled studio.
+
+    Args:
+        _connection: ASGI connection (unused).
+        _handler: Route handler (unused).
+
+    Raises:
+        NotFoundException: The Suno link is disabled.
+    """
+    if not get_settings().suno_link_active:
         raise NotFoundException()
 
 

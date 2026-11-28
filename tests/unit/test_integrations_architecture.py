@@ -72,7 +72,7 @@ def test_the_allow_list_refuses_every_app_layer() -> None:
     """Guards the test above against allowing too much."""
     for module in ("src.studio", "src.api.services", "src.db.models", "src.workers", "pydantic"):
         assert not _allowed(module), module
-    for module in ("src.core.external_oauth", "src.integrations.suno.port", "asyncio", "httpx"):
+    for module in ("src.core.external_providers", "src.integrations.suno.port", "asyncio", "httpx"):
         assert _allowed(module), module
 
 

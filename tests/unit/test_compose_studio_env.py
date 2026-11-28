@@ -50,8 +50,35 @@ _STUDIO_VARS = (
     "XAI_API_KEY",
     "MODEL_STUDIO_API_KEY",
 )
-_JSON_VARS = ("LLM_MODELS", "STUDIO_LLM_MODEL_BY_KIND", "STUDIO_CHAT_MODEL_BY_PRODUCT")
-_KILL_SWITCHES = ("STUDIO_ENABLED", "STUDIO_RUNS_ENABLED", "STUDIO_CHAT_ENABLED")
+_SUNO_VARS = (
+    "SUNO_LINK_ENABLED",
+    "SUNO_CLIENT_ID",
+    "SUNO_CLIENT_SECRET",
+    "SUNO_REDIRECT_URI",
+    "SUNO_DOWNLOAD_HOST_SUFFIXES",
+    "SUNO_DOWNLOAD_FORMAT",
+    "SUNO_HTTP_TIMEOUT_SECONDS",
+    "SUNO_IMPORTS_PER_USER_PER_HOUR",
+    "SUNO_AUTH_SERVER_METADATA_URL",
+    "SUNO_RESOURCE",
+    "SUNO_API_BASE_URL",
+    "SUNO_SCOPES",
+    "EXTERNAL_TOKEN_KEYS",
+    "EXTERNAL_TOKEN_ACTIVE_KEY",
+)
+_STUDIO_VARS += _SUNO_VARS
+_JSON_VARS = (
+    "LLM_MODELS",
+    "STUDIO_LLM_MODEL_BY_KIND",
+    "STUDIO_CHAT_MODEL_BY_PRODUCT",
+    "EXTERNAL_TOKEN_KEYS",
+)
+_KILL_SWITCHES = (
+    "STUDIO_ENABLED",
+    "STUDIO_RUNS_ENABLED",
+    "STUDIO_CHAT_ENABLED",
+    "SUNO_LINK_ENABLED",
+)
 
 _NESTED = re.compile(r"^\$\{([A-Z][A-Z0-9_]*):-(.*)\}$")
 # An innermost `${NAME}` / `${NAME:-x}` / `${NAME-x}` / `${NAME:?x}` with no braces inside.
@@ -166,6 +193,23 @@ def test_compose_defaults_load_and_keep_the_chat_on_grok(
     assert settings.studio_memory_draft_model == "grok"
     assert settings.llm_default_model == "grok"
     assert not settings.studio_enabled
+
+
+@pytest.mark.parametrize("compose_path", _COMPOSE_FILES, ids=lambda p: p.name)
+def test_every_suno_compose_default_is_the_settings_default(
+    compose_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A non-blank code default must be repeated in compose: a blank value would override it."""
+    expected = hermetic_settings()
+    defaults = compose_defaults(compose_path)
+    for name in _SUNO_VARS:
+        monkeypatch.setenv(name, defaults[name].strip('"'))
+
+    loaded = hermetic_settings()
+
+    for name in _SUNO_VARS:
+        field = name.lower()
+        assert getattr(loaded, field) == getattr(expected, field), name
 
 
 def test_memory_draft_model_follows_the_chat_model() -> None:

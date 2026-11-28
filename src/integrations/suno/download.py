@@ -26,7 +26,7 @@ from src.integrations.suno.errors import SunoUnavailable
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-__all__ = ["SunoDownloadFetcher", "parse_host_suffixes"]
+__all__ = ["DOWNLOAD_DEADLINE_S", "SunoDownloadFetcher"]
 
 logger = structlog.get_logger(__name__)
 
@@ -35,17 +35,6 @@ _REDIRECT_STATUSES: Final = frozenset({301, 302, 303, 307, 308})
 DOWNLOAD_DEADLINE_S: Final = 300.0
 """Wall-clock budget of one fetch, redirects included: the client's timeout bounds each read,
 not a body that keeps trickling."""
-
-
-def parse_host_suffixes(raw: str) -> tuple[str, ...]:
-    """``SUNO_DOWNLOAD_HOST_SUFFIXES`` as normalized host names (comma-separated).
-
-    A leading dot and a trailing dot are dropped, and names are lower-cased; blank entries are
-    ignored.
-    """
-    return tuple(
-        suffix for suffix in (part.strip().strip(".").lower() for part in raw.split(",")) if suffix
-    )
 
 
 class _Refused(Exception):
@@ -68,7 +57,7 @@ class SunoDownloadFetcher:
     ) -> None:
         """Args:
         http: A client of its own (no cookies, no redirect following, no default auth).
-        host_suffixes: Normalized host suffixes (:func:`parse_host_suffixes`); none admits
+        host_suffixes: Normalized host suffixes (``src.core.host_suffixes``); none admits
             nothing.
         deadline_s: Wall-clock budget of one fetch.
         """

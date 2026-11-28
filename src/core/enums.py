@@ -1005,6 +1005,41 @@ class OAuthErrorCode(StrEnum):
 
 
 # ---------------------------------------------------------------------------
+# Connected external accounts (src/api/services/external_accounts)
+# ---------------------------------------------------------------------------
+
+
+class ExternalProvider(StrEnum):
+    """A third-party service a user can connect their own account of.
+
+    The CHECK on ``external_account_links.provider`` is generated from this enum; the value also
+    prefixes the provider's error codes (``suno_not_connected``).
+    """
+
+    SUNO = "suno"
+
+
+class ExternalLinkStatus(StrEnum):
+    """Whether a connected account's tokens still work (CHECK on ``external_account_links``)."""
+
+    ACTIVE = "active"
+    REAUTH_REQUIRED = "reauth_required"
+    """The provider refused the refresh token: the user has to connect again."""
+
+
+class SunoLinkErrorCode(StrEnum):
+    """``#suno_error=`` of the redirect that ends a failed Suno connect flow."""
+
+    INVALID_STATE = "invalid_state"
+    BINDING_MISMATCH = "binding_mismatch"
+    ACCESS_DENIED = "access_denied"
+    SCOPE_DENIED = "suno_scope_denied"
+    ACCOUNT_INACTIVE = "account_inactive"
+    UNAVAILABLE = "suno_unavailable"
+    INTERNAL_ERROR = "internal_error"
+
+
+# ---------------------------------------------------------------------------
 # Media Project Studio (src/studio) — values are wire-stable and CHECK-constrained
 # ---------------------------------------------------------------------------
 

@@ -15,6 +15,7 @@ from .billing import (
     TokenAccount,
     TokenTransaction,
 )
+from .external_account import ExternalAccountLink
 from .feedback import FeedbackReport
 from .generation_model import GenerationModel
 from .gpu_session import GpuSession
@@ -71,6 +72,7 @@ __all__ = [
     "AdminTelegramLink",
     "Base",
     "EmailVerificationToken",
+    "ExternalAccountLink",
     "FeedbackReport",
     "GenerationJob",
     "GenerationJobSource",

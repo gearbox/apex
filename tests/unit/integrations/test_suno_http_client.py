@@ -17,7 +17,7 @@ import httpx
 import pytest
 from structlog.testing import capture_logs
 
-from src.core.external_oauth import ProviderUnauthorizedError
+from src.core.external_providers import ProviderUnauthorizedError
 from src.integrations.suno.errors import (
     SunoAccessNotEnabled,
     SunoDownloadNotAllowed,

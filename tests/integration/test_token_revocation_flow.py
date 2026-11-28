@@ -334,6 +334,8 @@ class TestDeactivateAccountRevokesAccessTokens:
             user_service=user_service,
             product_config=VEX_CONFIG,
             request_context=TEST_REQUEST_CONTEXT,
+            session=AsyncMock(),
+            external_account_closure=AsyncMock(),
         )
         assert delete_account_response.headers["Clear-Site-Data"] == '"cache", "storage"'
 

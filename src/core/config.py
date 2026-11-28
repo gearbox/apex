@@ -22,6 +22,7 @@ from src.core.constants import (
     validate_dev_ref_is_route_safe,
 )
 from src.core.enums import GitHubAuthMode, StudioRunKind, WorkerMode
+from src.core.host_suffixes import is_host_suffix, parse_host_suffixes
 from src.core.llm_models import (
     LlmModelEntry,
     LlmRegistryError,
@@ -56,6 +57,9 @@ _INSECURE_JWT_DEFAULTS: frozenset[str] = frozenset(
     }
 )
 _MIN_JWT_SECRET_BYTES = 32
+_EXTERNAL_TOKEN_KEY_BYTES = 32
+# external_account_links.key_id is VARCHAR(32).
+_EXTERNAL_KEY_ID_MAX = 32
 
 
 def _empty_string_to_none(value: object) -> object:
@@ -1163,6 +1167,84 @@ class Settings(BaseSettings):
         ge=1,
         le=120,
         description="How long shutdown waits for in-flight replies to be failed and refunded.",
+    )
+
+    # -------------------------------------------------------------------------
+    # Suno link (a user's own suno.com account) - see docs/CONFIGURATION.md
+    # -------------------------------------------------------------------------
+    suno_link_enabled: bool = Field(
+        default=False,
+        description=(
+            "Kill switch of the Suno link (env SUNO_LINK_ENABLED). When false every Suno route "
+            "answers 404. Only has effect together with STUDIO_ENABLED. When true, startup fails "
+            "unless the SUNO_* and EXTERNAL_TOKEN_* settings are complete."
+        ),
+    )
+    suno_client_id: str = Field(
+        default="", description="OAuth client id of this environment's registration with Suno."
+    )
+    suno_client_secret: SecretStr = Field(
+        default=SecretStr(""), description="The registration's client secret. Never logged."
+    )
+    suno_redirect_uri: str = Field(
+        default="",
+        description=(
+            "The callback registered with Suno, exactly, e.g. "
+            "https://staging.synthara.app/v1/integrations/suno/callback (https)."
+        ),
+    )
+    suno_auth_server_metadata_url: str = Field(
+        default=(
+            "https://studio-api-prod.suno.com/.well-known/oauth-authorization-server"
+            "/api/v2/external/oauth"
+        ),
+        description="Suno's OAuth discovery document (RFC 8414). Read lazily, cached 24 h.",
+    )
+    suno_resource: str = Field(
+        default="https://api.suno.com/mcp",
+        description="OAuth resource indicator; it yields a token for api.suno.com.",
+    )
+    suno_api_base_url: str = Field(
+        default="https://api.suno.com/v0", description="Base URL of Suno's REST API."
+    )
+    suno_scopes: str = Field(
+        default="api:v0 library:read download offline_access",
+        description="Scopes requested when a user connects. The callback needs library:read and "
+        "download among the granted ones.",
+    )
+    suno_download_format: Literal["mp3", "wav"] = Field(
+        default="mp3",
+        description="Format asked for on import; wav is larger and AUDIO_UPLOAD_MAX_MB still "
+        "applies.",
+    )
+    suno_download_host_suffixes: str = Field(
+        default="",
+        description=(
+            "Comma-separated host suffixes a Suno download URL (and every redirect) may use, e.g. "
+            "the host of the URL the spike's download returned. Required when the link is on."
+        ),
+    )
+    suno_http_timeout_seconds: float = Field(
+        default=20.0, gt=0, le=120, description="Timeout of each request to Suno."
+    )
+    suno_imports_per_user_per_hour: int = Field(
+        default=30,
+        ge=1,
+        description=(
+            "Song imports one user may have accepted per rolling hour, counted in the database "
+            "from the studio usage ledger (429 suno_import_limit)."
+        ),
+    )
+    external_token_keys: Annotated[dict[str, SecretStr], *JsonFromEnv] = Field(
+        default_factory=dict,
+        description=(
+            "Key ring of the tokens of connected accounts (env EXTERNAL_TOKEN_KEYS, a JSON "
+            "object): key id (1-32 characters) -> base64 of 32 random bytes. Keep every key a "
+            "stored token still uses."
+        ),
+    )
+    external_token_active_key: str = Field(
+        default="", description="The EXTERNAL_TOKEN_KEYS id new tokens are encrypted with."
     )
 
     # -------------------------------------------------------------------------
@@ -2413,6 +2495,69 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def validate_suno_link(self) -> "Settings":
+        """Fail loud on an incomplete Suno link - before the first user connects.
+
+        Checked only when the link is served (``SUNO_LINK_ENABLED`` and ``STUDIO_ENABLED``), so a
+        disabled feature never blocks boot. No network call is made here: discovery is lazy.
+        Messages name the setting and never a value.
+        """
+        if not self.suno_link_active:
+            return self
+        if not self.suno_client_id.strip():
+            raise ValueError("suno_client_id must be set when suno_link_enabled is on")
+        if not self.suno_client_secret.get_secret_value().strip():
+            raise ValueError("suno_client_secret must be set when suno_link_enabled is on")
+        for name in ("suno_redirect_uri", "suno_auth_server_metadata_url", "suno_api_base_url"):
+            parsed = urlparse(getattr(self, name))
+            if parsed.scheme != "https" or not parsed.netloc or parsed.fragment:
+                raise ValueError(
+                    f"{name} must be an absolute https URL when suno_link_enabled is on"
+                )
+        suffixes = parse_host_suffixes(self.suno_download_host_suffixes)
+        if not suffixes:
+            raise ValueError("suno_download_host_suffixes must be set when suno_link_enabled is on")
+        if not all(is_host_suffix(suffix) for suffix in suffixes):
+            raise ValueError(
+                "suno_download_host_suffixes must list host names of at least two labels "
+                "(no scheme, port, path or wildcard)"
+            )
+        self.external_token_key_ring()
+        if self.redis_url is None:
+            raise ValueError(
+                "redis_url must be set when suno_link_enabled is on (the connect flow's "
+                "single-use state)"
+            )
+        return self
+
+    def external_token_key_ring(self) -> dict[str, bytes]:
+        """``EXTERNAL_TOKEN_KEYS`` decoded, checked together with the active key id.
+
+        Raises:
+            ValueError: The ring is empty, a key id is empty or longer than 32 characters, a key
+                is not base64 of exactly 32 bytes, or the active key id is not in the ring.
+                Messages name the setting and never an id or a key.
+        """
+        if not self.external_token_keys:
+            raise ValueError("external_token_keys must hold at least one key")
+        ring: dict[str, bytes] = {}
+        for key_id, encoded in self.external_token_keys.items():
+            if not 1 <= len(key_id) <= _EXTERNAL_KEY_ID_MAX:
+                raise ValueError("external_token_keys: every key id must be 1-32 characters")
+            try:
+                key = base64.b64decode(encoded.get_secret_value(), validate=True)
+            except (binascii.Error, ValueError):
+                key = b""
+            if len(key) != _EXTERNAL_TOKEN_KEY_BYTES:
+                raise ValueError(
+                    "external_token_keys: every key must be base64 of exactly 32 bytes"
+                )
+            ring[key_id] = key
+        if self.external_token_active_key not in ring:
+            raise ValueError("external_token_active_key must name a key of external_token_keys")
+        return ring
+
+    @model_validator(mode="after")
     def validate_billing_pricing_tiers(self) -> "Settings":
         """Fail loud on a malformed top-up pricing config.
 
@@ -2525,6 +2670,14 @@ class Settings(BaseSettings):
         Gates the chat routes, the chat task supervisor and the sweep worker.
         """
         return self.studio_enabled and self.studio_chat_enabled
+
+    @property
+    def suno_link_active(self) -> bool:
+        """Whether the Suno link is served: the studio **and** the link's switch are on.
+
+        The routes also need the product's ``studio`` feature, which the studio guard checks.
+        """
+        return self.studio_enabled and self.suno_link_enabled
 
     @property
     def studio_chat_model_key_default(self) -> str:

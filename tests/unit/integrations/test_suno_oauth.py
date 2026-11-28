@@ -13,7 +13,7 @@ import httpx
 import pytest
 from structlog.testing import capture_logs
 
-from src.core.external_oauth import ProviderInvalidGrantError
+from src.core.external_providers import ProviderInvalidGrantError
 from src.integrations.suno.errors import SunoInvalidGrant, SunoUnavailable
 from src.integrations.suno.oauth import METADATA_TTL_S, SunoOAuthClient
 from src.integrations.suno.transport import build_suno_http_client

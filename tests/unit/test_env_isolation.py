@@ -26,15 +26,12 @@ _COMPOSE_FILES = (
     _REPO_ROOT / "docker-compose.yml",
     _REPO_ROOT / "docker-compose.portainer-staging.yml",
 )
-_STUDIO_OR_LLM = re.compile(r"^(STUDIO|LLM)_")
+_SCRUBBED = re.compile(r"^(STUDIO|LLM|SUNO|EXTERNAL_TOKEN)_")
 
 
 def test_the_scrub_list_is_what_the_compose_files_forward() -> None:
     forwarded = {
-        name
-        for path in _COMPOSE_FILES
-        for name in compose_defaults(path)
-        if _STUDIO_OR_LLM.match(name)
+        name for path in _COMPOSE_FILES for name in compose_defaults(path) if _SCRUBBED.match(name)
     }
 
     assert forwarded == set(COMPOSE_FORWARDED_ENV)

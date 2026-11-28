@@ -1,9 +1,13 @@
-"""Suno link: the usage ledger is no longer LLM-only.
+"""Suno link: connected external accounts, and a usage ledger that is no longer LLM-only.
 
 Revision ID: 064
 Revises: 063
 Create Date: 2026-11-28 12:00:00.000000
 
+* ``external_account_links`` - a user's own account at a third-party service (see
+  ``src/db/models/external_account.py``): one row per user, product and provider, with both tokens
+  as AES-256-GCM ciphertext under a named key, and ``active`` / ``reauth_required``. There is no
+  column for the provider's user id.
 * ``studio_llm_usage`` is renamed to ``studio_usage``, with its primary key, its foreign key, its
   window index and its CHECK, and the CHECK gains ``suno_import`` (the hourly limit of Suno song
   imports counts the same append-only ledger). A pure rename: no row changes.
@@ -11,12 +15,15 @@ Create Date: 2026-11-28 12:00:00.000000
 The names and kinds are spelled out here because a migration never imports ``src``.
 
 Downgrade restores the old names and CHECK. It first deletes the ``suno_import`` ledger rows, which
-the old CHECK would refuse: the ledger only ever matters for one hour.
+the old CHECK would refuse: the ledger only ever matters for one hour. It drops
+``external_account_links``: **the stored tokens are lost** and every user has to connect again,
+which is acceptable for a downgrade (the previous code has no use for them).
 """
 
 from collections.abc import Sequence
 
 import sqlalchemy as sa
+from sqlalchemy.dialects import postgresql
 
 from alembic import op
 
@@ -33,8 +40,43 @@ _LEDGER_CONSTRAINTS = (
 )
 
 
+_TS = sa.DateTime(timezone=True)
+_NOW = sa.text("CURRENT_TIMESTAMP")
+_UUID = postgresql.UUID(as_uuid=True)
+
+
 def upgrade() -> None:
     """Upgrade database schema."""
+    # -- connected external accounts -----------------------------------------------------------
+    op.create_table(
+        "external_account_links",
+        sa.Column("id", _UUID, nullable=False),
+        sa.Column("user_id", _UUID, nullable=False),
+        sa.Column("product_id", sa.String(32), nullable=False),
+        sa.Column("provider", sa.String(16), nullable=False),
+        sa.Column("scopes", sa.Text(), nullable=False),
+        sa.Column("access_token_enc", sa.LargeBinary(), nullable=False),
+        sa.Column("refresh_token_enc", sa.LargeBinary(), nullable=False),
+        sa.Column("access_expires_at", _TS, nullable=False),
+        sa.Column("key_id", sa.String(32), nullable=False),
+        sa.Column("status", sa.String(16), nullable=False),
+        sa.Column("created_at", _TS, server_default=_NOW, nullable=False),
+        sa.Column("updated_at", _TS, server_default=_NOW, nullable=False),
+        sa.PrimaryKeyConstraint("id"),
+        sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
+        # One link per provider per user; its leading user_id also serves the users cascade.
+        sa.UniqueConstraint(
+            "user_id", "product_id", "provider", name="uq_external_account_links_owner_provider"
+        ),
+        sa.CheckConstraint("provider IN ('suno')", name="ck_external_account_links_provider"),
+        sa.CheckConstraint(
+            "status IN ('active', 'reauth_required')", name="ck_external_account_links_status"
+        ),
+    )
+    op.create_index(
+        "ix_external_account_links_product_id", "external_account_links", ["product_id"]
+    )
+
     # -- the usage ledger ----------------------------------------------------------------------
     op.rename_table("studio_llm_usage", "studio_usage")
     for old, new in _LEDGER_CONSTRAINTS:
@@ -49,7 +91,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Downgrade database schema (drops the ``suno_import`` ledger rows)."""
+    """Downgrade database schema (drops the stored tokens and the ``suno_import`` ledger rows)."""
     op.execute(sa.text("DELETE FROM studio_usage WHERE kind = 'suno_import'"))
     op.drop_constraint("ck_studio_usage_kind", "studio_usage", type_="check")
     op.create_check_constraint(
@@ -61,3 +103,5 @@ def downgrade() -> None:
     for old, new in _LEDGER_CONSTRAINTS:
         op.execute(sa.text(f"ALTER TABLE studio_usage RENAME CONSTRAINT {new} TO {old}"))
     op.rename_table("studio_usage", "studio_llm_usage")
+
+    op.drop_table("external_account_links")

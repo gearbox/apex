@@ -24,7 +24,7 @@ import msgspec
 import structlog
 from msgspec import Meta, Struct
 
-from src.core.external_oauth import TokenSet
+from src.core.external_providers import TokenSet
 from src.integrations.suno.errors import SunoInvalidGrant, SunoUnavailable
 
 if TYPE_CHECKING:

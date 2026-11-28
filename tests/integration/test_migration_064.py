@@ -21,7 +21,7 @@ from sqlalchemy import make_url, text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
-from src.core.enums import StudioUsageKind
+from src.core.enums import ExternalLinkStatus, ExternalProvider, StudioUsageKind
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -31,6 +31,14 @@ if TYPE_CHECKING:
 _ROOT = Path(__file__).resolve().parents[2]
 _PATH = _ROOT / "alembic" / "versions" / "064_suno_link.py"
 
+_LINK_CONSTRAINTS = {
+    # name -> contype
+    "external_account_links_pkey": "p",
+    "external_account_links_user_id_fkey": "f",
+    "uq_external_account_links_owner_provider": "u",
+    "ck_external_account_links_provider": "c",
+    "ck_external_account_links_status": "c",
+}
 _LEDGER_CONSTRAINTS = {
     # name -> contype
     "studio_usage_pkey": "p",
@@ -115,9 +123,25 @@ async def _assert_upgraded(url: str) -> None:
             old_exists = await _exists(connection, "studio_llm_usage")
             ledger = await _constraints(connection, "studio_usage")
             ledger_indexes = await _indexes(connection, "studio_usage")
+            links = await _constraints(connection, "external_account_links")
+            link_indexes = await _indexes(connection, "external_account_links")
     finally:
         await engine.dispose()
 
+    assert {name: kind for name, (kind, _) in links.items()} == _LINK_CONSTRAINTS
+    assert links["uq_external_account_links_owner_provider"][1] == (
+        "UNIQUE (user_id, product_id, provider)"
+    )
+    assert "ON DELETE CASCADE" in links["external_account_links_user_id_fkey"][1]
+    for provider in ExternalProvider:  # the migration's frozen lists and the enums agree
+        assert f"'{provider.value}'" in links["ck_external_account_links_provider"][1]
+    for status in ExternalLinkStatus:
+        assert f"'{status.value}'" in links["ck_external_account_links_status"][1]
+    assert set(link_indexes) == {
+        "external_account_links_pkey",
+        "uq_external_account_links_owner_provider",
+        "ix_external_account_links_product_id",
+    }
     assert revision == "064"
     assert old_exists is False
     assert {name: kind for name, (kind, _) in ledger.items()} == _LEDGER_CONSTRAINTS
@@ -135,6 +159,7 @@ async def _assert_downgraded(url: str) -> None:
         async with engine.connect() as connection:
             revision = await _revision(connection)
             new_exists = await _exists(connection, "studio_usage")
+            links_exist = await _exists(connection, "external_account_links")
             ledger = await _constraints(connection, "studio_llm_usage")
             ledger_indexes = await _indexes(connection, "studio_llm_usage")
     finally:
@@ -142,6 +167,7 @@ async def _assert_downgraded(url: str) -> None:
 
     assert revision == "063"
     assert new_exists is False
+    assert links_exist is False
     assert {name: kind for name, (kind, _) in ledger.items()} == _OLD_LEDGER_CONSTRAINTS
     assert "suno_import" not in ledger["ck_studio_llm_usage_kind"][1]
     assert set(ledger_indexes) == {"studio_llm_usage_pkey", "ix_studio_llm_usage_window"}

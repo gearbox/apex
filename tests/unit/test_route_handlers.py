@@ -373,9 +373,47 @@ class TestUserRouteHandlers:
             user_service=user_service,
             product_config=MagicMock(),
             request_context=MagicMock(),
+            session=AsyncMock(),
+            external_account_closure=AsyncMock(),
         )
         assert response.status_code == HTTP_200_OK
         assert response.headers["Clear-Site-Data"] == '"cache", "storage"'
+
+    async def test_delete_account_revokes_connected_accounts_only_after_the_commit(self) -> None:
+        """The links go in the closure's transaction; the provider is called once it holds."""
+        from src.api.routes.user import UserController
+
+        order = MagicMock()
+        user_id = uuid4()
+        grants = [MagicMock()]
+        user_service = AsyncMock()
+        user_service.deactivate_account = AsyncMock(return_value=datetime.now(UTC))
+        session = AsyncMock()
+        closure = AsyncMock()
+        closure.detach = AsyncMock(return_value=grants)
+        order.attach_mock(user_service.deactivate_account, "deactivate")
+        order.attach_mock(closure.detach, "detach")
+        order.attach_mock(session.commit, "commit")
+        order.attach_mock(closure.revoke, "revoke")
+
+        await UserController.delete_account.fn(  # type: ignore[attr-defined]
+            MagicMock(),
+            current_user_id=user_id,
+            user_service=user_service,
+            product_config=MagicMock(),
+            request_context=MagicMock(),
+            session=session,
+            external_account_closure=closure,
+        )
+
+        assert [name for name, _, _ in order.mock_calls] == [
+            "deactivate",
+            "detach",
+            "commit",
+            "revoke",
+        ]
+        closure.detach.assert_awaited_once_with(user_id)
+        closure.revoke.assert_awaited_once_with(grants)
 
     async def test_delete_account_raises_404_on_user_not_found(self) -> None:
         from src.api.routes.user import UserController
@@ -383,6 +421,8 @@ class TestUserRouteHandlers:
 
         user_service = AsyncMock()
         user_service.deactivate_account = AsyncMock(side_effect=UserNotFoundError("no user"))
+        session = AsyncMock()
+        closure = AsyncMock()
 
         with pytest.raises(NotFoundException):
             await UserController.delete_account.fn(  # type: ignore[attr-defined]
@@ -391,7 +431,11 @@ class TestUserRouteHandlers:
                 user_service=user_service,
                 product_config=MagicMock(),
                 request_context=MagicMock(),
+                session=session,
+                external_account_closure=closure,
             )
+        closure.detach.assert_not_awaited()
+        session.commit.assert_not_awaited()
 
     async def test_get_stats_success(self) -> None:
         from src.api.routes.user import UserController

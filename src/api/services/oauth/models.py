@@ -22,6 +22,21 @@ class OAuthFlow(msgspec.Struct, frozen=True, kw_only=True):
     return_to: str | None
 
 
+class SunoLinkFlow(msgspec.Struct, frozen=True, kw_only=True):
+    """Pending authorize→callback of **connecting** a Suno account. Key
+    ``oauth:suno-link:{state}``.
+
+    A link for a signed-in user, not a sign-in: the authenticated ``POST .../authorize`` stores
+    who is connecting, because the browser's redirect back carries no ``Authorization`` header.
+    """
+
+    user_id: UUID
+    product_id: str
+    code_verifier: str
+    binding_hash: str
+    return_to: str | None
+
+
 class OAuthHandoff(msgspec.Struct, frozen=True, kw_only=True):
     """One-time login handoff. Key ``oauth:handoff:{code}``."""
 

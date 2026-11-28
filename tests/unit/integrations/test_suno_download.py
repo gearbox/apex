@@ -10,7 +10,8 @@ import httpx
 import pytest
 from structlog.testing import capture_logs
 
-from src.integrations.suno.download import SunoDownloadFetcher, parse_host_suffixes
+from src.core.host_suffixes import is_host_suffix, parse_host_suffixes
+from src.integrations.suno.download import SunoDownloadFetcher
 from src.integrations.suno.errors import SunoUnavailable
 from src.integrations.suno.transport import build_suno_http_client
 
@@ -118,6 +119,30 @@ async def test_no_suffix_admits_nothing() -> None:
 )
 def test_the_suffix_setting_is_normalized(raw: str, expected: tuple[str, ...]) -> None:
     assert parse_host_suffixes(raw) == expected
+
+
+@pytest.mark.parametrize("suffix", ["suno.ai", "cdn1.suno.ai", "a-b.example.co.uk"])
+def test_a_host_name_of_two_labels_or_more_is_a_suffix(suffix: str) -> None:
+    assert is_host_suffix(suffix)
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        "com",
+        "localhost",
+        "https://suno.ai",
+        "suno.ai/path",
+        "suno.ai:443",
+        "*.suno.ai",
+        "a b.ai",
+        "-suno.ai",
+        "10.0.0.1",
+        "0.1",
+    ],
+)
+def test_anything_broader_or_not_a_host_name_is_not(suffix: str) -> None:
+    assert not is_host_suffix(suffix)
 
 
 def _redirect_to(location: str, status: int = 302) -> _Cdn:
