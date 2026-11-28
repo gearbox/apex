@@ -95,8 +95,12 @@ async def _attach(
 ) -> UUID:
     asset = asset or await _audio(w)
     out = await w.audio.create(
-        track_id, w.user_id, w.product_id, attach_body(asset, **fields), source=AudioSource.upload()
-    )  # type: ignore[arg-type]
+        track_id,
+        w.user_id,
+        w.product_id,
+        attach_body(asset, **fields),  # type: ignore[arg-type]
+        source=AudioSource.upload(),
+    )
     return out.id
 
 

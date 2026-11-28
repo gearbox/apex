@@ -14,7 +14,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import make_url, text
@@ -228,7 +228,7 @@ async def test_upgrade_downgrade_upgrade_on_a_fresh_database(fresh_database_url:
     _alembic(fresh_database_url, "check")
 
 
-async def _seed_user(connection: AsyncConnection) -> object:
+async def _seed_user(connection: AsyncConnection) -> UUID:
     user_id = uuid4()
     await connection.execute(
         text(

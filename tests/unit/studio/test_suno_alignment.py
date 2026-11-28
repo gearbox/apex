@@ -476,7 +476,7 @@ def _sung_lyrics(
     The performance drops, repeats, rewrites and reorders lines, splits words, hangs punctuation
     and line breaks on the next piece, and times some pieces badly.
     """
-    sections = draw(st.lists(_SECTION_LINES, min_size=1, max_size=4))
+    sections: list[tuple[str, ...]] = draw(st.lists(_SECTION_LINES, min_size=1, max_size=4))
     sung: list[str] = []
     for line in (line for lines in sections for line in lines):
         fate = draw(st.sampled_from(["sing"] * 8 + ["skip", "twice", "rewrite", "extra"]))
