@@ -1167,23 +1167,29 @@ class StudioMemoryDraftStatus(StrEnum):
     FAILED = "failed"
 
 
-class StudioLlmUsageKind(StrEnum):
-    """What one row of the studio's LLM usage ledger accounts for (hourly limits, S1-P2c R2).
+class StudioUsageKind(StrEnum):
+    """What one row of the studio's usage ledger accounts for (hourly limits, S1-P2c R2).
 
-    One member per kind of accepted, priced LLM job; the CHECK on ``studio_llm_usage.kind`` is
-    generated from this enum.
+    One member per kind of accepted job that is limited per hour: the priced LLM jobs and the Suno
+    song imports (SL-8). The CHECK on ``studio_usage.kind`` is generated from this enum.
     """
 
     CHAT_MESSAGE = "chat_message"
     MEMORY_DRAFT = "memory_draft"
     RUN = "run"
+    SUNO_IMPORT = "suno_import"
 
     @classmethod
-    def chat(cls) -> tuple[StudioLlmUsageKind, ...]:
+    def suno_imports(cls) -> tuple[StudioUsageKind, ...]:
+        """The kinds that count towards ``SUNO_IMPORTS_PER_USER_PER_HOUR``."""
+        return (cls.SUNO_IMPORT,)
+
+    @classmethod
+    def chat(cls) -> tuple[StudioUsageKind, ...]:
         """The kinds that share the chat's hourly budget (``STUDIO_CHAT_JOBS_PER_USER_PER_HOUR``)."""
         return (cls.CHAT_MESSAGE, cls.MEMORY_DRAFT)
 
     @classmethod
-    def runs(cls) -> tuple[StudioLlmUsageKind, ...]:
+    def runs(cls) -> tuple[StudioUsageKind, ...]:
         """The kinds that count towards ``STUDIO_RUNS_PER_USER_PER_HOUR``."""
         return (cls.RUN,)

@@ -50,10 +50,15 @@ def _run(connection: Connection, action: str) -> None:
 
 
 def _run_next(connection: Connection, action: str) -> None:
-    """Revision 063 (timelines): it references the audio versions and widens the profiles, so it
-    goes first on the way down and last on the way up."""
-    with Operations.context(MigrationContext.configure(connection)):
-        getattr(_load(_NEXT, "revision_063"), action)()
+    """The later revisions on 062's tables: 063 (timelines) references the audio versions and widens
+    the profiles, 064 (Suno link) widens the audio versions. Newest first on the way down, oldest
+    first on the way up."""
+    later = [(_NEXT, "revision_063"), (_NEXT.with_name("064_suno_link.py"), "revision_064")]
+    if action == "downgrade":
+        later.reverse()
+    for path, name in later:
+        with Operations.context(MigrationContext.configure(connection)):
+            getattr(_load(path, name), action)()
 
 
 async def _exists(connection: AsyncConnection, table: str) -> bool:

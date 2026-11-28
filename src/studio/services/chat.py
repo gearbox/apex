@@ -27,11 +27,11 @@ import structlog
 from sqlalchemy.exc import IntegrityError
 
 from src.api.schemas.pagination import CursorPage, decode_cursor, encode_cursor
-from src.core.enums import StudioLlmUsageKind
+from src.core.enums import StudioUsageKind
 from src.core.uid import new_id
 from src.db.integrity import violated_constraint
 from src.db.models.studio_chat import CHAT_ONE_PENDING_REPLY, MESSAGE_CLIENT_ID_UNIQUE
-from src.db.repositories.studio import StudioArtistRepository, StudioLlmUsageRepository
+from src.db.repositories.studio import StudioArtistRepository, StudioUsageRepository
 from src.db.repositories.studio_chat import (
     StudioChatMessageRepository,
     StudioChatRepository,
@@ -124,7 +124,7 @@ class ChatService:
         self._chats = StudioChatRepository(session)
         self._messages = StudioChatMessageRepository(session)
         self._drafts = StudioMemoryDraftRepository(session)
-        self._usage = StudioLlmUsageRepository(session)
+        self._usage = StudioUsageRepository(session)
 
     # -- chats -------------------------------------------------------------------------------
 
@@ -459,7 +459,7 @@ class ChatService:
         ) + await self._drafts.count_pending(user_id=user_id, product_id=product_id)
         if pending >= self._settings.studio_chat_max_pending_per_user:
             raise ChatRateLimited
-        kinds = StudioLlmUsageKind.chat()
+        kinds = StudioUsageKind.chat()
         await self._usage.purge_older_than_hour(user_id=user_id, product_id=product_id, kinds=kinds)
         recent = await self._usage.count_last_hour(
             user_id=user_id, product_id=product_id, kinds=kinds
@@ -525,7 +525,7 @@ class ChatService:
             # Accepted: it counts towards the hourly limit however the reply ends, and whatever
             # happens to the chat afterwards. A 402 above rolls this savepoint back with the pair.
             await self._usage.record(
-                user_id=user_id, product_id=product_id, kind=StudioLlmUsageKind.CHAT_MESSAGE
+                user_id=user_id, product_id=product_id, kind=StudioUsageKind.CHAT_MESSAGE
             )
         return user_message, artist_message, balance_event
 

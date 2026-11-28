@@ -584,9 +584,9 @@ class RunWorld:
             )
 
     async def usage(self, actor: Actor, *kinds: str) -> int:
-        """Rows of the hourly-limit ledger (``studio_llm_usage``) of ``actor``, of ``kinds`` (all
+        """Rows of the hourly-limit ledger (``studio_usage``) of ``actor``, of ``kinds`` (all
         kinds when none is given)."""
-        query = "SELECT count(*) FROM studio_llm_usage WHERE user_id = :u"
+        query = "SELECT count(*) FROM studio_usage WHERE user_id = :u"
         params: dict[str, Any] = {"u": actor.user_id}
         if kinds:
             query += " AND kind = ANY(:kinds)"
@@ -603,7 +603,7 @@ class RunWorld:
         async with self.factory() as session, session.begin():
             await session.execute(
                 text(
-                    "UPDATE studio_llm_usage SET created_at = now() - CAST(:age AS interval) "
+                    "UPDATE studio_usage SET created_at = now() - CAST(:age AS interval) "
                     "WHERE user_id = :u"
                 ),
                 {"age": age, "u": actor.user_id},

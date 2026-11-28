@@ -3,7 +3,7 @@
 The hourly limits cap provider spend whatever a job costs (a price of 0 bills nothing). They used to
 count the surviving rows of the jobs - chat messages, memory drafts, planner runs - so
 send → complete → delete the chat (or the track) → repeat ran any number of jobs per hour. They now
-count ``studio_llm_usage``: an append-only ledger, written in the savepoint of every accepted job,
+count ``studio_usage``: an append-only ledger, written in the savepoint of every accepted job,
 that no studio delete reaches (its only foreign key is to ``users``).
 
 Committed rows over the real PostgreSQL: the ledger is read, purged and written under the per-user
@@ -21,7 +21,7 @@ import pytest
 from sqlalchemy import text
 
 from src.api.services.billing_errors import InsufficientBalanceError
-from src.core.enums import StudioLlmUsageKind
+from src.core.enums import StudioUsageKind
 from src.db.models.studio_chat import StudioArtistChatMessage, StudioMemoryDraft
 from src.studio.chat.draft import MemoryDraftDraft
 from src.studio.errors import ChatRateLimited, RunRateLimited
@@ -40,9 +40,9 @@ if TYPE_CHECKING:
     from tests.studio_runs_support import Actor
 
 LONG = "I remember the rooftop, the neon sign and the rain on the asphalt that night."
-CHAT_MESSAGE = StudioLlmUsageKind.CHAT_MESSAGE.value
-MEMORY_DRAFT = StudioLlmUsageKind.MEMORY_DRAFT.value
-RUN = StudioLlmUsageKind.RUN.value
+CHAT_MESSAGE = StudioUsageKind.CHAT_MESSAGE.value
+MEMORY_DRAFT = StudioUsageKind.MEMORY_DRAFT.value
+RUN = StudioUsageKind.RUN.value
 
 
 def _memory_draft() -> MemoryDraftDraft:
@@ -70,7 +70,7 @@ async def _insert_usage(world: ChatWorld, actor: Actor, kind: str, *, age: timed
     async with world.factory() as session, session.begin():
         await session.execute(
             text(
-                "INSERT INTO studio_llm_usage (id, user_id, product_id, kind, created_at) "
+                "INSERT INTO studio_usage (id, user_id, product_id, kind, created_at) "
                 "VALUES (:id, :u, :p, :kind, now() - CAST(:age AS interval))"
             ),
             {"id": uuid4(), "u": actor.user_id, "p": PRODUCT, "kind": kind, "age": age},

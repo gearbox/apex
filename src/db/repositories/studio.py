@@ -40,11 +40,11 @@ from sqlalchemy.orm import aliased
 
 from src.core.enums import (
     StudioDocumentKind,
-    StudioLlmUsageKind,
     StudioMemoryOrigin,
     StudioMemoryStatus,
     StudioRunStage,
     StudioRunStatus,
+    StudioUsageKind,
 )
 from src.core.uid import new_id
 from src.db.models.library import LibraryProject
@@ -52,11 +52,11 @@ from src.db.models.studio import (
     StudioArtist,
     StudioArtistMemory,
     StudioDocumentVersion,
-    StudioLlmUsage,
     StudioProjectProfile,
     StudioRun,
     StudioTrack,
     StudioTrackAudio,
+    StudioUsage,
 )
 
 if TYPE_CHECKING:
@@ -73,10 +73,10 @@ __all__ = [
     "StudioArtistMemoryRepository",
     "StudioArtistRepository",
     "StudioDocumentVersionRepository",
-    "StudioLlmUsageRepository",
     "StudioProjectRepository",
     "StudioRunRepository",
     "StudioTrackRepository",
+    "StudioUsageRepository",
     "VersionDeletionBlockers",
 ]
 
@@ -1505,8 +1505,8 @@ class StudioRunRepository:
         return result.scalars().all()
 
 
-class StudioLlmUsageRepository:
-    """Data access for ``studio_llm_usage``: the ledger behind the hourly limits (R2).
+class StudioUsageRepository:
+    """Data access for ``studio_usage``: the ledger behind the hourly limits (R2).
 
     Used by planner runs and by the artist chat. Every row is written in the savepoint of the job
     it accounts for, and read and purged under the caller's per-user advisory quota lock
@@ -1518,43 +1518,43 @@ class StudioLlmUsageRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def record(self, *, user_id: UUID, product_id: str, kind: StudioLlmUsageKind) -> None:
+    async def record(self, *, user_id: UUID, product_id: str, kind: StudioUsageKind) -> None:
         """Account for one accepted job. Call inside the job's savepoint: a ``402`` that rolls the
         job back rolls this back with it."""
         await self._session.execute(
-            pg_insert(StudioLlmUsage).values(
+            pg_insert(StudioUsage).values(
                 id=new_id(), user_id=user_id, product_id=product_id, kind=kind.value
             )
         )
 
     async def count_last_hour(
-        self, *, user_id: UUID, product_id: str, kinds: Collection[StudioLlmUsageKind]
+        self, *, user_id: UUID, product_id: str, kinds: Collection[StudioUsageKind]
     ) -> int:
         """Rows of ``kinds`` recorded in the last hour (strictly: ``created_at > now() - 1 h``)."""
         result = await self._session.execute(
             select(func.count())
-            .select_from(StudioLlmUsage)
+            .select_from(StudioUsage)
             .where(
-                StudioLlmUsage.user_id == user_id,
-                StudioLlmUsage.product_id == product_id,
-                StudioLlmUsage.kind.in_([kind.value for kind in kinds]),
-                StudioLlmUsage.created_at > func.now() - timedelta(hours=1),
+                StudioUsage.user_id == user_id,
+                StudioUsage.product_id == product_id,
+                StudioUsage.kind.in_([kind.value for kind in kinds]),
+                StudioUsage.created_at > func.now() - timedelta(hours=1),
             )
         )
         return result.scalar_one()
 
     async def purge_older_than_hour(
-        self, *, user_id: UUID, product_id: str, kinds: Collection[StudioLlmUsageKind]
+        self, *, user_id: UUID, product_id: str, kinds: Collection[StudioUsageKind]
     ) -> None:
         """Delete the user's rows of ``kinds`` that no longer count (``created_at <= now() - 1 h``,
         the exact complement of :meth:`count_last_hour`)."""
         await self._session.execute(
-            delete(StudioLlmUsage)
+            delete(StudioUsage)
             .where(
-                StudioLlmUsage.user_id == user_id,
-                StudioLlmUsage.product_id == product_id,
-                StudioLlmUsage.kind.in_([kind.value for kind in kinds]),
-                StudioLlmUsage.created_at <= func.now() - timedelta(hours=1),
+                StudioUsage.user_id == user_id,
+                StudioUsage.product_id == product_id,
+                StudioUsage.kind.in_([kind.value for kind in kinds]),
+                StudioUsage.created_at <= func.now() - timedelta(hours=1),
             )
             .execution_options(synchronize_session=False)
         )
