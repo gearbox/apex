@@ -1,6 +1,11 @@
 # Backend API Reference — Apex REST API
 
-> _Last updated: 2026-11-27 — **U+0000 is refused (`400 invalid_character`, all routes; §18).** A
+> _Last updated: 2026-11-28 — **Suno link (additive, off by default; §2d).** Connect your own
+> suno.com account, browse its library and import songs into studio tracks.
+> `TrackAudio` gains `external` and its `origin` may be `"suno"`; `DELETE /v1/users/me` also
+> disconnects connected accounts. Frontend should regenerate types (`gen:api`)._
+>
+> _Prior (2026-11-27): **U+0000 is refused (`400 invalid_character`, all routes; §18).** A
 > request whose JSON body, query string or path parameters hold the NUL character is refused before
 > anything is read or written (it used to be a `500`). `POST /v1/feedback` and the admin feedback
 > `PATCH` now answer `invalid_character` for it too, not `validation_error` / `bad_request`._
@@ -606,6 +611,34 @@ the `lgl` digest like register/login/refresh do.
 
 ---
 
+## 2d. Suno link *(a user's own suno.com account)*
+
+Off by default: every route below answers `404` (before authentication) unless `SUNO_LINK_ENABLED`
+and `STUDIO_ENABLED` are on and the product has the `studio` feature. Flow, types, error codes and
+UI rules: **`docs/contracts/studio-contract.md` §17** — the canonical frontend contract. All but the
+callback need `Authorization: Bearer <access_token>`; mutations are legal-enforced.
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/v1/integrations/suno/authorize` | `{return_to?}` → 200 `{authorization_url}`, sets `apex_oauth_tx` (HttpOnly, `SameSite=Lax`, `Path=/v1/integrations/suno`, host-only). Send with `credentials: 'include'` to the callback's host, then navigate to the URL. 400 `invalid_return_to`, 503 `suno_unavailable` |
+| GET | `/v1/integrations/suno/callback` | Suno's redirect target, bound by `state` + cookie. Always 302 → `{app_url}{return_to or /studio/integrations}#suno=connected` or `#suno_error=<code>` |
+| GET | `/v1/integrations/suno` | `{connected, status, scopes, connected_at}`; never a token. `no-store` |
+| DELETE | `/v1/integrations/suno` | 204: delete the stored tokens, revoke at Suno (best effort). Idempotent |
+| GET | `/v1/integrations/suno/songs?cursor&limit` | A page of the user's Suno library (`limit` 1–50, default 20), passed through, never stored. 400 `invalid_cursor`. `no-store` |
+| POST | `/v1/studio/tracks/{id}/imports/suno-song` | `{song_id, documents?, timing?, confirm_download_credit?}` → 201 (200 replay) `{audio, documents, timing_status, timeline, timing_counts, reused_asset}`. 409 `suno_processing` / `suno_download_requires_credit`: send the same body again |
+| POST | `/v1/studio/audio/{id}/timelines/imports/suno` | `{}` → 201 (200 replay) `{timeline, timing_counts}`; 409 `suno_timing_processing`, 422 `suno_timing_unavailable` |
+
+Errors: `suno_not_connected`, `suno_reauth_required` (409), `suno_access_not_enabled` (403),
+`suno_song_not_found` (404), `suno_song_not_ready` (409), `suno_song_has_no_lyrics` (422),
+`suno_download_requires_credit` (409), `suno_download_not_allowed` (403),
+`suno_insufficient_credits` (402), `suno_processing` (409 + `Retry-After`), `suno_rate_limited`
+(429 + `Retry-After`), `suno_unavailable` (503), `suno_import_limit` (429 + `Retry-After`),
+`suno_timing_processing` (409 + `Retry-After`), `suno_timing_unavailable` (422),
+`audio_not_from_suno` and `audio_has_no_lyrics` (409). Rate limits: the product's general API
+limits; imports additionally `SUNO_IMPORTS_PER_USER_PER_HOUR` (30).
+
+---
+
 ## 3. User Profile
 
 All endpoints below require `Authorization: Bearer <access_token>`.
@@ -683,7 +716,9 @@ Headers:  Clear-Site-Data: "cache", "storage" — the caller's own session ends 
 Note:     Soft delete — account can be recovered. Revokes ALL refresh tokens, plus all live
           access tokens and the content cookie (issue #142). Also deletes every Web Push
           subscription the user has (§15b) — best-effort, never blocks deactivation itself
-          from succeeding.
+          from succeeding. Connected external accounts (Suno, §2d) are disconnected: their
+          stored tokens are deleted with the closure, then revoked at the provider
+          (best-effort; a reactivated account connects again).
 ```
 
 #### `GET /v1/users/me/stats`

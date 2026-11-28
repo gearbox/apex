@@ -365,6 +365,31 @@ Every feature that calls a chat model (`src/llm`) takes its models from this one
 
 ---
 
+### Suno link
+
+A user connects their **own** suno.com account and imports its songs into studio tracks (contract `docs/contracts/studio-contract.md` §17). Served only when `SUNO_LINK_ENABLED` **and** `STUDIO_ENABLED` are on and the product has the `studio` feature; otherwise every Suno route answers `404`. When it is served, startup **fails, naming the setting and never a value**, if a required setting below is missing or invalid, or `REDIS_URL` is unset (the connect flow's single-use state). Startup makes no call to Suno: discovery is lazy and cached for 24 h.
+
+| Variable | Default | Type | Description |
+|----------|---------|------|-------------|
+| `SUNO_LINK_ENABLED` | `false` | `bool` | The kill switch. |
+| `SUNO_CLIENT_ID` | *(empty)* | `str` | **Required.** This environment's OAuth client at Suno (registered as "Synthara", once, by an operator with the spike script on that environment's host; never at runtime, never twice). |
+| `SUNO_CLIENT_SECRET` | *(empty)* | `SecretStr` | **Required.** That client's secret. Never logged. |
+| `SUNO_REDIRECT_URI` | *(empty)* | `str` | **Required**, `https`: exactly the registered callback, e.g. `https://staging.synthara.app/v1/integrations/suno/callback`. The frontend must call `POST /v1/integrations/suno/authorize` on this host, or the binding cookie does not come back. |
+| `SUNO_DOWNLOAD_HOST_SUFFIXES` | *(empty)* | `str` | **Required.** Comma-separated host suffixes a download URL **and every redirect** may use; set the host of the URL the spike's download returned. A suffix matches on a label boundary (`suno.ai` admits `cdn1.suno.ai`, never `evilsuno.ai`); each needs two labels or more, with no scheme, port, path or wildcard. IP addresses are never admitted. |
+| `EXTERNAL_TOKEN_KEYS` | `{}` (empty value = `{}`) | `json` | **Required.** Key ring of connected accounts' tokens: key id (1–32 chars) → base64 of 32 random bytes (`python -c "import os,base64;print(base64.b64encode(os.urandom(32)).decode())"`). Tokens are stored only AES-256-GCM encrypted. To rotate: add a key, point `EXTERNAL_TOKEN_ACTIVE_KEY` at it, **keep the old one** until no row uses it (a row moves to the active key on its next refresh). Removing a key a row still uses makes that connection fail until the user reconnects. |
+| `EXTERNAL_TOKEN_ACTIVE_KEY` | *(empty)* | `str` | **Required.** The ring id new tokens are encrypted with. |
+| `SUNO_DOWNLOAD_FORMAT` | `mp3` | `mp3 \| wav` | Format requested on import; `wav` is larger and `AUDIO_UPLOAD_MAX_MB` still applies. |
+| `SUNO_HTTP_TIMEOUT_SECONDS` | `20` | `float (≤ 120)` | Timeout of each request to Suno (the download also has a 5-minute overall deadline). |
+| `SUNO_IMPORTS_PER_USER_PER_HOUR` | `30` | `int (≥ 1)` | Song imports one user may have accepted per rolling hour, counted in the database from the usage ledger `studio_usage` (`429 suno_import_limit`); deleting audio does not give the allowance back. |
+| `SUNO_AUTH_SERVER_METADATA_URL` | `https://studio-api-prod.suno.com/.well-known/oauth-authorization-server/api/v2/external/oauth` | `str` | Suno's OAuth discovery document (RFC 8414), `https`. |
+| `SUNO_RESOURCE` | `https://api.suno.com/mcp` | `str` | Resource indicator sent on authorize and token requests; it yields a token for `api.suno.com`. |
+| `SUNO_API_BASE_URL` | `https://api.suno.com/v0` | `str` | Suno's REST base, `https`. |
+| `SUNO_SCOPES` | `api:v0 library:read download offline_access` | `str` | Requested scopes. A connection needs `library:read` and `download` among the granted ones. |
+
+> **Operations.** Turning the switch off hides every route; stored connections stay (encrypted) until the user disconnects or closes the account. `alembic downgrade 063` deletes them, and refuses while any audio version was imported from Suno.
+
+---
+
 ### Email (Resend)
 
 Verification and password-reset emails. With `RESEND_API_KEY` empty, `LogEmailService` is used and

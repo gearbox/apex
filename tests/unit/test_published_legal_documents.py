@@ -104,6 +104,70 @@ def test_the_audio_sentence_is_its_own_paragraph_after_the_fingerprints_paragrap
     assert paragraphs[fingerprints + 1] == _NO_AUDIO_FINGERPRINTS
 
 
+_SUNO_TOKENS = (
+    "If you connect your own Suno account (optional), we also store the access tokens Suno issues"
+    " to us for that connection, in encrypted form, together with the permissions you granted and"
+    " whether the connection still works. We do not request or store your Suno profile."
+)
+_SUNO_SONGS = (
+    "- **Songs imported from Suno:** if you import a song from your connected Suno account into"
+    " Studio, its audio file and its Suno identifier and, depending on what you choose to import,"
+    " its title, lyrics, style description, and lyric timing."
+)
+_SUNO_RECIPIENT = (
+    "| Suno, Inc. | Optional connected service, used only if you connect your own Suno account;"
+    " an independent controller | The sign-in and permission exchange, and requests to list your"
+    " Suno library and to read or download your songs. We do not send Suno your Content | USA |"
+)
+_SUNO_NOTE = (
+    "**Note on Suno.** Connecting a Suno account is optional. You sign in and grant access on"
+    " Suno's own pages, where Suno handles your data under its own terms and privacy policy."
+    " While your account is connected, we ask Suno for your library list to show it to you, and"
+    " we do not store that list; any cover images shown with it are loaded by your browser"
+    " directly from Suno. You can disconnect Suno in the Service at any time: we then delete the"
+    " stored tokens and ask Suno to revoke them. Closing your Account also disconnects it."
+    " Disconnecting does not delete songs you have already imported; they are kept like your"
+    " other Content (see Section 9)."
+)
+_SUNO_RETENTION = (
+    "| Suno connection (encrypted tokens and permissions) | Until you disconnect Suno or close"
+    " your Account, whatever the period above |"
+)
+_SUNO_LINES = (_SUNO_TOKENS, _SUNO_SONGS, _SUNO_RECIPIENT, _SUNO_NOTE, _SUNO_RETENTION)
+
+
+def test_synthara_privacy_describes_the_optional_suno_connection_from_2026_12_02() -> None:
+    """SL-9: amended in place while dormant, like the audio wording above."""
+    before = _load(date(2026, 12, 1)).current(
+        Product.SYNTHARA, LegalDocumentType.PRIVACY, today=date(2026, 12, 1)
+    )
+    after = _load(date(2026, 12, 2)).current(
+        Product.SYNTHARA, LegalDocumentType.PRIVACY, today=date(2026, 12, 2)
+    )
+
+    assert "Suno" not in before.content_md
+    published = after.content_md.splitlines()
+    assert [line for line in _SUNO_LINES if line not in published] == []
+    assert after.requires_reacceptance is False
+
+
+def test_the_suno_wording_leaves_no_placeholder_or_drafting_note() -> None:
+    # Production startup refuses both. The file's older ones are for the operator to fill in;
+    # this change must not add to them.
+    assert [line for line in _SUNO_LINES if "[" in line or "DRAFTING NOTE" in line] == []
+
+
+def test_vex_documents_do_not_mention_suno() -> None:
+    registry = _load(date(2026, 12, 2))
+    mentions = [
+        doc_type
+        for doc_type in LegalDocumentType
+        if "Suno" in registry.current(Product.VEX, doc_type, today=date(2026, 12, 2)).content_md
+    ]
+
+    assert mentions == []
+
+
 def test_the_new_version_differs_from_the_previous_one_by_the_documented_changes_only() -> None:
     previous = _load(date(2026, 12, 1)).current(
         Product.SYNTHARA, LegalDocumentType.PRIVACY, today=date(2026, 12, 1)
@@ -115,10 +179,16 @@ def test_the_new_version_differs_from_the_previous_one_by_the_documented_changes
     previous_lines = previous.content_md.splitlines()
     current_lines = current.content_md.splitlines()
 
-    # The retention row (S1-P3) and the audio wording (S2a): nothing else changed.
+    # The retention row (S1-P3), the audio wording (S2a) and the Suno connection (SL-9):
+    # nothing else changed.
     assert [line for line in current_lines if line not in previous_lines] == [
+        _SUNO_TOKENS,
         _INPUTS_AFTER,
+        _SUNO_SONGS,
         _NO_AUDIO_FINGERPRINTS,
+        _SUNO_RECIPIENT,
+        _SUNO_NOTE,
+        _SUNO_RETENTION,
         _REFERENCES_ROW,
     ]
     assert [line for line in previous_lines if line not in current_lines] == [_INPUTS_BEFORE]
