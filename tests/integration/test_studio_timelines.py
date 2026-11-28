@@ -44,6 +44,7 @@ from src.studio.errors import (
 from src.studio.services.mappers import decode_lyrics
 from src.studio.services.timeline import TimelineService
 from src.studio.services.track import TrackService
+from src.studio.services.track_audio import AudioSource
 from src.studio.services.version import DocumentVersionService
 from src.studio.timeline import SectionSpan, TimelineDocument, WordSpan
 from tests.library_holds_support import make_holds
@@ -323,7 +324,11 @@ class TestCreate:
         async with hold_world.factory() as session:
             with pytest.raises(AudioVersionNotFound):
                 await timeline_service(session).create(
-                    audio_id, user_id, product, TimelineCreate(content=song.complete())
+                    audio_id,
+                    user_id,
+                    product,
+                    TimelineCreate(content=song.complete()),
+                    origin=StudioTimelineOrigin.USER,
                 )
 
     async def test_a_parent_of_another_audio_or_unknown_is_not_found(
@@ -517,6 +522,7 @@ class TestCapAndNumbers:
                     song.user.id,
                     PRODUCT,
                     TimelineCreate(content=song.variant(step)),
+                    origin=StudioTimelineOrigin.USER,
                 )
             await session.commit()
 
@@ -978,6 +984,7 @@ class TestTrackAudioFields:
                     user.id,
                     PRODUCT,
                     attach_body(asset, plan_version_id=song.plan_version_id),
+                    source=AudioSource.upload(),
                 )
                 for variant in range(step + 1):
                     await timeline_service(session).create(
@@ -985,6 +992,7 @@ class TestTrackAudioFields:
                         user.id,
                         PRODUCT,
                         TimelineCreate(content=song.variant(variant), make_current=True),
+                        origin=StudioTimelineOrigin.USER,
                     )
                 await session.commit()
         four_items = await statements_of_one_page()

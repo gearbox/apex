@@ -218,12 +218,23 @@ class TimelineService:
     # ----------------------------------------------------------------------------------------
 
     async def create(
-        self, audio_id: UUID, user_id: UUID, product_id: str, data: TimelineCreate
+        self,
+        audio_id: UUID,
+        user_id: UUID,
+        product_id: str,
+        data: TimelineCreate,
+        *,
+        origin: StudioTimelineOrigin,
     ) -> tuple[TimelineOut, bool]:
         """Save a timeline of the audio version, or replay an identical one.
 
         A replay (same parent and normalized content) writes no row and takes no number, and
-        ``make_current`` is still applied.
+        ``make_current`` is still applied. A replayed row keeps the origin it was written with.
+
+        Args:
+            origin: Who produced the timeline; required, chosen by the server. The public route
+                passes ``USER``; only the Suno import passes ``ALIGNER`` (and never with
+                ``make_current``).
 
         Returns:
             ``(timeline, created)``: the route answers 201 when a row was written, 200 on replay.
@@ -281,7 +292,7 @@ class TimelineService:
                     audio_version_id=audio_id,
                     version_number=await self._timelines.allocate_number(audio_id),
                     parent_id=data.parent_id,
-                    origin=StudioTimelineOrigin.USER.value,
+                    origin=origin.value,
                     schema_version=TIMELINE_SCHEMA_VERSION,
                     content=content,
                     content_hash=digest,

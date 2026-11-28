@@ -18,10 +18,16 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import make_url, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
-from src.core.enums import ExternalLinkStatus, ExternalProvider, StudioUsageKind
+from src.core.enums import (
+    ExternalLinkStatus,
+    ExternalProvider,
+    StudioTrackAudioOrigin,
+    StudioUsageKind,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -105,6 +111,20 @@ async def _indexes(connection: AsyncConnection, table: str) -> dict[str, str]:
     return {row[0]: row[1] for row in rows}
 
 
+async def _columns(
+    connection: AsyncConnection, table: str
+) -> dict[str, tuple[str, int | None, str]]:
+    """``column -> (data_type, max length, is_nullable)``."""
+    rows = await connection.execute(
+        text(
+            "SELECT column_name, data_type, character_maximum_length, is_nullable "
+            "FROM information_schema.columns WHERE table_name = :table"
+        ),
+        {"table": table},
+    )
+    return {row[0]: (row[1], row[2], row[3]) for row in rows}
+
+
 async def _exists(connection: AsyncConnection, table: str) -> bool:
     return (
         await connection.execute(text("SELECT to_regclass(:name) IS NOT NULL"), {"name": table})
@@ -125,8 +145,23 @@ async def _assert_upgraded(url: str) -> None:
             ledger_indexes = await _indexes(connection, "studio_usage")
             links = await _constraints(connection, "external_account_links")
             link_indexes = await _indexes(connection, "external_account_links")
+            audio = await _constraints(connection, "studio_track_audio")
+            audio_indexes = await _indexes(connection, "studio_track_audio")
+            audio_columns = await _columns(connection, "studio_track_audio")
     finally:
         await engine.dispose()
+
+    for origin in StudioTrackAudioOrigin:
+        assert f"'{origin.value}'" in audio["ck_studio_track_audio_origin"][1]
+    external = audio["ck_studio_track_audio_external"][1]
+    assert "external_provider IS NOT NULL" in external
+    assert "(external_provider IS NULL) = (external_ref IS NULL)" in external
+    assert audio_indexes["ix_studio_track_audio_external"].endswith(
+        "USING btree (user_id, product_id, external_provider, external_ref) "
+        "WHERE (external_ref IS NOT NULL)"
+    )
+    assert audio_columns["external_provider"] == ("character varying", 16, "YES")
+    assert audio_columns["external_ref"] == ("character varying", 64, "YES")
 
     assert {name: kind for name, (kind, _) in links.items()} == _LINK_CONSTRAINTS
     assert links["uq_external_account_links_owner_provider"][1] == (
@@ -160,6 +195,9 @@ async def _assert_downgraded(url: str) -> None:
             revision = await _revision(connection)
             new_exists = await _exists(connection, "studio_usage")
             links_exist = await _exists(connection, "external_account_links")
+            audio = await _constraints(connection, "studio_track_audio")
+            audio_indexes = await _indexes(connection, "studio_track_audio")
+            audio_columns = await _columns(connection, "studio_track_audio")
             ledger = await _constraints(connection, "studio_llm_usage")
             ledger_indexes = await _indexes(connection, "studio_llm_usage")
     finally:
@@ -168,6 +206,10 @@ async def _assert_downgraded(url: str) -> None:
     assert revision == "063"
     assert new_exists is False
     assert links_exist is False
+    assert "ck_studio_track_audio_external" not in audio
+    assert "'suno'" not in audio["ck_studio_track_audio_origin"][1]
+    assert "ix_studio_track_audio_external" not in audio_indexes
+    assert not {"external_provider", "external_ref"} & set(audio_columns)
     assert {name: kind for name, (kind, _) in ledger.items()} == _OLD_LEDGER_CONSTRAINTS
     assert "suno_import" not in ledger["ck_studio_llm_usage_kind"][1]
     assert set(ledger_indexes) == {"studio_llm_usage_pkey", "ix_studio_llm_usage_window"}
@@ -236,6 +278,98 @@ async def test_the_rename_keeps_every_row_and_the_downgrade_drops_only_suno_impo
 
     assert upgraded == {"chat_message", "memory_draft", "run", "suno_import"}
     assert downgraded == {"chat_message", "memory_draft", "run"}
+
+
+async def _seed_audio(
+    connection: AsyncConnection, *, origin: str, provider: str | None, ref: str | None
+) -> object:
+    """One audio version of a new track, with its upload and hold; returns its id."""
+    user_id = await _seed_user(connection)
+    ids = {name: uuid4() for name in ("project", "track", "upload", "hold", "audio")}
+    ids["user"] = user_id
+    statements = [
+        (
+            "INSERT INTO library_projects (id, user_id, product_id, name) "
+            "VALUES (:project, :user, 'synthara', 'p')"
+        ),
+        (
+            "INSERT INTO studio_project_profiles (library_project_id, user_id, product_id, "
+            "release_kind) VALUES (:project, :user, 'synthara', 'album')"
+        ),
+        (
+            "INSERT INTO studio_tracks (id, user_id, product_id, library_project_id, title, "
+            "position) VALUES (:track, :user, 'synthara', :project, 't', 0)"
+        ),
+        (
+            "INSERT INTO user_images (id, user_id, product_id, storage_key, original_filename, "
+            "content_type, size_bytes, format, duration_ms, expires_at) VALUES (:upload, :user, "
+            "'synthara', :key, 'a.mp3', 'audio/mpeg', 1, 'mp3', 8000, now() + interval '1 day')"
+        ),
+        (
+            "INSERT INTO library_asset_holds (id, user_id, product_id, upload_id, holder_kind, "
+            "holder_id) VALUES (:hold, :user, 'synthara', :upload, 'studio.track_audio', :audio)"
+        ),
+    ]
+    values = {**ids, "key": f"users/{user_id}/uploads/{ids['upload']}.mp3"}
+    for statement in statements:
+        await connection.execute(text(statement), values)
+    await connection.execute(
+        text(
+            "INSERT INTO studio_track_audio (id, user_id, product_id, track_id, version_number, "
+            "origin, hold_id, duration_ms, external_provider, external_ref) VALUES (:audio, "
+            ":user, 'synthara', :track, 1, :origin, :hold, 8000, :provider, :ref)"
+        ),
+        {**ids, "origin": origin, "provider": provider, "ref": ref},
+    )
+    return ids["audio"]
+
+
+@pytest.mark.parametrize(
+    ("origin", "provider", "ref"),
+    [
+        ("suno", None, None),
+        ("suno", "suno", None),
+        ("suno", None, "song-1"),
+        ("upload", "suno", "song-1"),
+        ("upload", None, "song-1"),
+        ("upload", "suno", None),
+        ("generated", None, None),
+    ],
+)
+async def test_the_database_refuses_an_audio_origin_without_its_external_reference(
+    db_engine: AsyncEngine, origin: str, provider: str | None, ref: str | None
+) -> None:
+    async with db_engine.connect() as connection:
+        transaction = await connection.begin()
+        with pytest.raises(IntegrityError):
+            await _seed_audio(connection, origin=origin, provider=provider, ref=ref)
+        await transaction.rollback()
+
+
+async def test_the_downgrade_refuses_while_a_suno_audio_version_exists_and_changes_nothing(
+    fresh_database_url: str,
+) -> None:
+    _alembic(fresh_database_url, "upgrade", "064")
+    engine = create_async_engine(fresh_database_url, poolclass=NullPool)
+    try:
+        async with engine.begin() as connection:
+            await _seed_audio(connection, origin="upload", provider=None, ref=None)
+            imported = await _seed_audio(connection, origin="suno", provider="suno", ref="s-1")
+
+        refused = _run_alembic(fresh_database_url, "downgrade", "063")
+
+        assert refused.returncode != 0
+        assert "cannot downgrade to 063: 1 studio audio version(s)" in refused.stderr
+        await _assert_upgraded(fresh_database_url)
+
+        async with engine.begin() as connection:
+            await connection.execute(
+                text("DELETE FROM studio_track_audio WHERE id = :id"), {"id": imported}
+            )
+        _alembic(fresh_database_url, "downgrade", "063")
+        await _assert_downgraded(fresh_database_url)
+    finally:
+        await engine.dispose()
 
 
 def test_revision_chain() -> None:

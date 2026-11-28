@@ -202,8 +202,8 @@ class TestTrackDetail:
 
         assert {"current_audio_version_id", "current_audio"} <= fields
 
-    def test_the_origin_is_upload_only_until_s2b(self) -> None:
-        assert {member.value for member in StudioTrackAudioOrigin} == {"upload"}
+    def test_the_origins_are_upload_and_suno_until_s2b(self) -> None:
+        assert {member.value for member in StudioTrackAudioOrigin} == {"upload", "suno"}
 
 
 class TestCursor:

@@ -1070,11 +1070,12 @@ class StudioDocumentOrigin(StrEnum):
 class StudioTrackAudioOrigin(StrEnum):
     """Where a track's audio version came from.
 
-    ``generated`` joins in S2b (a new CHECK member then); until a generator exists the column
-    admits only ``upload``.
+    ``suno``: imported from the user's own Suno library (the version then names the song).
+    ``generated`` joins in S2b (a new CHECK member then).
     """
 
     UPLOAD = "upload"
+    SUNO = "suno"
 
 
 class StudioTimelineOrigin(StrEnum):

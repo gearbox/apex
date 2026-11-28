@@ -31,7 +31,7 @@ from src.api.schemas.pagination import CursorPage
 from src.api.schemas.studio import TrackAudioCreate, TrackAudioOut, TrackAudioPatch
 from src.api.security import auth_guard
 from src.api.security.studio import studio_feature_guard
-from src.studio.services.track_audio import TrackAudioService
+from src.studio.services.track_audio import AudioSource, TrackAudioService
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -75,7 +75,9 @@ class StudioTrackAudioController(Controller):
         studio_track_audio_service: TrackAudioService,
     ) -> TrackAudioOut:
         """Attach an uploaded audio asset to the track as its next audio version (pins it)."""
-        return await studio_track_audio_service.create(track_id, current_user_id, product_id, data)
+        return await studio_track_audio_service.create(
+            track_id, current_user_id, product_id, data, source=AudioSource.upload()
+        )
 
     @get("/tracks/{track_id:uuid}/audio", responses=_ERRORS)
     async def list_audio(

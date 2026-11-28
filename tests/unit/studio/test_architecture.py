@@ -116,6 +116,38 @@ def test_the_studio_never_imports_a_third_party_integration(path: Path) -> None:
     assert not offending, f"{path.relative_to(ROOT)} imports {offending}"
 
 
+def _users_of(owner: str, member: str) -> set[str]:
+    """The files under ``src`` whose code names ``owner.member`` (docstrings do not count)."""
+    return {
+        path.relative_to(ROOT).as_posix()
+        for path in sorted(SRC.rglob("*.py"))
+        if any(
+            isinstance(node, ast.Attribute)
+            and node.attr == member
+            and isinstance(node.value, ast.Name)
+            and node.value.id == owner
+            for node in ast.walk(ast.parse(path.read_text()))
+        )
+    }
+
+
+@pytest.mark.parametrize(
+    ("owner", "member"),
+    [("AudioSource", "suno"), ("StudioTimelineOrigin", "ALIGNER")],
+)
+def test_only_the_suno_import_writes_a_suno_audio_version_or_an_aligner_timeline(
+    owner: str, member: str
+) -> None:
+    """No public route can reach either: ``origin`` and ``source`` are required keywords the
+    server chooses, and only the import orchestrator names these two."""
+    assert _users_of(owner, member) <= {"src/api/services/suno_import.py"}
+
+
+def test_the_public_routes_choose_upload_and_user() -> None:
+    assert "src/api/routes/studio_track_audio.py" in _users_of("AudioSource", "upload")
+    assert "src/api/routes/studio_timelines.py" in _users_of("StudioTimelineOrigin", "USER")
+
+
 def test_the_suno_alignment_mapping_is_pure() -> None:
     """No I/O, no database, no adapter: its inputs are studio types."""
     imported = _imported_modules(SRC / "studio/importers/suno_alignment.py")

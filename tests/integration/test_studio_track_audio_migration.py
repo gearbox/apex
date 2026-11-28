@@ -189,6 +189,7 @@ async def test_the_audio_table_has_composite_keys_and_a_unique_hold(
         "ck_studio_track_audio_duration",
         "ck_studio_track_audio_lyrics_need_plan",
         "ck_studio_track_audio_origin",
+        "ck_studio_track_audio_external",  # added by 064, which sits on top at head
     }
     lyrics_plan_check = checks["ck_studio_track_audio_lyrics_need_plan"][3]
     assert "lyrics_version_id IS NULL" in lyrics_plan_check

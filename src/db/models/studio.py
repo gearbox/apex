@@ -454,6 +454,10 @@ class StudioTrackAudio(Base):
     ``track_id``, so another track's version is unrepresentable (the service checks first for the
     typed ``404`` / ``422``; the keys are the backstop). They are ``NO ACTION``: deleting a
     realized version is refused (``409 version_has_audio``).
+
+    ``external_provider`` / ``external_ref`` name what an imported version came from (the Suno
+    song id), set exactly when ``origin = 'suno'``. The import looks a user's versions up by them
+    to reuse the stored file instead of downloading it again.
     """
 
     __tablename__ = "studio_track_audio"
@@ -482,6 +486,8 @@ class StudioTrackAudio(Base):
     lyrics_version_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
     duration_ms: Mapped[int] = mapped_column(Integer, nullable=False)
     """A snapshot of the asset's duration at attach time (the asset is immutable)."""
+    external_provider: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    external_ref: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     next_timeline_number: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default=text("1")
@@ -522,6 +528,19 @@ class StudioTrackAudio(Base):
         ),
         CheckConstraint(
             _in_list("origin", StudioTrackAudioOrigin), name="ck_studio_track_audio_origin"
+        ),
+        CheckConstraint(
+            f"(origin = '{StudioTrackAudioOrigin.SUNO.value}') = (external_provider IS NOT NULL)"
+            " AND (external_provider IS NULL) = (external_ref IS NULL)",
+            name="ck_studio_track_audio_external",
+        ),
+        Index(
+            "ix_studio_track_audio_external",
+            "user_id",
+            "product_id",
+            "external_provider",
+            "external_ref",
+            postgresql_where=text("external_ref IS NOT NULL"),
         ),
         Index(
             "ix_studio_track_audio_plan_version",

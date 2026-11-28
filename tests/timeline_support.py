@@ -28,6 +28,7 @@ from src.core.uid import new_id
 from src.db.models.studio import StudioAudioTimeline, StudioDocumentVersion, StudioTrackAudio
 from src.studio.services.mappers import decode_lyrics, decode_plan
 from src.studio.services.timeline import TimelineService
+from src.studio.services.track_audio import AudioSource
 from src.studio.services.version import DocumentVersionService
 from src.studio.timeline import (
     LineSpan,
@@ -190,6 +191,7 @@ async def committed_song(
                 plan_version_id=plan_version_id if with_plan else None,
                 lyrics_version_id=lyrics_version_id if with_plan and with_lyrics else None,
             ),
+            source=AudioSource.upload(),
         )
         await session.commit()
     return Song(
@@ -225,6 +227,7 @@ async def create_timeline(
             song.user.id,
             song.user.product_id,
             TimelineCreate(content=document, parent_id=parent_id, make_current=make_current),
+            origin=StudioTimelineOrigin.USER,
         )
         await session.commit()
         return result

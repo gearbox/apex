@@ -62,6 +62,9 @@ class TrackAudioRow:
     timeline_count: int
     timeline_complete: bool | None
     """``is_complete`` of the current timeline; ``None`` when there is no current timeline."""
+    external_provider: str | None
+    external_ref: str | None
+    """What an imported version came from; both ``None`` for an upload."""
     source: LibraryAssetSource
     asset_id: UUID
 
@@ -85,6 +88,8 @@ def _row(row: object) -> TrackAudioRow:
         current_timeline_id=row.current_timeline_id,  # type: ignore[attr-defined]
         timeline_count=row.timeline_count,  # type: ignore[attr-defined]
         timeline_complete=row.timeline_complete,  # type: ignore[attr-defined]
+        external_provider=row.external_provider,  # type: ignore[attr-defined]
+        external_ref=row.external_ref,  # type: ignore[attr-defined]
         source=LibraryAssetSource.UPLOAD if upload_id is not None else LibraryAssetSource.OUTPUT,
         asset_id=upload_id if upload_id is not None else row.output_id,  # type: ignore[attr-defined]
     )
@@ -123,6 +128,8 @@ _COLUMNS = (
     StudioTrackAudio.current_timeline_id,
     _TIMELINE_COUNT.label("timeline_count"),
     _CURRENT_TIMELINE.is_complete.label("timeline_complete"),
+    StudioTrackAudio.external_provider,
+    StudioTrackAudio.external_ref,
     LibraryAssetHold.upload_id,
     LibraryAssetHold.output_id,
 )
@@ -183,6 +190,8 @@ class StudioTrackAudioRepository:
         version_number: int,
         label: str | None,
         origin: str,
+        external_provider: str | None,
+        external_ref: str | None,
         hold_id: UUID,
         plan_version_id: UUID | None,
         lyrics_version_id: UUID | None,
@@ -204,6 +213,8 @@ class StudioTrackAudioRepository:
                 version_number=version_number,
                 label=label,
                 origin=origin,
+                external_provider=external_provider,
+                external_ref=external_ref,
                 hold_id=hold_id,
                 plan_version_id=plan_version_id,
                 lyrics_version_id=lyrics_version_id,

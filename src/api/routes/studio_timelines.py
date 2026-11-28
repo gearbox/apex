@@ -38,6 +38,7 @@ from src.api.schemas.studio import (
 )
 from src.api.security import auth_guard
 from src.api.security.studio import studio_feature_guard
+from src.core.enums import StudioTimelineOrigin
 from src.studio.services.timeline import TimelineService
 
 if TYPE_CHECKING:
@@ -90,7 +91,7 @@ class StudioTimelineController(Controller):
         instead of duplicated, and ``make_current`` is still applied.
         """
         out, created = await studio_timeline_service.create(
-            audio_id, current_user_id, product_id, data
+            audio_id, current_user_id, product_id, data, origin=StudioTimelineOrigin.USER
         )
         return Response(content=out, status_code=HTTP_201_CREATED if created else HTTP_200_OK)
 

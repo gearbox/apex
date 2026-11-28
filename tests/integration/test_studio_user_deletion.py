@@ -18,6 +18,7 @@ from src.db.models.studio import (
     StudioTrackAudio,
 )
 from src.db.models.user import User
+from src.studio.services.track_audio import AudioSource
 from tests.studio_support import make_lyrics, make_plan, make_section
 from tests.studio_world import StudioWorld
 from tests.track_audio_support import attach_body
@@ -113,6 +114,7 @@ async def test_one_statement_hard_delete_removes_a_track_with_attached_audio(
             user.id,
             user.product_id,
             attach_body(asset),
+            source=AudioSource.upload(),
         )
         await session.commit()
 

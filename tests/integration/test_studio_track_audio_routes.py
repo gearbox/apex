@@ -95,6 +95,8 @@ class TestLifecycleOverHttp:
             "version_number",
             "label",
             "origin",
+            # Suno link: what an imported version came from; null for an upload
+            "external",
             "asset",
             "duration_ms",
             "plan_version_id",
@@ -112,6 +114,7 @@ class TestLifecycleOverHttp:
         assert created["timeline_complete"] is None
         assert created["label"] == "Demo 1"
         assert created["origin"] == "upload"
+        assert created["external"] is None
         assert created["duration_ms"] == 120_000
         assert created["is_current"] is False
         assert created["track_id"] == str(track_id)
@@ -407,6 +410,8 @@ class TestErrorsOverHttp:
         ("method", "url_part", "body"),
         [
             ("post", "tracks/{track}/audio", {"asset": "upload:{asset}", "origin": "generated"}),
+            ("post", "tracks/{track}/audio", {"asset": "upload:{asset}", "origin": "suno"}),
+            ("post", "tracks/{track}/audio", {"asset": "upload:{asset}", "source": "suno"}),
             ("post", "tracks/{track}/audio", {"asset_ref": "upload:{asset}"}),
             ("patch", "audio/{audio}", {"asset": "upload:{asset}"}),
             ("patch", "audio/{audio}", {"origin": "upload"}),
