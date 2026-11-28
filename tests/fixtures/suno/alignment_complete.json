@@ -1,0 +1,209 @@
+{
+  "audio_id": "7c1d2e3f-8a9b-4c0d-9e1f-2a3b4c5d6e7f",
+  "status": "complete",
+  "words": [
+    {
+      "word": "The",
+      "start_s": 0.5,
+      "end_s": 0.7,
+      "success": true,
+      "p_align": 0.97
+    },
+    {
+      "word": " harbour",
+      "start_s": 0.7,
+      "end_s": 1.1,
+      "success": true,
+      "p_align": 0.97
+    },
+    {
+      "word": " lights",
+      "start_s": 1.1,
+      "end_s": 1.45,
+      "success": true,
+      "p_align": 0.97
+    },
+    {
+      "word": " are",
+      "start_s": 1.45,
+      "end_s": 1.6,
+      "success": true,
+      "p_align": 0.97
+    },
+    {
+      "word": " low",
+      "start_s": 1.6,
+      "end_s": 1.9,
+      "success": true,
+      "p_align": 0.97
+    },
+    {
+      "word": " tonight",
+      "start_s": 1.9,
+      "end_s": 2.6,
+      "success": true,
+      "p_align": 0.97
+    },
+    {
+      "word": "\nI",
+      "start_s": 3.0,
+      "end_s": 3.2,
+      "success": true,
+      "p_align": 0.97
+    },
+    {
+      "word": " count",
+      "start_s": 3.2,
+      "end_s": 3.55,
+      "success": true,
+      "p_align": 0.97
+    },
+    {
+      "word": " the",
+      "start_s": 3.55,
+      "end_s": 3.7,
+      "success": true,
+      "p_align": 0.97
+    },
+    {
+      "word": " boats",
+      "start_s": 3.7,
+      "end_s": 4.1,
+      "success": true,
+      "p_align": 0.97
+    },
+    {
+      "word": " from",
+      "start_s": 4.1,
+      "end_s": 4.35,
+      "success": true,
+      "p_align": 0.97
+    },
+    {
+      "word": " the",
+      "start_s": 4.35,
+      "end_s": 4.5,
+      "success": true,
+      "p_align": 0.97
+    },
+    {
+      "word": " dark",
+      "start_s": 4.5,
+      "end_s": 5.1,
+      "success": true,
+      "p_align": 0.97
+    },
+    {
+      "word": ".\nI",
+      "start_s": 6.4,
+      "end_s": 6.55,
+      "success": true,
+      "p_align": 0.97
+    },
+    {
+      "word": " know",
+      "start_s": 6.55,
+      "end_s": 6.9,
+      "success": true,
+      "p_align": 0.97
+    },
+    {
+      "word": " each",
+      "start_s": 6.9,
+      "end_s": 7.2,
+      "success": true,
+      "p_align": 0.97
+    },
+    {
+      "word": " hu",
+      "start_s": 7.2,
+      "end_s": 7.4,
+      "success": true,
+      "p_align": 0.97
+    },
+    {
+      "word": "ll",
+      "start_s": 7.4,
+      "end_s": 7.8,
+      "success": true,
+      "p_align": 0.97
+    },
+    {
+      "word": ", one",
+      "start_s": 7.95,
+      "end_s": 8.3,
+      "success": true,
+      "p_align": 0.97
+    },
+    {
+      "word": " by",
+      "start_s": 8.3,
+      "end_s": 8.45,
+      "success": true,
+      "p_align": 0.97
+    },
+    {
+      "word": " one",
+      "start_s": 8.45,
+      "end_s": 9.0,
+      "success": true,
+      "p_align": 0.97
+    },
+    {
+      "word": ".\n\nCarry",
+      "start_s": 11.0,
+      "end_s": 11.4,
+      "success": true,
+      "p_align": 0.97
+    },
+    {
+      "word": " me",
+      "start_s": 11.4,
+      "end_s": 11.6,
+      "success": true,
+      "p_align": 0.97
+    },
+    {
+      "word": " over",
+      "start_s": 11.6,
+      "end_s": 12.0,
+      "success": false,
+      "p_align": 0.11
+    },
+    {
+      "word": " the",
+      "start_s": 12.0,
+      "end_s": 12.15,
+      "success": true,
+      "p_align": 0.97
+    },
+    {
+      "word": " water",
+      "start_s": 12.15,
+      "end_s": 13.0,
+      "success": true,
+      "p_align": 0.97
+    },
+    {
+      "word": "\nCarry",
+      "start_s": 14.0,
+      "end_s": 14.4,
+      "success": true,
+      "p_align": 0.97
+    },
+    {
+      "word": " me",
+      "start_s": 14.4,
+      "end_s": 14.6,
+      "success": true,
+      "p_align": 0.97
+    },
+    {
+      "word": " home",
+      "start_s": 14.6,
+      "end_s": 15.8,
+      "success": true,
+      "p_align": 0.97
+    }
+  ]
+}
