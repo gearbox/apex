@@ -192,7 +192,7 @@ disable_error_code = ["import-untyped"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
-addopts = "-v --cov=src --cov-report=term-missing --cov-report=xml -m 'not live_llm'"
+addopts = "-v --cov=src --cov-report=term-missing --cov-report=xml -m 'not live_llm and not live_suno'"
 filterwarnings = [
     "ignore::DeprecationWarning",
     "ignore::pytest.PytestCollectionWarning",
@@ -203,6 +203,7 @@ filterwarnings = [
 markers = [
     "unit: fast unit tests (no database required)",
     "live_llm: calls a real LLM provider with real API keys (opt-in: pytest -m live_llm tests/live)",
+    "live_suno: calls Suno with a real user's tokens (opt-in, local only: needs SUNO_LIVE_TOKENS_FILE)",
 ]
 
 [tool.coverage.run]
