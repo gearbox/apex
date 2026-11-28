@@ -643,7 +643,7 @@ class UserContentService:
             )
             await self._session.flush()
         except Exception:
-            await self._discard_orphan_object(result.storage_key)
+            await self.discard_object(result.storage_key)
             raise
 
         asset_ref = format_asset_ref(LibraryAssetSource.UPLOAD, db_audio.id)
@@ -676,8 +676,12 @@ class UserContentService:
             media=build_upload_media(db_audio, []),
         )
 
-    async def _discard_orphan_object(self, storage_key: str) -> None:
-        """Best-effort removal of an R2 object whose database row could not be written."""
+    async def discard_object(self, storage_key: str) -> None:
+        """Best-effort removal of an R2 object whose database row will not be committed.
+
+        Never raises. For a caller of :meth:`upload_image` whose own transaction fails after the
+        upload (the Suno song import); call it only once that transaction is rolled back.
+        """
         try:
             await self._storage.delete(storage_key)
         except Exception:

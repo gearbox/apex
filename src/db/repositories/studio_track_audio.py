@@ -38,7 +38,7 @@ if TYPE_CHECKING:
     from sqlalchemy import ColumnElement, Select
     from sqlalchemy.ext.asyncio import AsyncSession
 
-__all__ = ["StudioTrackAudioRepository", "TrackAudioRow"]
+__all__ = ["StudioTrackAudioRepository", "TrackAudioRow", "TrackImportState"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,6 +93,15 @@ def _row(row: object) -> TrackAudioRow:
         source=LibraryAssetSource.UPLOAD if upload_id is not None else LibraryAssetSource.OUTPUT,
         asset_id=upload_id if upload_id is not None else row.output_id,  # type: ignore[attr-defined]
     )
+
+
+@dataclass(frozen=True, slots=True)
+class TrackImportState:
+    """What an import needs to know about a track before it does any work (one SELECT)."""
+
+    audio_count: int
+    imported_audio_id: UUID | None
+    """The track's newest audio version of this external source, if it already has one."""
 
 
 _CURRENT_TIMELINE = aliased(StudioAudioTimeline, name="current_timeline")
@@ -308,6 +317,87 @@ class StudioTrackAudioRepository:
         )
         row = result.one_or_none()
         return None if row is None else _row(row)
+
+    # -- imported audio (the external index) -------------------------------------------------
+
+    async def import_state(
+        self,
+        track_id: UUID,
+        *,
+        user_id: UUID,
+        product_id: str,
+        external_provider: str,
+        external_ref: str,
+    ) -> TrackImportState | None:
+        """The track's audio count and its version imported from ``external_ref``, in ONE
+        statement. ``None`` when the track is not the caller's."""
+        mine = (
+            StudioTrackAudio.track_id == StudioTrack.id,
+            StudioTrackAudio.user_id == user_id,
+            StudioTrackAudio.product_id == product_id,
+        )
+        count = (
+            select(func.count())
+            .select_from(StudioTrackAudio)
+            .where(*mine)
+            .correlate(StudioTrack)
+            .scalar_subquery()
+        )
+        imported = (
+            select(StudioTrackAudio.id)
+            .where(
+                *mine,
+                StudioTrackAudio.external_provider == external_provider,
+                StudioTrackAudio.external_ref == external_ref,
+            )
+            .order_by(StudioTrackAudio.version_number.desc())
+            .limit(1)
+            .correlate(StudioTrack)
+            .scalar_subquery()
+        )
+        result = await self._session.execute(
+            select(count.label("audio_count"), imported.label("imported_audio_id"))
+            .select_from(StudioTrack)
+            .where(
+                StudioTrack.id == track_id,
+                StudioTrack.user_id == user_id,
+                StudioTrack.product_id == product_id,
+            )
+        )
+        row = result.one_or_none()
+        if row is None:
+            return None
+        return TrackImportState(
+            audio_count=row.audio_count, imported_audio_id=row.imported_audio_id
+        )
+
+    async def find_asset_by_external(
+        self, *, user_id: UUID, product_id: str, external_provider: str, external_ref: str
+    ) -> tuple[LibraryAssetSource, UUID] | None:
+        """The library asset an audio version of **this user and product** already pins for
+        ``external_ref`` (the newest such version), read through its hold.
+
+        Served by ``ix_studio_track_audio_external``.
+        """
+        result = await self._session.execute(
+            select(LibraryAssetHold.upload_id, LibraryAssetHold.output_id)
+            .select_from(StudioTrackAudio)
+            .join(LibraryAssetHold, LibraryAssetHold.id == StudioTrackAudio.hold_id)
+            .where(
+                StudioTrackAudio.user_id == user_id,
+                StudioTrackAudio.product_id == product_id,
+                StudioTrackAudio.external_provider == external_provider,
+                StudioTrackAudio.external_ref == external_ref,
+            )
+            .order_by(StudioTrackAudio.created_at.desc(), StudioTrackAudio.id.desc())
+            .limit(1)
+        )
+        row = result.one_or_none()
+        if row is None:
+            return None
+        if row.upload_id is not None:
+            return LibraryAssetSource.UPLOAD, row.upload_id
+        return LibraryAssetSource.OUTPUT, row.output_id
 
     async def lock(
         self, audio_id: UUID, *, user_id: UUID, product_id: str

@@ -257,3 +257,26 @@ def decode_version_number_cursor(cursor: str) -> int:
     if type(number) is not int or number < 1:
         raise ValueError("Invalid pagination cursor: version_number is not a positive integer")
     return number
+
+
+def encode_suno_cursor(cursor: str) -> str:
+    """Suno's own opaque cursor, wrapped so a client can only hand back what this API issued."""
+    payload = json.dumps({"p": "suno", "c": cursor}, separators=(",", ":"))
+    return base64.urlsafe_b64encode(payload.encode()).decode()
+
+
+def decode_suno_cursor(token: str) -> str:
+    """Suno's cursor out of :func:`encode_suno_cursor`'s envelope.
+
+    Raises:
+        ValueError: Not that envelope (another endpoint's cursor, or garbage).
+    """
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(token.encode("ascii")))
+    except (ValueError, RecursionError) as exc:  # UnicodeError is a ValueError
+        raise ValueError("Invalid pagination cursor") from exc
+    match payload:
+        case {"p": "suno", "c": str(cursor)} if cursor:
+            return cursor
+        case _:
+            raise ValueError("Invalid pagination cursor")

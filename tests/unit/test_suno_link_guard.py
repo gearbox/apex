@@ -14,7 +14,7 @@ from litestar import Litestar
 from litestar.exceptions import NotFoundException
 from litestar.testing import AsyncTestClient
 
-from src.api.routes.integrations_suno import SunoIntegrationController
+from src.api.routes.integrations_suno import SunoImportController, SunoIntegrationController
 from src.api.security.studio import studio_feature_guard, suno_link_guard
 from src.api.services.oauth.flow_store import SUNO_LINK_PREFIX, RedisOAuthFlowStore
 from src.api.services.oauth.models import SunoLinkFlow
@@ -27,12 +27,17 @@ if TYPE_CHECKING:
 
 pytestmark = pytest.mark.unit
 
+_ID = "00000000-0000-0000-0000-000000000001"
 SUNO_REQUESTS = [
     ("POST", "/v1/integrations/suno/authorize"),
     ("GET", "/v1/integrations/suno/callback?state=s&code=c"),
     ("GET", "/v1/integrations/suno"),
     ("DELETE", "/v1/integrations/suno"),
+    ("GET", "/v1/integrations/suno/songs"),
+    ("POST", f"/v1/studio/tracks/{_ID}/imports/suno-song"),
+    ("POST", f"/v1/studio/audio/{_ID}/timelines/imports/suno"),
 ]
+_CONTROLLERS = [SunoIntegrationController, SunoImportController]
 SUNO_IDS = [f"{method}-{path.split('?')[0]}" for method, path in SUNO_REQUESTS]
 
 
@@ -56,7 +61,7 @@ async def test_the_guard_follows_the_link_switch(
 
 def test_the_feature_and_link_guards_run_before_any_authentication() -> None:
     assert list(SunoIntegrationController.guards or []) == [studio_feature_guard, suno_link_guard]
-    app = Litestar(route_handlers=[SunoIntegrationController], openapi_config=None)
+    app = Litestar(route_handlers=_CONTROLLERS, openapi_config=None)
     for route in app.routes:
         for handler in route.route_handlers:  # type: ignore[union-attr]
             if handler.http_methods == {"OPTIONS"}:
@@ -78,7 +83,7 @@ def _app(product: ProductConfig) -> Litestar:
 
         return middleware
 
-    return Litestar(route_handlers=[SunoIntegrationController], middleware=[middleware_factory])
+    return Litestar(route_handlers=_CONTROLLERS, middleware=[middleware_factory])
 
 
 @pytest.mark.parametrize(
@@ -110,7 +115,7 @@ async def test_a_product_without_the_studio_feature_sees_nothing(
 
 
 def test_the_route_table_is_exactly_the_documented_endpoints() -> None:
-    app = Litestar(route_handlers=[SunoIntegrationController], openapi_config=None)
+    app = Litestar(route_handlers=_CONTROLLERS, openapi_config=None)
     found = sorted(
         (method, route.path)
         for route in app.routes
@@ -124,6 +129,9 @@ def test_the_route_table_is_exactly_the_documented_endpoints() -> None:
             ("GET", "/v1/integrations/suno/callback"),
             ("GET", "/v1/integrations/suno"),
             ("DELETE", "/v1/integrations/suno"),
+            ("GET", "/v1/integrations/suno/songs"),
+            ("POST", "/v1/studio/tracks/{track_id:uuid}/imports/suno-song"),
+            ("POST", "/v1/studio/audio/{audio_id:uuid}/timelines/imports/suno"),
         ]
     )
 

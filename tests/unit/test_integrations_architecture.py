@@ -106,4 +106,4 @@ def test_only_the_import_orchestrator_joins_suno_and_the_studio() -> None:
         and any(_under(m, "src.studio") for m in _imports(path))
     }
 
-    assert both <= {_ORCHESTRATOR}
+    assert both == {_ORCHESTRATOR}

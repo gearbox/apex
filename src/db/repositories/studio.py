@@ -85,6 +85,10 @@ SIBLING_CONSTRAINT = "uq_studio_doc_versions_sibling_content"
 
 _FRESH: Mapping[str, Any] = {"populate_existing": True}
 
+_IMPORT_QUOTA_LOCK_NAMESPACE = 0x57_05_01
+"""Advisory-lock namespace of the per-user Suno import quota. Its own: the import takes it
+**before** the track lock, while a run takes its quota lock after the track lock, so sharing one
+namespace could deadlock."""
 _RUN_QUOTA_LOCK_NAMESPACE = 0x57_0D_10
 """Advisory-lock namespace of the per-user run quota (first key of ``pg_advisory_xact_lock``)."""
 
@@ -1508,15 +1512,26 @@ class StudioRunRepository:
 class StudioUsageRepository:
     """Data access for ``studio_usage``: the ledger behind the hourly limits (R2).
 
-    Used by planner runs and by the artist chat. Every row is written in the savepoint of the job
-    it accounts for, and read and purged under the caller's per-user advisory quota lock
-    (``StudioRunRepository.lock_user_quota`` / ``StudioChatRepository.lock_user_quota``), so
-    "purge, count, then record" cannot interleave with another request of the same user. The
-    caller owns the lock; this class takes none.
+    Used by planner runs, the artist chat and the Suno song import. Every row is written in the
+    savepoint (or transaction) of the job it accounts for, and read and purged under the caller's
+    per-user advisory quota lock (``StudioRunRepository.lock_user_quota`` /
+    ``StudioChatRepository.lock_user_quota`` / :meth:`lock_import_quota`), so "purge, count, then
+    record" cannot interleave with another request of the same user. The caller decides when the
+    lock is taken.
     """
 
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
+
+    async def lock_import_quota(self, user_id: UUID) -> None:
+        """Serialize the import-limit check of one user's concurrent imports (released at commit).
+
+        Taken **before** the track lock, and nothing takes it after one, so it joins no cycle.
+        """
+        await self._session.execute(
+            text("SELECT pg_advisory_xact_lock(:ns, hashtext(:uid))"),
+            {"ns": _IMPORT_QUOTA_LOCK_NAMESPACE, "uid": str(user_id)},
+        )
 
     async def record(self, *, user_id: UUID, product_id: str, kind: StudioUsageKind) -> None:
         """Account for one accepted job. Call inside the job's savepoint: a ``402`` that rolls the

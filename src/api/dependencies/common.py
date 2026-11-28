@@ -96,6 +96,7 @@ from src.api.services.session_termination import (
 )
 from src.api.services.sse_ticket import SSETicketService
 from src.api.services.storage import R2StorageService, R2StorageSettings, StorageError
+from src.api.services.suno_import import SunoSongImportService
 from src.api.services.telegram.sender import HttpxTelegramSender
 from src.api.services.token_revocation import TokenRevocationService
 from src.api.services.unified_jobs import UnifiedJobService
@@ -860,6 +861,28 @@ def get_studio_export_service(session: AsyncSession) -> ExportService:
 def get_suno_import_service(session: AsyncSession) -> SunoImportService:
     """Provide the studio SunoImportService per-request (same session, so one transaction)."""
     return SunoImportService(session, versions=DocumentVersionService(session))
+
+
+def get_suno_song_import_service(
+    session: AsyncSession, user_content: UserContentService, settings: Settings
+) -> SunoSongImportService:
+    """Provide the Suno song import per-request (only reachable behind ``suno_link_guard``).
+
+    The upload and every studio service share the request session, so an import is written in
+    one transaction; the route commits.
+    """
+    stack = suno_wiring.get_suno_stack()
+    return SunoSongImportService(
+        session,
+        accounts=stack.accounts,
+        suno=stack.client,
+        fetcher=stack.fetcher,
+        uploads=user_content,
+        importer=get_suno_import_service(session),
+        audio=get_studio_track_audio_service(session, settings),
+        timelines=get_studio_timeline_service(session),
+        settings=settings,
+    )
 
 
 def get_studio_run_service(session: AsyncSession, settings: Settings) -> StudioRunService:
@@ -2361,6 +2384,8 @@ dependencies = {
         suno_wiring.get_external_account_closure, sync_to_thread=False
     ),
     "suno_link_service": Provide(suno_wiring.get_suno_link_service, sync_to_thread=False),
+    "suno_library_service": Provide(suno_wiring.get_suno_library_service, sync_to_thread=False),
+    "suno_song_import_service": Provide(get_suno_song_import_service, sync_to_thread=False),
     # Studio artist chat: reachable only behind STUDIO_CHAT_ENABLED (the supervisor exists then)
     "studio_chat_service": Provide(get_studio_chat_service, sync_to_thread=False),
     "studio_memory_draft_service": Provide(get_studio_memory_draft_service, sync_to_thread=False),

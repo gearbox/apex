@@ -140,7 +140,7 @@ def test_only_the_suno_import_writes_a_suno_audio_version_or_an_aligner_timeline
 ) -> None:
     """No public route can reach either: ``origin`` and ``source`` are required keywords the
     server chooses, and only the import orchestrator names these two."""
-    assert _users_of(owner, member) <= {"src/api/services/suno_import.py"}
+    assert _users_of(owner, member) == {"src/api/services/suno_import.py"}
 
 
 def test_the_public_routes_choose_upload_and_user() -> None:

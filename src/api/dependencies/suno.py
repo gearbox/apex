@@ -20,6 +20,7 @@ from src.api.services.external_accounts import (
     TokenCipher,
 )
 from src.api.services.oauth.flow_store import RedisOAuthFlowStore
+from src.api.services.suno_library import SunoLibraryService
 from src.api.services.suno_link import SunoLinkService
 from src.core.config import Settings  # noqa: TC001 - Litestar resolves it at runtime
 from src.core.enums import ExternalProvider
@@ -41,6 +42,7 @@ __all__ = [
     "close_suno_stack",
     "get_external_account_closure",
     "get_external_account_service",
+    "get_suno_library_service",
     "get_suno_link_service",
     "get_suno_stack",
     "init_suno_stack",
@@ -132,6 +134,11 @@ def get_external_account_closure(session: AsyncSession) -> ExternalAccountClosur
     """Request-scoped. Works with the link switched off: the rows are deleted all the same."""
     stack = _container.stack
     return ExternalAccountClosure(session, None if stack is None else stack.accounts)
+
+
+def get_suno_library_service() -> SunoLibraryService:
+    stack = get_suno_stack()
+    return SunoLibraryService(accounts=stack.accounts, suno=stack.client)
 
 
 def get_suno_link_service(session: AsyncSession, settings: Settings) -> SunoLinkService:

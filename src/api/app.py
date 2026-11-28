@@ -47,7 +47,7 @@ from src.api.routes.content import ContentProxyController
 from src.api.routes.feedback import FeedbackController
 from src.api.routes.gpu_session import GpuSessionController
 from src.api.routes.health import AdminHealthController, HealthController
-from src.api.routes.integrations_suno import SunoIntegrationController
+from src.api.routes.integrations_suno import SunoImportController, SunoIntegrationController
 from src.api.routes.internal_gpu_session import InternalGpuSessionController
 from src.api.routes.jobs import UnifiedJobController
 from src.api.routes.legal import LegalController
@@ -667,6 +667,7 @@ def create_app() -> Litestar:
             StudioTrackController,
             # Suno link (404 unless SUNO_LINK_ENABLED, STUDIO_ENABLED and the product has "studio")
             SunoIntegrationController,
+            SunoImportController,
             # Content proxy
             ContentProxyController,
             # Web Push

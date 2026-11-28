@@ -82,6 +82,8 @@ CASES: list[tuple[Callable[[], Exception], int, str]] = [
     (lambda: e.VersionKindMismatch("plan_version_id", "plan"), 422, "version_kind_mismatch"),
     (lambda: e.AudioVersionLimitReached(20), 409, "audio_version_limit_reached"),
     (e.AudioVersionIsCurrent, 409, "audio_version_is_current"),
+    (e.AudioNotFromSuno, 409, "audio_not_from_suno"),
+    (e.AudioHasNoLyrics, 409, "audio_has_no_lyrics"),
     (lambda: e.VersionHasAudio(2), 409, "version_has_audio"),
     # realized timelines (S3a)
     (e.TimelineNotFound, 404, "timeline_not_found"),
