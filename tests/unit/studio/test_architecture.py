@@ -104,6 +104,26 @@ def test_the_studio_never_calls_ingest_storage_or_the_upload_service(path: Path)
     assert not offending, f"{path.relative_to(ROOT)} imports {offending}"
 
 
+@pytest.mark.parametrize("path", STUDIO_FILES, ids=lambda p: str(p.relative_to(SRC)))
+def test_the_studio_never_imports_a_third_party_integration(path: Path) -> None:
+    """The studio knows no third-party API (SL-1): ``src/api/services/suno_import.py`` converts
+    an adapter's values into the studio's own types."""
+    offending = {
+        m
+        for m in _imported_modules(path)
+        if m == "src.integrations" or m.startswith("src.integrations.")
+    }
+    assert not offending, f"{path.relative_to(ROOT)} imports {offending}"
+
+
+def test_the_suno_alignment_mapping_is_pure() -> None:
+    """No I/O, no database, no adapter: its inputs are studio types."""
+    imported = _imported_modules(SRC / "studio/importers/suno_alignment.py")
+
+    forbidden = ("src.integrations", "src.db", "src.api", "httpx", "sqlalchemy", "structlog")
+    assert not {m for m in imported for name in forbidden if m == name or m.startswith(f"{name}.")}
+
+
 def test_the_library_defines_the_port_and_studio_implements_it() -> None:
     guard_module = SRC / "api/services/library_project_guards.py"
     assert not {m for m in _imported_modules(guard_module) if "studio" in m}
