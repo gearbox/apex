@@ -15,6 +15,8 @@ _ORCHESTRATORS = frozenset(
     {
         "src/api/services/suno_import.py",
         "src/api/services/suno_generation/processor.py",
+        "src/api/services/suno_generation/keep.py",
+        "src/api/services/suno_generation/stream.py",
     }
 )
 # The request and read sides of Suno generation know nothing of the adapter.

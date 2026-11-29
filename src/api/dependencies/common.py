@@ -96,8 +96,10 @@ from src.api.services.session_termination import (
 )
 from src.api.services.sse_ticket import SSETicketService
 from src.api.services.storage import R2StorageService, R2StorageSettings, StorageError
+from src.api.services.suno_generation.keep import SunoSongKeepService
 from src.api.services.suno_generation.processor import SunoGenerationProcessor
 from src.api.services.suno_generation.queries import SunoGenerationQueries
+from src.api.services.suno_generation.stream import SunoSongStreamService
 from src.api.services.suno_generation.submit import SunoGenerationService
 from src.api.services.suno_import import SunoSongImportService
 from src.api.services.telegram.sender import HttpxTelegramSender
@@ -909,6 +911,21 @@ def get_suno_generation_service(session: AsyncSession, settings: Settings) -> Su
         settings=settings,
         events=SunoGenerationEvents(_services.event_bus),
     )
+
+
+def get_suno_song_keep_service(
+    session: AsyncSession, user_content: UserContentService, settings: Settings
+) -> SunoSongKeepService:
+    """Provide keeping a generated song per-request: the Suno import, on the same session."""
+    return SunoSongKeepService(
+        session, imports=get_suno_song_import_service(session, user_content, settings)
+    )
+
+
+def get_suno_song_stream_service(session: AsyncSession) -> SunoSongStreamService:
+    """Provide the Suno song stream proxy per-request (behind ``suno_generation_guard``)."""
+    stack = suno_wiring.get_suno_stack()
+    return SunoSongStreamService(session, accounts=stack.accounts, suno=stack.client)
 
 
 def get_studio_run_service(session: AsyncSession, settings: Settings) -> StudioRunService:
@@ -2455,6 +2472,8 @@ dependencies = {
     # Suno generation: only reachable behind SUNO_GENERATION_ENABLED
     "suno_generation_service": Provide(get_suno_generation_service, sync_to_thread=False),
     "suno_generation_queries": Provide(get_suno_generation_queries, sync_to_thread=False),
+    "suno_song_keep_service": Provide(get_suno_song_keep_service, sync_to_thread=False),
+    "suno_song_stream_service": Provide(get_suno_song_stream_service, sync_to_thread=False),
     "suno_library_service": Provide(suno_wiring.get_suno_library_service, sync_to_thread=False),
     "suno_song_import_service": Provide(get_suno_song_import_service, sync_to_thread=False),
     # Studio artist chat: reachable only behind STUDIO_CHAT_ENABLED (the supervisor exists then)

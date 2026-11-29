@@ -30,7 +30,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Annotated, Any, Final
 from uuid import UUID
 
-import structlog
 from litestar import Controller, Response, delete, get, post
 from litestar.di import Provide
 from litestar.exceptions import NotFoundException
@@ -43,14 +42,12 @@ from litestar.status_codes import (
     HTTP_204_NO_CONTENT,
     HTTP_302_FOUND,
     HTTP_400_BAD_REQUEST,
-    HTTP_422_UNPROCESSABLE_ENTITY,
-    HTTP_502_BAD_GATEWAY,
-    HTTP_503_SERVICE_UNAVAILABLE,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.dependencies.auth import get_current_user_id
 from src.api.responses import error_response
+from src.api.routes.suno_import_response import IMPORT_ERRORS, answer_song_import
 from src.api.schemas.errors import ErrorEnvelope
 from src.api.schemas.integrations import (
     SunoAccountOut,
@@ -78,12 +75,6 @@ from src.api.services.suno_account import SunoAccountService
 from src.api.services.suno_import import SunoSongImportService
 from src.api.services.suno_library import SunoLibraryService
 from src.api.services.suno_link import SUNO_LINK_COOKIE_PATH, SunoLinkService
-from src.api.services.user_content import (
-    UserContentAudioError,
-    UserContentError,
-    UserContentStorageError,
-    UserContentUnavailableError,
-)
 from src.core.config import Settings
 from src.core.enums import ExternalProvider
 from src.core.product import ProductConfig
@@ -93,8 +84,6 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
 __all__ = ["SunoAccountController", "SunoImportController", "SunoIntegrationController"]
-
-logger = structlog.get_logger(__name__)
 
 _NO_STORE: Final = {"Cache-Control": "no-store"}
 # The redirect carries the flow's outcome in its fragment.
@@ -125,38 +114,6 @@ _SONG_ERRORS = {
     400: ResponseSpec(data_container=ErrorEnvelope, description="invalid_cursor."),
     409: ResponseSpec(data_container=ErrorEnvelope, description=_SUNO_FAILURES),
 }
-_IMPORT_ERRORS = {
-    402: ResponseSpec(data_container=ErrorEnvelope, description="suno_insufficient_credits."),
-    403: ResponseSpec(
-        data_container=ErrorEnvelope,
-        description="suno_download_not_allowed or suno_access_not_enabled.",
-    ),
-    404: ResponseSpec(
-        data_container=ErrorEnvelope,
-        description="not_found (the track) or suno_song_not_found (or the link is off).",
-    ),
-    409: ResponseSpec(
-        data_container=ErrorEnvelope,
-        description=(
-            "suno_not_connected, suno_reauth_required, suno_song_not_ready, suno_processing "
-            "(Retry-After), suno_download_requires_credit or audio_version_limit_reached."
-        ),
-    ),
-    422: ResponseSpec(
-        data_container=ErrorEnvelope,
-        description=(
-            "suno_song_has_no_lyrics, import_invalid, or one of the upload's audio errors "
-            "(audio_format_not_supported, invalid_audio, audio_duration_out_of_range…)."
-        ),
-    ),
-    429: ResponseSpec(
-        data_container=ErrorEnvelope,
-        description="suno_import_limit or suno_rate_limited (Retry-After).",
-    ),
-    503: ResponseSpec(
-        data_container=ErrorEnvelope, description="suno_unavailable or service_unavailable."
-    ),
-}
 _TIMING_ERRORS = {
     404: ResponseSpec(data_container=ErrorEnvelope, description="audio_version_not_found."),
     409: ResponseSpec(
@@ -171,30 +128,6 @@ _TIMING_ERRORS = {
         description="suno_timing_unavailable or suno_timing_unmatched.",
     ),
 }
-
-
-def _upload_failure(error: UserContentError) -> Response[Any]:
-    """The upload's refusals of a downloaded file, answered as ``POST /v1/storage/upload``
-    answers them."""
-    match error:
-        case UserContentAudioError():
-            return error_response(
-                error.code, error.message, HTTP_422_UNPROCESSABLE_ENTITY, error.detail
-            )
-        case UserContentStorageError():
-            return error_response(
-                "upstream_error", "Storage backend unavailable", HTTP_502_BAD_GATEWAY
-            )
-        case UserContentUnavailableError():
-            return error_response(
-                "service_unavailable",
-                "Media processing is temporarily unavailable",
-                HTTP_503_SERVICE_UNAVAILABLE,
-            )
-        case _:
-            return error_response(
-                "validation_error", "The file could not be stored", HTTP_400_BAD_REQUEST
-            )
 
 
 class SunoIntegrationController(Controller):
@@ -392,7 +325,7 @@ class SunoImportController(Controller):
     @post(
         "/tracks/{track_id:uuid}/imports/suno-song",
         status_code=HTTP_201_CREATED,
-        responses=_IMPORT_ERRORS,
+        responses=IMPORT_ERRORS,
     )
     async def import_song(
         self,
@@ -410,20 +343,9 @@ class SunoImportController(Controller):
         ``suno_download_requires_credit``, send the same body again (the latter with
         ``confirm_download_credit: true``, once the user agrees to spend the credit).
         """
-        try:
-            async with suno_song_import_service.importing(
-                track_id, current_user_id, product_id, data
-            ) as result:
-                # Inside the block: a failed commit deletes what was uploaded.
-                await session.commit()
-        except UserContentError as exc:
-            # The upload refused the file; nothing may be committed.
-            await session.rollback()
-            logger.warning("suno_import.upload_refused", error=type(exc).__name__)
-            return _upload_failure(exc)
-        return Response(
-            content=result.out,
-            status_code=HTTP_201_CREATED if result.created else HTTP_200_OK,
+        return await answer_song_import(
+            suno_song_import_service.importing(track_id, current_user_id, product_id, data),
+            session,
         )
 
     @post(
