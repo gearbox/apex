@@ -28,6 +28,10 @@ stored object is deleted (best effort). A timing that cannot be mapped is **not*
 the download may have cost the user a credit, so the import is kept with ``timing_status:
 "failed"``.
 
+A mapping that times **no** line (the linked lyrics are not what Suno sang) is never saved
+(:func:`_saveable`): the song import is kept with ``timing_status: "unmatched"``, and the later
+timing route refuses with ``suno_timing_unmatched``.
+
 The download URL is used once, immediately. It is never stored, logged or returned. Logs carry
 Apex ids, modes, counts and codes: never a Suno song id, a title, lyrics or a URL.
 """
@@ -74,6 +78,7 @@ from src.integrations.suno.errors import (
     SunoSongNotReady,
     SunoTimingProcessing,
     SunoTimingUnavailable,
+    SunoTimingUnmatched,
     SunoUnavailable,
 )
 from src.studio.constraints import MAX_AUDIO_VERSIONS_PER_TRACK, collect_text_issues
@@ -525,8 +530,14 @@ class SunoSongImportService:
                 if mapped is None:
                     timing_status = "failed"
                 else:
-                    saved, _ = await self._save_timeline(created.id, mapped, user_id, product_id)
-                    timeline, counts = _summary(saved), _counts(mapped)
+                    counts = _counts(mapped)
+                    if _saveable(mapped):
+                        saved, _ = await self._save_timeline(
+                            created.id, mapped, user_id, product_id
+                        )
+                        timeline = _summary(saved)
+                    else:
+                        timing_status = "unmatched"
 
         return SunoSongImportOut(
             # Read again: it now counts the timeline.
@@ -662,6 +673,7 @@ class SunoSongImportService:
             AudioHasNoLyrics: It links no lyrics, so there is nothing to time.
             SunoTimingProcessing: Suno is still working the timing out.
             SunoTimingUnavailable: Suno has none.
+            SunoTimingUnmatched: It times none of the linked lyric lines. Nothing is written.
             ExternalProviderError: Not connected, or another Suno failure.
             TimelineLimitReached: The version holds the maximum number of timelines.
         """
@@ -718,11 +730,24 @@ class SunoSongImportService:
                 "suno_import.alignment_invalid", audio_id=str(audio_id), codes=list(exc.codes)
             )
             raise
+        if not _saveable(mapped):
+            raise SunoTimingUnmatched
         saved, created = await self._save_timeline(audio_id, mapped, user_id, product_id)
         return SunoTimelineImport(
             SunoTimelineImportOut(timeline=_summary(saved), timing_counts=_counts(mapped)),
             created=created,
         )
+
+
+def _saveable(mapped: AlignmentResult) -> bool:
+    """Whether a mapping is worth a timeline: it must time at least one line. The rule of both
+    paths that save one.
+
+    An empty timeline would tell the user that the song is timed, take one of the audio version's
+    timeline slots, and freeze its plan and lyrics links - the very thing to change when the
+    lyrics are not the ones Suno sang.
+    """
+    return mapped.lines_timed > 0
 
 
 def _summary(timeline: TimelineOut) -> TimelineSummaryOut:

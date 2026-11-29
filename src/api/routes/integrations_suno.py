@@ -147,7 +147,10 @@ _TIMING_ERRORS = {
             "timeline_limit_reached, suno_not_connected or suno_reauth_required."
         ),
     ),
-    422: ResponseSpec(data_container=ErrorEnvelope, description="suno_timing_unavailable."),
+    422: ResponseSpec(
+        data_container=ErrorEnvelope,
+        description="suno_timing_unavailable or suno_timing_unmatched.",
+    ),
 }
 
 
@@ -360,7 +363,9 @@ class SunoImportController(Controller):
     ) -> Response[SunoTimelineImportOut]:
         """Fetch an imported song's timing and save it as a timeline, never current.
 
-        ``201`` for a new timeline, ``200`` when the same one already exists.
+        ``201`` for a new timeline, ``200`` when the same one already exists,
+        ``422 suno_timing_unmatched`` (nothing saved) when the timing places none of the audio's
+        lyric lines.
         """
         del data  # an empty body: the audio version names the song
         result = await suno_song_import_service.import_timeline(

@@ -625,15 +625,16 @@ callback need `Authorization: Bearer <access_token>`; mutations are legal-enforc
 | GET | `/v1/integrations/suno` | `{connected, status, scopes, connected_at}`; never a token. `no-store` |
 | DELETE | `/v1/integrations/suno` | 204: delete the stored tokens, revoke at Suno (best effort). Idempotent |
 | GET | `/v1/integrations/suno/songs?cursor&limit` | A page of the user's Suno library (`limit` 1–50, default 20), passed through, never stored. 400 `invalid_cursor`. `no-store` |
-| POST | `/v1/studio/tracks/{id}/imports/suno-song` | `{song_id, documents?, timing?, confirm_download_credit?}` → 201 (200 replay) `{audio, documents, timing_status, timeline, timing_counts, reused_asset}`. 409 `suno_processing` / `suno_download_requires_credit`: send the same body again |
-| POST | `/v1/studio/audio/{id}/timelines/imports/suno` | `{}` → 201 (200 replay) `{timeline, timing_counts}`; 409 `suno_timing_processing`, 422 `suno_timing_unavailable` |
+| POST | `/v1/studio/tracks/{id}/imports/suno-song` | `{song_id, documents?, timing?, confirm_download_credit?}` → 201 (200 replay) `{audio, documents, timing_status, timeline, timing_counts, reused_asset}`. 409 `suno_processing` / `suno_download_requires_credit`: send the same body again. `timing_status: "unmatched"`: no lyric line could be timed, so no timeline was saved |
+| POST | `/v1/studio/audio/{id}/timelines/imports/suno` | `{}` → 201 (200 replay) `{timeline, timing_counts}`; 409 `suno_timing_processing`, 422 `suno_timing_unavailable` / `suno_timing_unmatched` |
 
 Errors: `suno_not_connected`, `suno_reauth_required` (409), `suno_access_not_enabled` (403),
 `suno_song_not_found` (404), `suno_song_not_ready` (409), `suno_song_has_no_lyrics` (422),
 `suno_download_requires_credit` (409), `suno_download_not_allowed` (403),
 `suno_insufficient_credits` (402), `suno_processing` (409 + `Retry-After`), `suno_rate_limited`
 (429 + `Retry-After`), `suno_unavailable` (503), `suno_import_limit` (429 + `Retry-After`),
-`suno_timing_processing` (409 + `Retry-After`), `suno_timing_unavailable` (422),
+`suno_timing_processing` (409 + `Retry-After`), `suno_timing_unavailable` and
+`suno_timing_unmatched` (422),
 `audio_not_from_suno` and `audio_has_no_lyrics` (409). Rate limits: the product's general API
 limits; imports additionally `SUNO_IMPORTS_PER_USER_PER_HOUR` (30).
 

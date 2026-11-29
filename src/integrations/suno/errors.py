@@ -34,6 +34,7 @@ __all__ = [
     "SunoSongNotReady",
     "SunoTimingProcessing",
     "SunoTimingUnavailable",
+    "SunoTimingUnmatched",
     "SunoUnauthorized",
     "SunoUnavailable",
 ]
@@ -161,6 +162,14 @@ class SunoTimingUnavailable(SunoError):
     code = "suno_timing_unavailable"
     status_code = 422
     message = "Suno has no timing for this song."
+
+
+class SunoTimingUnmatched(SunoError):
+    """Suno's timing places none of the linked lyric lines, so there is no timeline to save."""
+
+    code = "suno_timing_unmatched"
+    status_code = 422
+    message = "Suno's timing does not time any of these lyric lines."
 
 
 class InvalidSunoCursor(SunoError):

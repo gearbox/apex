@@ -29,7 +29,9 @@ __all__ = [
 # ``\A`` and ``\Z``: msgspec searches, and ``$`` would admit a trailing newline.
 SunoSongId = Annotated[str, msgspec.Meta(min_length=1, max_length=64, pattern=r"\A[A-Za-z0-9-]+\Z")]
 SunoDocumentsMode = Literal["import", "current", "none"]
-SunoTimingStatus = Literal["complete", "processing", "unavailable", "skipped", "failed"]
+SunoTimingStatus = Literal[
+    "complete", "processing", "unavailable", "skipped", "failed", "unmatched"
+]
 
 
 class SunoAuthorizeRequest(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
@@ -101,10 +103,12 @@ class SunoSongImportOut(msgspec.Struct, kw_only=True):
     timing_status: SunoTimingStatus
     """``complete``: a timeline was saved. ``processing``: ask later. ``unavailable``: Suno has no
     timing. ``skipped``: not asked, or the audio links no lyrics. ``failed``: the timing could not
-    be mapped (the import is kept)."""
+    be mapped (the import is kept). ``unmatched``: it timed none of the linked lyric lines, so no
+    timeline was saved (the import is kept)."""
     timeline: TimelineSummaryOut | None
     """The saved ``aligner`` timeline, never current: the user reviews it and sets it current."""
     timing_counts: SunoTimingCounts | None
+    """What the mapping did, for ``complete`` and ``unmatched``; else ``null``."""
     reused_asset: bool
     """The song's file was already in the library, so nothing was downloaded."""
 

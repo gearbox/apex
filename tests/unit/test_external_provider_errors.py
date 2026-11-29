@@ -27,6 +27,7 @@ from src.integrations.suno.errors import (
     SunoSongNotReady,
     SunoTimingProcessing,
     SunoTimingUnavailable,
+    SunoTimingUnmatched,
     SunoUnavailable,
 )
 from tests.unit.helpers import hermetic_settings
@@ -56,6 +57,7 @@ _TABLE: list[tuple[ExternalProviderError, str, int, str | None, object]] = [
     (SunoImportLimit(), "suno_import_limit", 429, "3600", None),
     (SunoTimingProcessing(), "suno_timing_processing", 409, "30", None),
     (SunoTimingUnavailable(), "suno_timing_unavailable", 422, None, None),
+    (SunoTimingUnmatched(), "suno_timing_unmatched", 422, None, None),
     (InvalidSunoCursor(), "invalid_cursor", 400, None, None),
 ]
 

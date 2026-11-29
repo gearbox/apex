@@ -1527,9 +1527,10 @@ interface SunoSongImportRequest {       // unknown fields → 400
 interface SunoSongImportResult {
   audio: TrackAudio;                    // §15, origin "suno"
   documents: SunoImportResult | null;   // §10's report; null unless documents was "import"
-  timing_status: "complete" | "processing" | "unavailable" | "skipped" | "failed";
+  timing_status: "complete" | "processing" | "unavailable" | "skipped" | "failed" | "unmatched";
   timeline: TimelineSummary | null;     // §16, origin "aligner", NOT current
   timing_counts: { lines_timed: number; lines_untimed: number; words_dropped: number } | null;
+                                        // set for "complete" and "unmatched" only
   reused_asset: boolean;                // the file was already in the library: nothing was downloaded
 }
 ```
@@ -1562,10 +1563,16 @@ interface SunoSongImportResult {
 | `unavailable` | Suno has no timing for this song |
 | `skipped` | not asked (`timing: false`), or the audio links no lyrics (`documents: "none"`, `"current"` without lyrics, or imported lyrics that are headers only), or a replay |
 | `failed` | the timing could not be mapped onto the lyrics; the import is kept (time it in the editor) |
+| `unmatched` | Suno's timing timed **none** of the linked lyric lines, so **no timeline was saved** (`timeline: null`); `timing_counts` says how many lines were checked (`lines_timed: 0`). The import succeeded. Usually the linked lyrics are not what Suno sang (`documents: "current"` linked other lyrics, or the lyrics were changed on suno.com); `words_dropped > 0` means words matched but none of their times could be kept. Suggest re-importing the lyrics (below) |
+
+**After `unmatched`** (or `422 suno_timing_unmatched` below), suggest **re-importing the song's lyrics** (`documents: "import"`). ⚠️ Sending the song import again to a track that **already has the song** is a replay: `200`, nothing written, whatever `documents` says. So either:
+
+- import the song into **another track** with `documents: "import"` (the stored file is reused: no download, no credit); or
+- keep this audio version: bring the song's lyrics in with the Suno text importer (§10), point the audio at the new versions with `PATCH` (§15; still allowed, because no timeline was saved), then fetch the timing later (below).
 
 ⚠️ **The timeline is a draft from Suno's aligner and is never current by itself.** Show it in the timeline editor, let the user review it, and set it current with `PUT /v1/studio/audio/{id}/current-timeline` (§16) only when they accept it. It times the lines whose words match what Suno sang; others stay untimed (`lines_untimed`), no time is ever invented, and a time that would overlap or run past the audio is dropped, not moved (`words_dropped`). Words with `inferred: true` are Suno's guesses.
 
-**Later:** `POST /v1/studio/audio/{id}/timelines/imports/suno` with body `{}` → `201 {timeline: TimelineSummary, timing_counts}`, or `200` when that exact timeline already exists. `409 suno_timing_processing` (`Retry-After: 30`) while Suno is working; `422 suno_timing_unavailable` when it has none; `409 audio_not_from_suno` for audio not imported from Suno; `409 audio_has_no_lyrics` for audio that links no lyrics (link them first with `PATCH`, §15; the links freeze once a timeline exists).
+**Later:** `POST /v1/studio/audio/{id}/timelines/imports/suno` with body `{}` → `201 {timeline: TimelineSummary, timing_counts}`, or `200` when that exact timeline already exists. `409 suno_timing_processing` (`Retry-After: 30`) while Suno is working; `422 suno_timing_unavailable` when it has none; `422 suno_timing_unmatched` when its timing times none of the linked lyric lines (**nothing is saved**; see above); `409 audio_not_from_suno` for audio not imported from Suno; `409 audio_has_no_lyrics` for audio that links no lyrics (link them first with `PATCH`, §15; the links freeze once a timeline exists).
 
 ### Audio versions
 
@@ -1599,6 +1606,7 @@ interface SunoSongImportResult {
 | `suno_import_limit` | 429 | more than **30** imports in an hour (`SUNO_IMPORTS_PER_USER_PER_HOUR`); deleting audio does not reset it | 3600 |
 | `suno_timing_processing` | 409 | later timing route: not ready | 30 |
 | `suno_timing_unavailable` | 422 | later timing route: Suno has none | |
+| `suno_timing_unmatched` | 422 | later timing route: Suno's timing times none of the lyric lines; nothing saved (see "Timing") | |
 | `audio_not_from_suno` | 409 | later timing route on audio not imported from Suno | |
 | `audio_has_no_lyrics` | 409 | later timing route on audio without lyrics | |
 | `invalid_cursor` | 400 | a library cursor Apex did not issue | |

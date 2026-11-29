@@ -40,6 +40,7 @@ from src.api.schemas.studio import (
     PlanVersionCreate,
     ProjectProfilePut,
     TrackAudioCreate,
+    TrackAudioPatch,
 )
 from src.api.security.jwt import JWTConfig, JWTService
 from src.api.services import suno_import as suno_import_module
@@ -74,7 +75,7 @@ from src.integrations.suno.errors import (
     SunoUnauthorized,
     SunoUnavailable,
 )
-from src.integrations.suno.port import SongPage, SunoAlignment
+from src.integrations.suno.port import SongPage, SunoAlignment, SunoWord
 from src.studio.documents import (
     LyricLine,
     LyricsDocument,
@@ -981,10 +982,23 @@ async def test_a_malformed_request_is_refused_before_anything(
 # ---------------------------------------------------------------------------
 
 
+def _lyrics_sung(verse: UUID, chorus: UUID, text: str) -> LyricsDocument:
+    """``text`` (a verse block and a chorus block, each under its header) as lyrics of those two
+    sections."""
+    verse_lines, chorus_lines = (part.splitlines()[1:] for part in text.split("\n\n"))
+    return LyricsDocument(
+        language="en",
+        sections=tuple(
+            LyricsSection(section_id=section, lines=tuple(LyricLine(text=line) for line in lines))
+            for section, lines in ((verse, verse_lines), (chorus, chorus_lines))
+        ),
+    )
+
+
 async def _current_documents(
-    harness: _Harness, user: User, track_id: UUID, *, with_lyrics: bool
+    harness: _Harness, user: User, track_id: UUID, *, with_lyrics: bool, sung: str = SONG_LYRICS
 ) -> tuple[UUID, UUID | None]:
-    """Give the track its own current plan (and lyrics) saying what the song sings."""
+    """Give the track its own current plan (and lyrics), by default saying what the song sings."""
     verse, chorus = uuid4(), uuid4()
     plan = PlanDocument(
         title="Mine",
@@ -993,7 +1007,6 @@ async def _current_documents(
             PlanSection(id=chorus, kind=StudioSectionKind.CHORUS),
         ),
     )
-    verse_lines, chorus_lines = (part.splitlines()[1:] for part in SONG_LYRICS.split("\n\n"))
     async with harness.sessions() as session:
         versions = DocumentVersionService(session)
         saved, _ = await versions.create(
@@ -1008,16 +1021,7 @@ async def _current_documents(
             lyrics, _ = await versions.create(
                 track_id,
                 LyricsVersionCreate(
-                    content=LyricsDocument(
-                        language="en",
-                        sections=tuple(
-                            LyricsSection(
-                                section_id=section,
-                                lines=tuple(LyricLine(text=line) for line in lines),
-                            )
-                            for section, lines in ((verse, verse_lines), (chorus, chorus_lines))
-                        ),
-                    ),
+                    content=_lyrics_sung(verse, chorus, sung),
                     based_on_plan_version_id=saved.version.id,
                 ),
                 user.id,
@@ -1221,6 +1225,136 @@ async def test_later_timing_refuses_audio_without_lyrics_or_not_from_suno(
     for response in (unknown, foreign):
         assert (response.status_code, _error(response)) == (404, "audio_version_not_found")
     assert harness.suno.calls == []
+
+
+# ---------------------------------------------------------------------------
+# a timing that times no line is not saved
+# ---------------------------------------------------------------------------
+
+
+def _aligned(*pieces: str) -> SunoAlignment:
+    """A complete alignment of ``pieces``, half a second each."""
+    return SunoAlignment(
+        status="complete",
+        words=tuple(
+            SunoWord(
+                text=piece,
+                start_s=1 + index / 2,
+                end_s=1.4 + index / 2,
+                success=True,
+                p_align=0.9,
+            )
+            for index, piece in enumerate(pieces)
+        ),
+    )
+
+
+_NO_LINE_TIMED = {"lines_timed": 0, "lines_untimed": 5, "words_dropped": 0}
+
+
+async def test_an_import_whose_timing_matches_no_line_saves_no_timeline(
+    harness: _Harness, user: User
+) -> None:
+    harness.suno.alignment = _aligned(" totally", " different")
+    track_id = await harness.new_track(user)
+
+    async with harness.client() as client:
+        response = await harness.import_song(client, user, track_id)
+
+    body = response.json()
+    assert response.status_code == 201, response.text
+    assert (body["timing_status"], body["timeline"]) == ("unmatched", None)
+    assert body["timing_counts"] == _NO_LINE_TIMED
+    assert body["audio"]["timeline_count"] == 0
+    assert body["audio"]["lyrics_version_id"] == body["documents"]["lyrics_version"]["id"]
+    assert await harness.rows(user) == {
+        "assets": 1,
+        "audio": 1,
+        "versions": 2,
+        "timelines": 0,
+        "ledger": 1,
+        "holds": 1,
+    }
+    assert len(harness.r2.objects) == 1
+
+
+async def test_later_timing_that_matches_no_line_is_refused_and_writes_nothing(
+    harness: _Harness, user: User
+) -> None:
+    track_id = await harness.new_track(user)
+
+    async with harness.client() as client:
+        imported = await harness.import_song(client, user, track_id, timing=False)
+        before = await harness.rows(user)
+        harness.suno.alignment = _aligned(" totally", " different")
+        response = await _later(client, user, imported.json()["audio"]["id"])
+
+    assert (response.status_code, _error(response)) == (422, "suno_timing_unmatched")
+    assert await harness.rows(user) == before
+    assert before["timelines"] == 0
+
+
+async def test_one_matched_line_is_enough_for_a_timeline(harness: _Harness, user: User) -> None:
+    harness.suno.alignment = _aligned("Carry", " me", " home")
+
+    async with harness.client() as client:
+        imported = await harness.import_song(client, user, await harness.new_track(user))
+        replayed = await _later(client, user, imported.json()["audio"]["id"])
+
+    body = imported.json()
+    assert imported.status_code == 201, imported.text
+    assert body["timing_status"] == "complete"
+    assert body["timing_counts"] == {"lines_timed": 1, "lines_untimed": 4, "words_dropped": 0}
+    assert replayed.status_code == 200, replayed.text
+    assert replayed.json()["timeline"]["id"] == body["timeline"]["id"]
+    assert (await harness.rows(user))["timelines"] == 1
+
+
+async def test_after_an_unmatched_timing_the_audio_can_take_other_lyrics_and_be_timed(
+    harness: _Harness, user: User
+) -> None:
+    """Nothing was saved, so the audio's links are not frozen (contract §17)."""
+    track_id = await harness.new_track(user)
+    plan_id, other_lyrics_id = await _current_documents(
+        harness,
+        user,
+        track_id,
+        with_lyrics=True,
+        sung="[Verse]\nwholly other words\n\n[Chorus]\nnothing alike at all",
+    )
+
+    async with harness.client() as client:
+        imported = await harness.import_song(client, user, track_id, documents="current")
+        audio_id = imported.json()["audio"]["id"]
+        refused = await _later(client, user, audio_id)
+        async with harness.sessions() as session:
+            # The words Suno sang, as new lyrics of the same plan.
+            plan = await session.get_one(StudioDocumentVersion, plan_id)
+            verse, chorus = (UUID(section["id"]) for section in plan.content["sections"])
+            sung, _ = await DocumentVersionService(session).create(
+                track_id,
+                LyricsVersionCreate(
+                    content=_lyrics_sung(verse, chorus, SONG_LYRICS),
+                    based_on_plan_version_id=plan_id,
+                    parent_version_id=other_lyrics_id,
+                ),
+                user.id,
+                _PRODUCT,
+                origin=StudioDocumentOrigin.USER,
+            )
+            await TrackAudioService(session, make_holds(session)).patch(
+                UUID(audio_id),
+                user.id,
+                _PRODUCT,
+                TrackAudioPatch(lyrics_version_id=sung.version.id),
+            )
+            await session.commit()
+        timed = await _later(client, user, audio_id)
+
+    assert imported.json()["timing_status"] == "unmatched", imported.text
+    assert (refused.status_code, _error(refused)) == (422, "suno_timing_unmatched")
+    assert timed.status_code == 201, timed.text
+    assert timed.json()["timing_counts"]["lines_timed"] == 5
 
 
 # ---------------------------------------------------------------------------
