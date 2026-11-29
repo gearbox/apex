@@ -26,7 +26,6 @@ from src.core.config import Settings  # noqa: TC001 - Litestar resolves it at ru
 from src.core.enums import ExternalProvider
 from src.core.host_suffixes import parse_host_suffixes
 from src.core.redis import get_redis_client
-from src.db.repositories.user import UserRepository
 from src.integrations.suno.download import SunoDownloadFetcher
 from src.integrations.suno.http_client import HttpSunoClient
 from src.integrations.suno.oauth import SunoOAuthClient
@@ -141,12 +140,11 @@ def get_suno_library_service() -> SunoLibraryService:
     return SunoLibraryService(accounts=stack.accounts, suno=stack.client)
 
 
-def get_suno_link_service(session: AsyncSession, settings: Settings) -> SunoLinkService:
+def get_suno_link_service(settings: Settings) -> SunoLinkService:
     stack = get_suno_stack()
     return SunoLinkService(
         oauth=stack.oauth,
         store=RedisOAuthFlowStore(get_redis_client),
         accounts=stack.accounts,
-        users=UserRepository(session),
         settings=settings,
     )

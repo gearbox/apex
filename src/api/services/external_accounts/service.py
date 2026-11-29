@@ -29,10 +29,11 @@ from typing import TYPE_CHECKING, Final, Protocol
 import structlog
 
 from src.api.services.external_accounts.crypto import TokenCipherError, token_aad
-from src.api.services.external_accounts.errors import NotConnected, ReauthRequired
+from src.api.services.external_accounts.errors import LinkRefused, NotConnected, ReauthRequired
 from src.core.enums import ExternalLinkStatus, ExternalProvider
 from src.core.external_providers import ProviderInvalidGrantError, ProviderUnauthorizedError
 from src.db.repositories.external_account import ExternalAccountLinkRepository
+from src.db.repositories.user import UserRepository
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -124,11 +125,21 @@ class ExternalAccountService:
     async def link(
         self, user_id: UUID, product_id: str, provider: ExternalProvider, tokens: TokenSet
     ) -> None:
-        """Store a freshly granted token pair; connecting again replaces the link."""
+        """Store a freshly granted token pair; connecting again replaces the link.
+
+        This is the one writer of links, so the rule that a closed account holds none is kept
+        here: the user row is share-locked and checked in the transaction that writes the link
+        (users row, then link row; see ``UserRepository.lock_active_for_link``).
+
+        Raises:
+            LinkRefused: ``user_id`` is not an active user of ``product_id``. Nothing is written.
+        """
         aad = token_aad(provider, user_id, product_id)
         access, key_id = self._cipher.seal(tokens.access, aad)
         refresh, _ = self._cipher.seal(tokens.refresh, aad)
         async with self._sessions() as session, session.begin():
+            if not await UserRepository(session).lock_active_for_link(user_id, product_id):
+                raise LinkRefused(provider)
             await ExternalAccountLinkRepository(session).upsert(
                 user_id=user_id,
                 product_id=product_id,

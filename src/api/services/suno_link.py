@@ -26,6 +26,7 @@ from urllib.parse import quote, urlencode
 import structlog
 
 from src.api.security.oauth_tx_cookie import binding_hash
+from src.api.services.external_accounts import LinkRefused
 from src.api.services.oauth.models import SunoLinkFlow
 from src.api.services.oauth.pkce import (
     generate_opaque_token,
@@ -44,7 +45,6 @@ if TYPE_CHECKING:
     from src.core.config import Settings
     from src.core.external_providers import TokenSet
     from src.core.product import ProductConfig
-    from src.db.repositories.user import UserRepository
 
 __all__ = [
     "REQUIRED_SCOPES",
@@ -88,8 +88,8 @@ class _Refused(Exception):
 
 
 class SunoLinkService:
-    """Request-scoped: the user check reads through the request's session. The link itself is
-    written by the account service in its own transaction."""
+    """The connect flow. It holds no database session: the account service writes the link in its
+    own transaction, and checks there that the user may have one."""
 
     def __init__(
         self,
@@ -97,13 +97,11 @@ class SunoLinkService:
         oauth: SunoAuthorizationClient,
         store: SunoLinkFlowStore,
         accounts: ExternalAccountService,
-        users: UserRepository,
         settings: Settings,
     ) -> None:
         self._oauth = oauth
         self._store = store
         self._accounts = accounts
-        self._users = users
         self._settings = settings
 
     async def start(
@@ -188,10 +186,10 @@ class SunoLinkService:
         tokens = await self._oauth.exchange(code, flow.code_verifier)
         if not set((tokens.scope or "").split()) >= REQUIRED_SCOPES:
             raise _Refused(SunoLinkErrorCode.SCOPE_DENIED)
-        user = await self._users.get_user(flow.user_id)
-        if user is None or not user.is_active or user.product_id != product.slug:
-            raise _Refused(SunoLinkErrorCode.ACCOUNT_INACTIVE)
-        await self._accounts.link(flow.user_id, product.slug, ExternalProvider.SUNO, tokens)
+        try:
+            await self._accounts.link(flow.user_id, product.slug, ExternalProvider.SUNO, tokens)
+        except LinkRefused:
+            raise _Refused(SunoLinkErrorCode.ACCOUNT_INACTIVE) from None
 
     def _failed(
         self, product: ProductConfig, return_to: str | None, code: SunoLinkErrorCode

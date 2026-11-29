@@ -18,7 +18,9 @@ from structlog.testing import capture_logs
 
 from src.api.services.external_accounts import (
     REFRESH_SKEW_S,
+    DetachedGrant,
     ExternalAccountClosure,
+    LinkRefused,
     NotConnected,
     ReauthRequired,
     TokenCipherError,
@@ -29,12 +31,15 @@ from src.core.external_providers import (
     ProviderUnauthorizedError,
 )
 from src.db.models.external_account import ExternalAccountLink
+from src.db.repositories.external_account import ExternalAccountLinkRepository
+from src.db.repositories.user import UserRepository
 from src.integrations.suno.errors import SunoUnavailable
-from tests.db_locks import wait_until_blocked_by
+from tests.db_locks import backend_pid, wait_until_blocked, wait_until_blocked_by
 from tests.suno_support import GRANTED_SCOPES, FakeSunoOAuth, link, make_accounts, make_cipher
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
+    from typing import Any
     from uuid import UUID
 
     from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
@@ -553,4 +558,149 @@ async def test_deleting_the_user_row_removes_its_links(
     async with sessions() as session, session.begin():
         await session.execute(text("DELETE FROM users WHERE id = :u"), {"u": user.id})
 
+    assert await _row(sessions, user.id) is None
+
+
+# ---------------------------------------------------------------------------
+# linking against an account closure (users row -> link row)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("why", ["deactivated", "another-product", "deleted"])
+async def test_an_account_that_may_hold_no_link_is_refused_and_nothing_is_written(
+    sessions: async_sessionmaker[AsyncSession], user: User, why: str
+) -> None:
+    accounts = make_accounts(sessions, FakeSunoOAuth())
+    product = "vex" if why == "another-product" else PRODUCT
+    if why != "another-product":
+        statement = (
+            "UPDATE users SET is_active = false WHERE id = :u"
+            if why == "deactivated"
+            else "DELETE FROM users WHERE id = :u"
+        )
+        async with sessions() as session, session.begin():
+            await session.execute(text(statement), {"u": user.id})
+
+    with pytest.raises(LinkRefused) as caught:
+        await link(accounts, user.id, product)
+
+    assert (caught.value.code, caught.value.status_code) == ("suno_link_refused", 409)
+    assert await _row(sessions, user.id) is None
+
+
+async def test_a_refused_link_leaves_an_earlier_one_untouched(
+    sessions: async_sessionmaker[AsyncSession], user: User
+) -> None:
+    """Admin deactivation keeps links; a callback that lands afterwards changes nothing."""
+    accounts = make_accounts(sessions, FakeSunoOAuth())
+    await link(accounts, user.id)
+    before = await _row(sessions, user.id)
+    assert before is not None
+    async with sessions() as session, session.begin():
+        await UserRepository(session).soft_delete_user(user.id)
+
+    with pytest.raises(LinkRefused):
+        await link(accounts, user.id, refresh="refresh-late")
+
+    after = await _row(sessions, user.id)
+    assert after is not None
+    assert (after.refresh_token_enc, after.updated_at) == (
+        before.refresh_token_enc,
+        before.updated_at,
+    )
+
+
+async def test_a_link_waits_for_an_open_closure_and_is_then_refused(
+    watched_engine: tuple[AsyncEngine, list[int]],
+    db_engine: AsyncEngine,
+    hold_world: HoldWorld,
+    user: User,
+) -> None:
+    """Closure first. The link's foreign-key lock alone would not wait for the closure: its row
+    would go in after the closure had deleted the links, and survive it."""
+    engine, pids = watched_engine
+    oauth = FakeSunoOAuth()
+    accounts = make_accounts(async_sessionmaker(bind=engine, expire_on_commit=False), oauth)
+    writer: asyncio.Task[None] | None = None
+    try:
+        async with hold_world.factory() as closing:
+            holder = await backend_pid(closing)
+            users = UserRepository(closing)
+            await users.soft_delete_user(user.id)
+            assert await ExternalAccountClosure(closing, accounts).detach(user.id) == []
+            writer = asyncio.create_task(link(accounts, user.id))
+            waiter = await wait_until_blocked_by(db_engine, holder)
+            assert waiter == pids[-1]  # it is the link's transaction that waits
+            assert not writer.done()
+            # Ending the sessions takes the row FOR UPDATE while the link waits: no deadlock.
+            await users.lock_user_for_session_change(user.id)
+            await closing.commit()
+    finally:
+        results = await asyncio.gather(
+            *([] if writer is None else [writer]), return_exceptions=True
+        )
+
+    (refused,) = results
+    assert isinstance(refused, LinkRefused)
+    assert await _row(hold_world.factory, user.id) is None
+
+
+async def test_a_closure_waits_for_a_link_being_written_and_then_removes_it(
+    db_engine: AsyncEngine,
+    hold_world: HoldWorld,
+    user: User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Link first: the closure's UPDATE of the user waits, so its DELETE sees the new row."""
+    sessions = hold_world.factory
+    about_to_write, release = asyncio.Event(), asyncio.Event()
+    upsert = ExternalAccountLinkRepository.upsert
+
+    async def held_upsert(self: ExternalAccountLinkRepository, **values: Any) -> object:
+        about_to_write.set()  # the user row is locked, nothing is written yet
+        await asyncio.wait_for(release.wait(), 15)
+        return await upsert(self, **values)
+
+    monkeypatch.setattr(ExternalAccountLinkRepository, "upsert", held_upsert)
+    seen_at_revoke: list[ExternalAccountLink | None] = []
+
+    async def on_revoke(_token: str) -> None:
+        seen_at_revoke.append(await _row(sessions, user.id))
+
+    oauth = FakeSunoOAuth(on_revoke=on_revoke)
+    accounts = make_accounts(sessions, oauth)
+    closer_pid: asyncio.Future[int] = asyncio.get_running_loop().create_future()
+    user_updated = asyncio.Event()
+
+    async def close_the_account() -> list[DetachedGrant]:
+        async with sessions() as session:
+            closer_pid.set_result(await backend_pid(session))
+            users = UserRepository(session)
+            await users.soft_delete_user(user.id)
+            user_updated.set()
+            await users.lock_user_for_session_change(user.id)
+            closure = ExternalAccountClosure(session, accounts)
+            grants = await closure.detach(user.id)
+            assert oauth.revoked == []  # not before the commit
+            await session.commit()
+            await closure.revoke(grants)
+            return grants
+
+    writer = asyncio.create_task(link(accounts, user.id, refresh="refresh-late"))
+    closer: asyncio.Task[list[DetachedGrant]] | None = None
+    try:
+        await asyncio.wait_for(about_to_write.wait(), 10)
+        closer = asyncio.create_task(close_the_account())
+        await wait_until_blocked(db_engine, await asyncio.wait_for(closer_pid, 10))
+        # It is the UPDATE of the user that waits, not the FOR UPDATE that comes after it,
+        # which would wait for the link's foreign-key lock too.
+        assert not user_updated.is_set()
+    finally:
+        release.set()
+        racing: list[asyncio.Task[Any]] = [task for task in (writer, closer) if task is not None]
+        results = await asyncio.gather(*racing, return_exceptions=True)
+
+    assert results == [None, [DetachedGrant(SUNO, "refresh-late")]]
+    assert oauth.revoked == ["refresh-late"]
+    assert seen_at_revoke == [None]  # the delete was committed when Suno was called
     assert await _row(sessions, user.id) is None

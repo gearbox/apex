@@ -8,6 +8,7 @@ from __future__ import annotations
 from src.api.services.external_accounts.crypto import TokenCipher, TokenCipherError, token_aad
 from src.api.services.external_accounts.errors import (
     ExternalAccountError,
+    LinkRefused,
     NotConnected,
     ReauthRequired,
 )
@@ -27,6 +28,7 @@ __all__ = [
     "ExternalAccountError",
     "ExternalAccountService",
     "ExternalOAuthClient",
+    "LinkRefused",
     "LinkStatus",
     "NotConnected",
     "ReauthRequired",

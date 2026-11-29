@@ -31,7 +31,6 @@ from src.api.services.token_revocation import TokenRevocationService
 from src.core.external_providers import ExternalProviderError
 from src.db.models.external_account import ExternalAccountLink
 from src.db.models.user import User
-from src.db.repositories.user import UserRepository
 from src.integrations.suno.errors import SunoInvalidGrant, SunoUnavailable
 from tests.legal_support import make_legal_registry
 from tests.library_holds_support import SECRET, bearer
@@ -68,7 +67,6 @@ class _Harness:
         self.settings = hermetic_settings(
             debug=False, app_url_synthara=_APP_URL, app_url_vex="https://vex.pics"
         )
-        self.users: type[UserRepository] = UserRepository
 
     def app(self) -> Litestar:
         async def provide_session() -> AsyncGenerator[AsyncSession]:
@@ -76,12 +74,11 @@ class _Harness:
                 yield session
                 await session.commit()
 
-        def provide_link_service(session: AsyncSession) -> SunoLinkService:
+        def provide_link_service() -> SunoLinkService:
             return SunoLinkService(
                 oauth=self.oauth,
                 store=self.store,
                 accounts=self.accounts,
-                users=self.users(session),
                 settings=self.settings,
             )
 

@@ -10,7 +10,7 @@ from litestar.testing import TestClient
 
 from src.api.app import external_provider_error_handler
 from src.api.dependencies.suno import build_suno_stack
-from src.api.services.external_accounts import NotConnected, ReauthRequired
+from src.api.services.external_accounts import LinkRefused, NotConnected, ReauthRequired
 from src.core.enums import ExternalProvider
 from src.core.external_providers import ExternalProviderError
 from src.integrations.suno.errors import (
@@ -36,6 +36,7 @@ pytestmark = pytest.mark.unit
 _TABLE: list[tuple[ExternalProviderError, str, int, str | None, object]] = [
     (NotConnected(ExternalProvider.SUNO), "suno_not_connected", 409, None, None),
     (ReauthRequired(ExternalProvider.SUNO), "suno_reauth_required", 409, None, None),
+    (LinkRefused(ExternalProvider.SUNO), "suno_link_refused", 409, None, None),
     (SunoAccessNotEnabled(), "suno_access_not_enabled", 403, None, None),
     (SunoSongNotFound(), "suno_song_not_found", 404, None, None),
     (SunoSongNotReady(), "suno_song_not_ready", 409, None, None),

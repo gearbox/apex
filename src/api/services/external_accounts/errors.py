@@ -1,7 +1,9 @@
 """Failures of a connected account itself; each names its provider in the code (SL-8).
 
 Rendered by the one handler of :class:`~src.core.external_providers.ExternalProviderError`:
-``409 suno_not_connected`` and ``409 suno_reauth_required``.
+``409 suno_not_connected`` and ``409 suno_reauth_required``. :class:`LinkRefused` reaches no
+client under its own code: the connect callback, which never raises, redirects with
+``account_inactive``.
 """
 
 from __future__ import annotations
@@ -13,7 +15,7 @@ from src.core.external_providers import ExternalProviderError
 if TYPE_CHECKING:
     from src.core.enums import ExternalProvider
 
-__all__ = ["ExternalAccountError", "NotConnected", "ReauthRequired"]
+__all__ = ["ExternalAccountError", "LinkRefused", "NotConnected", "ReauthRequired"]
 
 
 class ExternalAccountError(ExternalProviderError):
@@ -40,3 +42,11 @@ class ReauthRequired(ExternalAccountError):
 
     suffix = "reauth_required"
     message = "The connection has expired; connect the account again."
+
+
+class LinkRefused(ExternalAccountError):
+    """This Apex account may take no link: it is closed, deactivated or gone, or is not an
+    account of the product. Nothing was written."""
+
+    suffix = "link_refused"
+    message = "This account cannot connect an external account."
