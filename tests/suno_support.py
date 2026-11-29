@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -23,24 +24,33 @@ from src.api.services.external_accounts import ExternalAccountService, TokenCiph
 from src.core.enums import ExternalProvider
 from src.core.external_providers import TokenSet
 from src.integrations.suno.download import SunoDownloadFetcher
-from src.integrations.suno.errors import SunoSongNotFound
+from src.integrations.suno.errors import SunoIdempotencyConflict, SunoSongNotFound
 from src.integrations.suno.port import (
     SongPage,
+    SunoAccount,
     SunoAlignment,
+    SunoCreation,
     SunoDownload,
     SunoSong,
+    SunoStream,
     SunoWord,
+    VoicePage,
 )
 from src.integrations.suno.transport import build_suno_http_client
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable
     from uuid import UUID
 
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     from src.api.services.oauth.models import SunoLinkFlow
-    from src.integrations.suno.port import DownloadFormat, DownloadStatus
+    from src.integrations.suno.port import (
+        DownloadFormat,
+        DownloadStatus,
+        SunoCreateBody,
+        VoiceCollection,
+    )
 
 __all__ = [
     "DOWNLOAD_HOST",
@@ -59,6 +69,7 @@ __all__ = [
     "download_url",
     "fixture_alignment",
     "link",
+    "make_account",
     "make_accounts",
     "make_cipher",
     "make_song",
@@ -116,10 +127,15 @@ class FakeSunoOAuth:
     exchanges: list[tuple[str, str]] = field(default_factory=list)
     revoked: list[str] = field(default_factory=list)
     on_revoke: Callable[[str], object] | None = None
+    requested_scopes: list[str | None] = field(default_factory=list)
+    """The ``scopes`` of each authorize URL; ``None`` means the configured ones."""
 
-    async def authorization_url(self, *, state: str, code_challenge: str) -> str:
+    async def authorization_url(
+        self, *, state: str, code_challenge: str, scopes: str | None = None
+    ) -> str:
         if self.discovery_error is not None:
             raise self.discovery_error
+        self.requested_scopes.append(scopes)
         query = urlencode({"state": state, "code_challenge": code_challenge})
         return f"https://suno.test/oauth/authorize/?{query}"
 
@@ -209,6 +225,19 @@ def make_song(song_id: str = SONG_ID, **fields: object) -> SunoSong:
     return SunoSong(**values)  # type: ignore[arg-type]
 
 
+def make_account(**fields: object) -> SunoAccount:
+    values: dict[str, object] = {
+        "plan_name": "Pro Plan",
+        "credits_remaining": 2480,
+        "download_credits_remaining": 16,
+        "monthly_limit": 2500,
+        "allowed_models": ("v6-mini", "v6", "v6-wild"),
+        "features": frozenset({"generate.custom", "controls.advanced", "voices", "audio.download"}),
+    }
+    values.update(fields)
+    return SunoAccount(**values)  # type: ignore[arg-type]
+
+
 def fixture_alignment() -> SunoAlignment:
     """``tests/fixtures/suno/alignment_complete.json`` as the adapter returns it."""
     body = json.loads((_FIXTURES / "alignment_complete.json").read_text())
@@ -236,7 +265,12 @@ class FakeSunoClient:
     """``SunoClientPort`` over dicts. Every call is recorded with its token and arguments.
 
     ``on_call`` runs first on every call (to observe or change the world mid-import); ``errors``
-    maps a method name to the exception it raises.
+    maps a method name to the exception it raises, and ``error_queue`` to the exceptions its next
+    calls raise, one each.
+
+    Creation keeps Suno's idempotency: the same key with the same body answers the same songs as a
+    replay, and with another body is a conflict. ``after_accept`` runs once Suno has made the songs
+    but before the answer (raise in it to lose the answer, as a crash would).
     """
 
     songs: dict[str, SunoSong] = field(default_factory=dict)
@@ -246,8 +280,18 @@ class FakeSunoClient:
     """``requires_credit`` until a request comes with ``confirm``."""
     pages: list[SongPage] = field(default_factory=list)
     errors: dict[str, Exception] = field(default_factory=dict)
+    error_queue: dict[str, list[Exception]] = field(default_factory=dict)
     on_call: Callable[[str], Awaitable[None]] | None = None
     calls: list[tuple[str, dict[str, object]]] = field(default_factory=list)
+    creations: dict[str, tuple[SunoCreateBody, tuple[str, ...]]] = field(default_factory=dict)
+    """Suno's side of idempotency: key -> (body, clip ids). One entry per generation made."""
+    creation_status: str = "submitted"
+    after_accept: Callable[[], Awaitable[None]] | None = None
+    account: SunoAccount = field(default_factory=lambda: make_account())  # noqa: PLW0108 - defined below
+    voice_pages: list[VoicePage] = field(default_factory=list)
+    stream_audio: bytes = b"ID3-fake-audio-0123456789"
+    stream_content_type: str = "audio/mpeg"
+    open_streams: int = 0
 
     def called(self, name: str) -> list[dict[str, object]]:
         return [arguments for called, arguments in self.calls if called == name]
@@ -256,8 +300,114 @@ class FakeSunoClient:
         self.calls.append((name, arguments))
         if self.on_call is not None:
             await self.on_call(name)
+        if self.error_queue.get(name):
+            raise self.error_queue[name].pop(0)
         if name in self.errors:
             raise self.errors[name]
+
+    def set_clip(self, clip_id: str, **fields: object) -> None:
+        """Change what Suno says about a clip it made."""
+        song = self.songs[clip_id]
+        self.songs[clip_id] = make_song(
+            clip_id,
+            **{
+                "title": song.title,
+                "status": song.status,
+                "duration_s": song.duration_s,
+                "image_url": song.image_url,
+                "lyrics": song.lyrics,
+                "style": song.style,
+                "negative_style": song.negative_style,
+                "song_url": song.song_url,
+                **fields,
+            },
+        )
+
+    async def create_song(
+        self, token: str, body: SunoCreateBody, *, idempotency_key: str
+    ) -> SunoCreation:
+        await self._enter("create_song", token=token, body=body, idempotency_key=idempotency_key)
+        known = self.creations.get(idempotency_key)
+        if known is not None:
+            if known[0] != body:
+                raise SunoIdempotencyConflict
+            clip_ids = known[1]
+        else:
+            clip_ids = (str(uuid4()), str(uuid4()))
+            self.creations[idempotency_key] = (body, clip_ids)
+            for clip_id in clip_ids:
+                self.songs[clip_id] = make_song(
+                    clip_id,
+                    title=body.title or "",
+                    status="submitted",
+                    duration_s=None,
+                    image_url=None,
+                    lyrics=body.lyrics,
+                    style=body.style,
+                    song_url=f"https://suno.example/song/{clip_id}",
+                )
+        if self.after_accept is not None:
+            await self.after_accept()
+        return SunoCreation(
+            id=clip_ids[0],
+            clip_ids=clip_ids,
+            status=self.creation_status,
+            replayed=known is not None,
+        )
+
+    async def get_account(self, token: str) -> SunoAccount:
+        await self._enter("get_account", token=token)
+        return self.account
+
+    async def list_voices(
+        self,
+        token: str,
+        *,
+        collection: VoiceCollection,
+        cursor: str | None,
+        limit: int,
+        query: str | None,
+    ) -> VoicePage:
+        await self._enter(
+            "list_voices",
+            token=token,
+            collection=collection,
+            cursor=cursor,
+            limit=limit,
+            query=query,
+        )
+        return self.voice_pages.pop(0)
+
+    @asynccontextmanager
+    async def open_stream(
+        self, token: str, song_id: str, *, range_header: str | None
+    ) -> AsyncIterator[SunoStream]:
+        await self._enter("open_stream", token=token, song_id=song_id, range_header=range_header)
+        data = self.stream_audio
+        status, content_range = 200, None
+        if range_header is not None:
+            start_text, end_text = range_header.removeprefix("bytes=").split("-")
+            start = int(start_text)
+            end = int(end_text) if end_text else len(data) - 1
+            status, content_range = 206, f"bytes {start}-{end}/{len(data)}"
+            data = data[start : end + 1]
+
+        async def body() -> AsyncIterator[bytes]:
+            for offset in range(0, len(data), 8):
+                yield data[offset : offset + 8]
+
+        self.open_streams += 1
+        try:
+            yield SunoStream(
+                status_code=status,
+                content_type=self.stream_content_type,
+                content_length=len(data),
+                content_range=content_range,
+                accept_ranges="bytes",
+                body=body(),
+            )
+        finally:
+            self.open_streams -= 1
 
     async def list_songs(self, token: str, *, cursor: str | None, limit: int) -> SongPage:
         await self._enter("list_songs", token=token, cursor=cursor, limit=limit)

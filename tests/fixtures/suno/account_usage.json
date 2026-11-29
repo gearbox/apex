@@ -1,0 +1,22 @@
+{
+  "allowed_models": ["v6-mini", "v6", "v6-wild"],
+  "features": [
+    "audio.download",
+    "controls.advanced",
+    "generate.custom",
+    "generate.simple",
+    "library.read",
+    "voices"
+  ],
+  "metered_features": {},
+  "suno_account": {
+    "plan": {"name": "Pro Plan", "period": "month"},
+    "credits_remaining": 2480,
+    "download_credits_remaining": 16,
+    "monthly_limit": 2500,
+    "monthly_usage": 20,
+    "renews_on": "2026-12-15T00:00:00Z",
+    "cancel_on": null,
+    "visuals_credits_remaining": 0
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "voices": [
+    {
+      "id": "b2c3d4e5-0000-4000-8000-000000000001",
+      "name": "Evening Alto",
+      "description": "A warm, low voice.",
+      "image_url": "https://cdn.suno.example/voices/b2c3d4e5.jpeg",
+      "root_clip_id": "b2c3d4e5-0000-4000-8000-0000000000ff",
+      "source": "clip",
+      "is_public": false,
+      "is_owned": true
+    },
+    {
+      "id": "b2c3d4e5-0000-4000-8000-000000000002",
+      "name": "Plain Tenor",
+      "description": "",
+      "image_url": null,
+      "root_clip_id": "b2c3d4e5-0000-4000-8000-0000000000fe",
+      "source": "upload",
+      "is_public": false,
+      "is_owned": true
+    }
+  ]
+}
