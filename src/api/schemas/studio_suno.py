@@ -47,7 +47,8 @@ class SunoGenerationCreate(msgspec.Struct, kw_only=True, forbid_unknown_fields=T
     model: SunoModelName | None = None
     """One of the account's ``allowed_models``; the plan's default when omitted."""
     vocal_gender: SunoVocalGender | None = None
-    """Not with a voice: send ``voice_id: null`` to use it with an artist that has one."""
+    """Not with a voice: send ``voice_id: null`` to use it with an artist that has one. Neither it
+    nor a voice for an instrumental plan."""
     voice_id: SunoVoiceId | msgspec.UnsetType | None = msgspec.UNSET
     """Omitted: the project artist's default voice, if any (never for an instrumental plan).
     ``null``: no voice."""

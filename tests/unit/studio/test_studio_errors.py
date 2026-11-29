@@ -100,7 +100,7 @@ CASES: list[tuple[Callable[[], Exception], int, str]] = [
     (lambda: e.SunoFieldsOverLimit(["style"]), 422, "suno_fields_over_limit"),
     (e.SunoLyricsRequired, 422, "suno_lyrics_required"),
     (e.SunoVoiceAndVocalGender, 422, "suno_voice_and_vocal_gender"),
-    (e.SunoVoiceOnInstrumental, 422, "suno_voice_on_instrumental"),
+    (lambda: e.SunoVocalsOnInstrumental("voice_id"), 422, "suno_vocals_on_instrumental"),
     (e.SunoSongPending, 409, "suno_song_pending"),
     (e.SunoGenerationInProgress, 409, "suno_generation_in_progress"),
 ]
@@ -184,6 +184,8 @@ def test_detail_carries_issues_and_counts() -> None:
         assert client.get("/boom").json()["detail"] == {"limit": 50}
     with _client(lambda: e.AudioHasTimelines(2)) as client:
         assert client.get("/boom").json()["detail"] == {"count": 2}
+    with _client(lambda: e.SunoVocalsOnInstrumental("vocal_gender")) as client:
+        assert client.get("/boom").json()["detail"] == {"field": "vocal_gender"}
     for factory in (e.TimelineNotFound, e.TimelineIsCurrent, e.TimelineHasChildren):
         with _client(factory) as client:
             assert client.get("/boom").json()["detail"] is None

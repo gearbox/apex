@@ -65,8 +65,8 @@ from src.studio.errors import (
     SunoLyricsRequired,
     SunoSongLimitReached,
     SunoSongPending,
+    SunoVocalsOnInstrumental,
     SunoVoiceAndVocalGender,
-    SunoVoiceOnInstrumental,
 )
 from src.studio.services.mappers import decode_lyrics, require_current_row
 
@@ -174,7 +174,7 @@ class SunoGenerationService:
             LyricsIncompatibleWithPlan: The chosen lyrics do not fit the chosen plan.
             SunoFieldsOverLimit: A field Suno would get is over its limit.
             SunoLyricsRequired: A song that is not instrumental has no lyric line to sing.
-            SunoVoiceOnInstrumental: A voice named for an instrumental plan.
+            SunoVocalsOnInstrumental: A voice or a vocal gender named for an instrumental plan.
             SunoVoiceAndVocalGender: A voice (named or the artist's) and a vocal gender.
             SunoSongLimitReached: The track has no room for two more song versions.
         """
@@ -348,17 +348,22 @@ class SunoGenerationService:
         user_id: UUID,
         product_id: str,
     ) -> tuple[str | None, SunoVoiceSource]:
-        """The voice to send and where it came from. Suno sings whenever it is given a voice, so
-        an instrumental plan takes none: not the artist's default, and a named one is refused."""
+        """The voice to send and where it came from.
+
+        An instrumental plan takes no vocals, by one rule for a voice and a vocal gender: either
+        one named in the request is refused, and the artist's default voice is not applied.
+        """
         voice = request.voice_id
+        if export.instrumental:
+            if isinstance(voice, str):
+                raise SunoVocalsOnInstrumental("voice_id")
+            if request.vocal_gender is not None:
+                raise SunoVocalsOnInstrumental("vocal_gender")
+            return None, SunoVoiceSource.NONE
         if voice is None:
             return None, SunoVoiceSource.NONE
         if not isinstance(voice, msgspec.UnsetType):
-            if export.instrumental:
-                raise SunoVoiceOnInstrumental
             return voice, SunoVoiceSource.REQUEST
-        if export.instrumental:
-            return None, SunoVoiceSource.NONE
         default = await self._artist_voice(track, user_id, product_id)
         return default, SunoVoiceSource.NONE if default is None else SunoVoiceSource.ARTIST
 

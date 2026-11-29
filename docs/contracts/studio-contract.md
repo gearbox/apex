@@ -1690,7 +1690,7 @@ interface SunoGenerationCreate {              // unknown fields → 400
 
 **`202`** with the queued `SunoGeneration`; **`200`** when the key replays an earlier submit with the same track and body (as sent: omitting `voice_id` and sending `null` are different bodies); the same key with anything else is `409 idempotency_conflict`. A replay is answered even if the link was disconnected since. The server renders and **freezes** what it will send now: later edits to the plan, lyrics or artist change nothing. The request never calls Suno; Apex submits and polls in the background, **with the page closed too**.
 
-**Voice rules.** Omitted `voice_id`: the project artist's `suno_voice_id`, if any. `null`: no voice. Suno takes a voice **or** a `vocal_gender`: with an artist that has a voice, send `voice_id: null` to use a gender (`422 suno_voice_and_vocal_gender` otherwise). Suno **sings** whenever it is given a voice, so an **instrumental** plan takes none: the artist's voice is not applied to it, and a named `voice_id` is `422 suno_voice_on_instrumental`.
+**Voice rules.** Omitted `voice_id`: the project artist's `suno_voice_id`, if any. `null`: no voice. Suno takes a voice **or** a `vocal_gender`: with an artist that has a voice, send `voice_id: null` to use a gender (`422 suno_voice_and_vocal_gender` otherwise). An **instrumental** plan takes **no vocals** (Suno **sings** whenever it is given a voice): the artist's voice is not applied to it, and a named `voice_id` or a `vocal_gender` is `422 suno_vocals_on_instrumental`, with `detail: {"field": "voice_id" | "vocal_gender"}` (`voice_id` when both are sent).
 
 **Refused before anything is sent or counted** (in this order): a conflicting key (a replay is answered at this step, before any other refusal), the connection (`suno_not_connected`, `suno_reauth_required`, `suno_scope_required` with `detail.scope`), the limits, the pair (`plan_required`, `not_found`, `lyrics_incompatible_with_plan`, §8), a field Suno would be sent that is over its limit (`422 suno_fields_over_limit`, `detail.fields` of `title` / `style` / `exclude` / `lyrics`: show the export's counts, §8), a song that is not instrumental without a single lyric line (`422 suno_lyrics_required`; section headers alone are not lyrics), the voice rules, and the song cap.
 
@@ -1810,7 +1810,7 @@ While a generation is active, only a `complete` song can be kept (`409 suno_song
 | `suno_fields_over_limit` | 422 | `detail.fields` are longer than Suno takes | |
 | `suno_lyrics_required` | 422 | not instrumental, and no lyric line | |
 | `suno_voice_and_vocal_gender` | 422 | a voice and a vocal gender | |
-| `suno_voice_on_instrumental` | 422 | a voice named for an instrumental plan | |
+| `suno_vocals_on_instrumental` | 422 | a voice or a vocal gender for an instrumental plan (`detail.field`: `voice_id` \| `vocal_gender`) | |
 | `suno_song_not_ready` | 409 | keep or listen: Suno has not finished (or failed) the song | |
 | `suno_song_pending` | 409 | dismiss while the generation is active | |
 | `suno_generation_in_progress` | 409 | delete a track while one of its generations is active | |
@@ -1823,6 +1823,6 @@ Also from the pair: `404 not_found`, `409 plan_required`, `409 lyrics_incompatib
 - **Ask before spending a download credit** — never send `confirm_download_credit: true` on your own.
 - Say that **dismissed songs stay in the user's Suno library** (Apex only forgets them).
 - Generation takes about a minute: show the queued and submitted states, let the user leave the page, and play a song as soon as it is `streaming`.
-- Offer `model` from `allowed_models`, and the vocal gender only when `can.advanced_controls`. With a voice chosen (or an artist's default), disable the gender or send `voice_id: null`.
+- Offer `model` from `allowed_models`, and the vocal gender only when `can.advanced_controls`. With a voice chosen (or an artist's default), disable the gender or send `voice_id: null`. For an instrumental plan, offer neither a voice nor a gender.
 - After `documents_missing: true`, say that the plan or lyrics the song was made from were deleted.
 - While a track has a queued or submitted generation, say that it cannot be deleted until the songs arrive; before deleting a track with finished ones, say that songs not kept disappear from Apex and stay in the Suno library.

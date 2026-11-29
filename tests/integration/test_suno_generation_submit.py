@@ -172,14 +172,17 @@ async def test_styles_to_avoid_are_dropped_without_styles(world: GenerationWorld
     assert "negative_style" not in payload
 
 
-async def test_an_instrumental_plan_sends_no_lyrics(world: GenerationWorld) -> None:
+@pytest.mark.parametrize("body", [{}, {"voice_id": None}], ids=["voice-omitted", "voice-null"])
+async def test_an_instrumental_plan_sends_no_lyrics(
+    world: GenerationWorld, body: dict[str, Any]
+) -> None:
     user = await world.user()
     setup = await world.track(user, voice="artist-voice")
     plan, _, _ = make_plan_document(instrumental=True)
     await world.plan(user, setup.track_id, plan)
 
     async with world.client() as client:
-        response = await world.submit(client, user, setup.track_id)
+        response = await world.submit(client, user, setup.track_id, **body)
 
     assert response.status_code == 202, response.text
     payload = await _payload_of(world, response.json()["id"])
@@ -187,6 +190,7 @@ async def test_an_instrumental_plan_sends_no_lyrics(world: GenerationWorld) -> N
     assert "lyrics" not in payload
     # the artist's voice would make Suno sing: an instrumental takes none
     assert "voice_id" not in payload
+    assert "vocal_gender" not in payload
     assert response.json()["voice_source"] == "none"
 
 
@@ -260,17 +264,33 @@ async def test_a_voice_and_a_vocal_gender_together_are_refused(
     assert await world.ledger(user) == []
 
 
-async def test_a_voice_named_for_an_instrumental_is_refused(world: GenerationWorld) -> None:
+@pytest.mark.parametrize(
+    ("artist_voice", "body", "field"),
+    [
+        (None, {"voice_id": "v-1"}, "voice_id"),
+        (None, {"vocal_gender": "female"}, "vocal_gender"),
+        # the artist's voice is not applied to an instrumental: this is about the gender alone
+        ("artist-voice", {"vocal_gender": "male"}, "vocal_gender"),
+        ("artist-voice", {"voice_id": None, "vocal_gender": "male"}, "vocal_gender"),
+        (None, {"voice_id": "v-1", "vocal_gender": "male"}, "voice_id"),
+    ],
+    ids=["voice", "gender", "gender-artist-voice", "gender-null-voice", "both"],
+)
+async def test_vocals_asked_of_an_instrumental_are_refused(
+    world: GenerationWorld, artist_voice: str | None, body: dict[str, Any], field: str
+) -> None:
     user = await world.user()
-    setup = await world.track(user)
+    setup = await world.track(user, voice=artist_voice)
     plan, _, _ = make_plan_document(instrumental=True)
     await world.plan(user, setup.track_id, plan)
 
     async with world.client() as client:
-        response = await world.submit(client, user, setup.track_id, voice_id="v-1")
+        response = await world.submit(client, user, setup.track_id, **body)
 
-    assert (response.status_code, response.json()["error"]) == (422, "suno_voice_on_instrumental")
+    assert (response.status_code, response.json()["error"]) == (422, "suno_vocals_on_instrumental")
+    assert response.json()["detail"] == {"field": field}
     assert await world.generations(user) == []
+    assert await world.ledger(user) == []
 
 
 async def test_every_over_limit_field_is_named(world: GenerationWorld) -> None:

@@ -72,7 +72,7 @@ _SUBMIT_ERRORS = {
         data_container=ErrorEnvelope,
         description=(
             "suno_fields_over_limit, suno_lyrics_required, suno_voice_and_vocal_gender or "
-            "suno_voice_on_instrumental."
+            "suno_vocals_on_instrumental."
         ),
     ),
     429: ResponseSpec(

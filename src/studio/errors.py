@@ -11,7 +11,7 @@ nothing here can leak content into logs or error bodies.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, ClassVar, Literal
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -82,8 +82,8 @@ __all__ = [
     "SunoLyricsRequired",
     "SunoSongLimitReached",
     "SunoSongPending",
+    "SunoVocalsOnInstrumental",
     "SunoVoiceAndVocalGender",
-    "SunoVoiceOnInstrumental",
     "TimelineHasChildren",
     "TimelineIsCurrent",
     "TimelineLimitReached",
@@ -815,13 +815,18 @@ class SunoVoiceAndVocalGender(StudioError):
     message = "Choose a voice or a vocal gender, not both."
 
 
-class SunoVoiceOnInstrumental(StudioError):
-    """Suno sings whenever it is given a voice, overriding ``instrumental``: a voice named for an
-    instrumental plan is refused rather than paid for."""
+class SunoVocalsOnInstrumental(StudioError):
+    """Vocals asked of an instrumental plan: a voice, which Suno sings whenever it is given one,
+    overriding ``instrumental``, or a vocal gender, whose effect on an instrumental is not
+    recorded. Either is refused rather than paid for; ``detail`` is
+    ``{"field": "voice_id" | "vocal_gender"}``."""
 
-    code = "suno_voice_on_instrumental"
+    code = "suno_vocals_on_instrumental"
     status_code = 422
-    message = "An instrumental song takes no voice."
+    message = "An instrumental song takes no vocals."
+
+    def __init__(self, field: Literal["voice_id", "vocal_gender"]) -> None:
+        super().__init__({"field": field})
 
 
 class SunoSongPending(StudioError):
