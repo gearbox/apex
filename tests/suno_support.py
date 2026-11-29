@@ -278,6 +278,8 @@ class FakeSunoClient:
     download_status: DownloadStatus = "ok"
     needs_credit: bool = False
     """``requires_credit`` until a request comes with ``confirm``."""
+    download_credits_remaining: int | None = None
+    """Sent with ``requires_credit``, as Suno sends it."""
     pages: list[SongPage] = field(default_factory=list)
     errors: dict[str, Exception] = field(default_factory=dict)
     error_queue: dict[str, list[Exception]] = field(default_factory=dict)
@@ -433,7 +435,15 @@ class FakeSunoClient:
         if self.needs_credit and not confirm:
             status = "requires_credit"
         if status != "ok":
-            return SunoDownload(status=status, url=None, expires_at=None, format=None)
+            return SunoDownload(
+                status=status,
+                url=None,
+                expires_at=None,
+                format=None,
+                credits_remaining=(
+                    self.download_credits_remaining if status == "requires_credit" else None
+                ),
+            )
         return SunoDownload(
             status="ok",
             url=download_url(song_id),

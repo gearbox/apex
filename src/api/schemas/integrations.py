@@ -164,6 +164,9 @@ class SunoSongImportOut(msgspec.Struct, kw_only=True):
     """What the mapping did, for ``complete`` and ``unmatched``; else ``null``."""
     reused_asset: bool
     """The song's file was already in the library, so nothing was downloaded."""
+    documents_missing: bool
+    """Keeping a generated song only: the plan or lyrics it was made from were deleted since, so
+    the audio version links less than that (the UI should say so). ``false`` otherwise."""
 
 
 class SunoTimelineImportRequest(msgspec.Struct, forbid_unknown_fields=True):

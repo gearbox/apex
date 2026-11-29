@@ -33,6 +33,14 @@ A mapping that times **no** line (the linked lyrics are not what Suno sang) is n
 (:func:`_saveable`): the song import is kept with ``timing_status: "unmatched"``, and the later
 timing route refuses with ``suno_timing_unmatched``.
 
+Which documents the audio links
+-------------------------------
+:data:`DocumentsSource`: the importer's request maps ``documents`` onto it, and keeping a
+generated song (``suno_generation/keep.py``) passes :class:`PinnedDocuments` - the plan and
+lyrics versions the song was generated from, read again under the track lock, because they may
+have been deleted since. Whichever the source, the pipeline - replay, reuse, ledger, credit loop,
+one transaction, cleanup - is this one.
+
 The download URL is used once, immediately. It is never stored, logged or returned. Logs carry
 Apex ids, modes, counts and codes: never a Suno song id, a title, lyrics or a URL.
 """
@@ -42,7 +50,7 @@ from __future__ import annotations
 import math
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, assert_never
 
 import msgspec
 import structlog
@@ -60,6 +68,7 @@ from src.api.schemas.studio import (
 )
 from src.core.enums import (
     ExternalProvider,
+    StudioDocumentKind,
     StudioTimelineOrigin,
     StudioTrackAudioOrigin,
     StudioUsageKind,
@@ -113,6 +122,7 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from src.api.schemas.integrations import (
+        SunoDocumentsMode,
         SunoSongImportRequest,
         SunoTimingStatus,
     )
@@ -120,7 +130,7 @@ if TYPE_CHECKING:
     from src.api.services.external_accounts import ExternalAccountService
     from src.api.services.user_content import UserContentService
     from src.core.config import Settings
-    from src.db.models.studio import StudioDocumentVersion
+    from src.db.models.studio import StudioDocumentVersion, StudioTrack
     from src.db.repositories.studio_track_audio import TrackImportState
     from src.integrations.suno.port import (
         SunoClientPort,
@@ -133,13 +143,115 @@ if TYPE_CHECKING:
     from src.studio.services.timeline import TimelineService
     from src.studio.services.track_audio import TrackAudioService
 
-__all__ = ["SunoSongImport", "SunoSongImportService", "SunoTimelineImport", "aligned_pieces"]
+__all__ = [
+    "CurrentDocuments",
+    "DocumentsSource",
+    "ImportFromSong",
+    "NoDocuments",
+    "PinnedDocuments",
+    "SongImportCommand",
+    "SunoSongImport",
+    "SunoSongImportService",
+    "SunoTimelineImport",
+    "aligned_pieces",
+]
 
 logger = structlog.get_logger(__name__)
 
 _CONTENT_TYPES: Final = {"mp3": "audio/mpeg", "wav": "audio/wav"}
 _TITLE_MAX: Final = 200
 """A track title's limit: a longer Suno title is left out (the plan keeps its own)."""
+
+
+@dataclass(frozen=True, slots=True)
+class ImportFromSong:
+    """The song's title, style and lyrics become the track's current plan and lyrics."""
+
+
+@dataclass(frozen=True, slots=True)
+class CurrentDocuments:
+    """The audio links the track's current plan and lyrics, whatever they are."""
+
+
+@dataclass(frozen=True, slots=True)
+class NoDocuments:
+    """The audio links no documents."""
+
+
+@dataclass(frozen=True, slots=True)
+class PinnedDocuments:
+    """The audio links exactly these versions of the track: what a generated song was made from.
+
+    A pin is ``None`` once its version has been deleted. A plan pin is always set when a
+    generation is made; ``sang_lyrics`` says whether lyrics were sent, so that a missing lyrics
+    pin can be told apart from a song that never had lyrics.
+    """
+
+    plan_version_id: UUID | None
+    lyrics_version_id: UUID | None
+    sang_lyrics: bool
+
+
+type DocumentsSource = ImportFromSong | CurrentDocuments | NoDocuments | PinnedDocuments
+
+
+def _documents_source(mode: SunoDocumentsMode) -> DocumentsSource:
+    """The public ``documents`` choice as a source."""
+    match mode:
+        case "import":
+            return ImportFromSong()
+        case "current":
+            return CurrentDocuments()
+        case "none":
+            return NoDocuments()
+        case _:
+            assert_never(mode)
+
+
+def _source_name(source: DocumentsSource) -> str:
+    """The source's name for logs."""
+    match source:
+        case ImportFromSong():
+            return "import"
+        case CurrentDocuments():
+            return "current"
+        case NoDocuments():
+            return "none"
+        case PinnedDocuments():
+            return "pinned"
+        case _:
+            assert_never(source)
+
+
+@dataclass(frozen=True, slots=True)
+class SongImportCommand:
+    """One song import, whoever asks for it: the public request, or keeping a generated song."""
+
+    song_id: str
+    documents: DocumentsSource
+    timing: bool
+    confirm_download_credit: bool
+
+    @classmethod
+    def from_request(cls, request: SunoSongImportRequest) -> SongImportCommand:
+        return cls(
+            song_id=request.song_id,
+            documents=_documents_source(request.documents),
+            timing=request.timing,
+            confirm_download_credit=request.confirm_download_credit,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _Links:
+    """What the audio version will link, decided in the transaction."""
+
+    report: SunoImportOut | None
+    """The importer's report, for :class:`ImportFromSong`."""
+    plan_version_id: UUID | None
+    lyrics_version_id: UUID | None
+    missing: bool = False
+    """A pinned version was deleted, so the audio links less than the song was made from."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,7 +281,7 @@ class _Gathered:
     """Everything the transaction needs, fetched before it starts."""
 
     track_id: UUID
-    request: SunoSongImportRequest
+    command: SongImportCommand
     import_request: SunoImportRequest | None
     timing_status: SunoTimingStatus
     pieces: tuple[AlignedPiece, ...] | None
@@ -234,9 +346,12 @@ class SunoSongImportService:
         track_id: UUID,
         user_id: UUID,
         product_id: str,
-        request: SunoSongImportRequest,
+        request: SunoSongImportRequest | SongImportCommand,
     ) -> AsyncIterator[SunoSongImport]:
         """Do the import; **the caller commits inside the block**.
+
+        The public route passes its request; keeping a generated song passes a command with
+        :class:`PinnedDocuments`.
 
         A failure after the upload - in the work, or in the caller's commit - rolls the
         transaction back and deletes the stored object, then re-raises.
@@ -250,12 +365,17 @@ class SunoSongImportService:
             StudioError: The track cannot take another audio version, among others.
             UserContentError: The upload refused the file (the typed audio errors).
         """
-        replay = await self._precheck(track_id, user_id, product_id, request.song_id)
+        command = (
+            request
+            if isinstance(request, SongImportCommand)
+            else SongImportCommand.from_request(request)
+        )
+        replay = await self._precheck(track_id, user_id, product_id, command.song_id)
         if replay is not None:
             yield SunoSongImport(replay, created=False)
             return
 
-        gathered = await self._gather(track_id, user_id, product_id, request)
+        gathered = await self._gather(track_id, user_id, product_id, command)
         key = gathered.asset.uploaded_key
         try:
             result = await self._write(gathered, user_id, product_id)
@@ -266,7 +386,7 @@ class SunoSongImportService:
             # Another request imported this song into the track meanwhile: nothing of this one
             # is kept, and the answer is that request's version.
             await self._abandon(key)
-            state = await self._import_state(track_id, user_id, product_id, request.song_id)
+            state = await self._import_state(track_id, user_id, product_id, command.song_id)
             replay = await self._replay(state, track_id, user_id, product_id)
             if replay is None:  # deleted again in between: the client sends the request again
                 raise SunoProcessing
@@ -281,7 +401,7 @@ class SunoSongImportService:
             "suno_import.completed",
             track_id=str(track_id),
             audio_id=str(result.audio.id),
-            documents=request.documents,
+            documents=_source_name(command.documents),
             timing_status=result.timing_status,
             reused_asset=result.reused_asset,
         )
@@ -329,6 +449,7 @@ class SunoSongImportService:
             timeline=None,
             timing_counts=None,
             reused_asset=False,
+            documents_missing=False,
         )
 
     async def _import_state(
@@ -352,45 +473,53 @@ class SunoSongImportService:
         track_id: UUID,
         user_id: UUID,
         product_id: str,
-        request: SunoSongImportRequest,
+        command: SongImportCommand,
     ) -> _Gathered:
-        song = await self._read_song(user_id, product_id, request.song_id)
+        song = await self._read_song(user_id, product_id, command.song_id)
         if song.status != "complete":
             raise SunoSongNotReady
 
         import_request: SunoImportRequest | None = None
         links_lyrics = False
-        if request.documents == "import":
-            if not (song.lyrics or "").strip():
-                raise SunoSongHasNoLyrics
-            import_request = self._import_request(song)
-            preview = await self._importer.import_suno(
-                track_id, import_request, user_id, product_id
-            )
-            links_lyrics = preview.lyrics is not None
-        elif request.documents == "current":
-            _, lyrics_row = await self._current_pair(track_id, user_id, product_id)
-            links_lyrics = lyrics_row is not None
+        match command.documents:
+            case ImportFromSong():
+                if not (song.lyrics or "").strip():
+                    raise SunoSongHasNoLyrics
+                import_request = self._import_request(song)
+                preview = await self._importer.import_suno(
+                    track_id, import_request, user_id, product_id
+                )
+                links_lyrics = preview.lyrics is not None
+            case CurrentDocuments():
+                _, lyrics_row = await self._current_pair(track_id, user_id, product_id)
+                links_lyrics = lyrics_row is not None
+            case NoDocuments():
+                links_lyrics = False
+            case PinnedDocuments(plan_version_id=plan, lyrics_version_id=lyrics):
+                # Decided again under the track lock: a pinned version may still be deleted.
+                links_lyrics = plan is not None and lyrics is not None
+            case _:
+                assert_never(command.documents)
 
         timing_status: SunoTimingStatus = "skipped"
         pieces: tuple[AlignedPiece, ...] | None = None
-        if request.timing and links_lyrics:
+        if command.timing and links_lyrics:
             await self._end_read()
             alignment = await self._accounts.call_with_token(
                 user_id,
                 product_id,
                 ExternalProvider.SUNO,
-                lambda token: self._suno.get_lyrics_alignment(token, request.song_id),
+                lambda token: self._suno.get_lyrics_alignment(token, command.song_id),
             )
             timing_status = alignment.status
             if alignment.status == "complete":
                 pieces = aligned_pieces(alignment.words)
 
         # Last: the upload's flush is this session's first write.
-        asset = await self._asset(user_id, product_id, request)
+        asset = await self._asset(user_id, product_id, command)
         return _Gathered(
             track_id=track_id,
-            request=request,
+            command=command,
             import_request=import_request,
             timing_status=timing_status,
             pieces=pieces,
@@ -441,25 +570,23 @@ class SunoSongImportService:
             raise StudioNotFound
         return require_current_rows(*found)
 
-    async def _asset(
-        self, user_id: UUID, product_id: str, request: SunoSongImportRequest
-    ) -> _Asset:
+    async def _asset(self, user_id: UUID, product_id: str, command: SongImportCommand) -> _Asset:
         """The song's audio as a library asset: reused if this user already has it, else
         downloaded and uploaded."""
         existing = await self._audio.find_asset_by_external(
             user_id=user_id,
             product_id=product_id,
             external_provider=ExternalProvider.SUNO.value,
-            external_ref=request.song_id,
+            external_ref=command.song_id,
         )
         if existing is not None:
             return _Asset(ref=format_asset_ref(*existing), reused=True)
 
-        data, fmt = await self._download(user_id, product_id, request)
+        data, fmt = await self._download(user_id, product_id, command)
         uploaded = await self._uploads.upload_image(
             user_id=user_id,
             data=data,
-            filename=f"suno-{request.song_id}.{fmt}",
+            filename=f"suno-{command.song_id}.{fmt}",
             content_type=_CONTENT_TYPES[fmt],
         )
         return _Asset(
@@ -469,7 +596,7 @@ class SunoSongImportService:
         )
 
     async def _download(
-        self, user_id: UUID, product_id: str, request: SunoSongImportRequest
+        self, user_id: UUID, product_id: str, command: SongImportCommand
     ) -> tuple[bytes, str]:
         fmt = self._settings.suno_download_format
         await self._end_read()
@@ -478,13 +605,13 @@ class SunoSongImportService:
             product_id,
             ExternalProvider.SUNO,
             lambda token: self._suno.request_download(
-                token, request.song_id, fmt=fmt, confirm=request.confirm_download_credit
+                token, command.song_id, fmt=fmt, confirm=command.confirm_download_credit
             ),
         )
         if download.status == "processing":
             raise SunoProcessing
         if download.status == "requires_credit":
-            raise SunoDownloadRequiresCredit
+            raise SunoDownloadRequiresCredit(download.credits_remaining)
         if download.url is None:  # the adapter refuses an "ok" without one
             raise SunoUnavailable
         # At once, and never again: the URL expires, and the next request asks for a new one.
@@ -507,14 +634,13 @@ class SunoSongImportService:
         # Held until commit, so one user's imports write one after another.
         await self._usage.lock_import_quota(user_id)
         state = await self._import_state(
-            gathered.track_id, user_id, product_id, gathered.request.song_id
+            gathered.track_id, user_id, product_id, gathered.command.song_id
         )
         if state.imported_audio_id is not None:
             return None
         await self._count_import(user_id, product_id)
-        documents, plan_version_id, lyrics_version_id = await self._link_documents(
-            gathered, user_id, product_id
-        )
+        links = await self._link_documents(gathered, user_id, product_id)
+        plan_version_id, lyrics_version_id = links.plan_version_id, links.lyrics_version_id
         created = await self._audio_service.create(
             gathered.track_id,
             user_id,
@@ -524,10 +650,13 @@ class SunoSongImportService:
                 plan_version_id=plan_version_id,
                 lyrics_version_id=lyrics_version_id,
             ),
-            source=AudioSource.suno(gathered.request.song_id),
+            source=AudioSource.suno(gathered.command.song_id),
         )
 
         timing_status = gathered.timing_status
+        if links.missing and lyrics_version_id is None:
+            # Nothing to time: the lyrics the song was made from are gone.
+            timing_status = "skipped"
         timeline: TimelineSummaryOut | None = None
         counts: SunoTimingCounts | None = None
         if timing_status == "complete":
@@ -558,11 +687,12 @@ class SunoSongImportService:
         return SunoSongImportOut(
             # Read again: it now counts the timeline.
             audio=await self._audio_service.get(created.id, user_id, product_id),
-            documents=documents,
+            documents=links.report,
             timing_status=timing_status,
             timeline=timeline,
             timing_counts=counts,
             reused_asset=gathered.asset.reused,
+            documents_missing=links.missing,
         )
 
     async def _count_import(self, user_id: UUID, product_id: str) -> None:
@@ -579,28 +709,72 @@ class SunoSongImportService:
             user_id=user_id, product_id=product_id, kind=StudioUsageKind.SUNO_IMPORT
         )
 
-    async def _link_documents(
-        self, gathered: _Gathered, user_id: UUID, product_id: str
-    ) -> tuple[SunoImportOut | None, UUID | None, UUID | None]:
-        """``(importer report, plan version, lyrics version)`` the audio will link."""
-        if gathered.import_request is not None:
-            # Takes the track lock (the lock order's first); unchanged content writes no row.
-            request = msgspec.structs.replace(gathered.import_request, dry_run=False)
-            report = await self._importer.import_suno(
-                gathered.track_id, request, user_id, product_id
-            )
-            if report.plan_version is None:  # a real import always names its plan
-                raise RuntimeError("a Suno import returned no plan version")
-            lyrics = report.lyrics_version
-            return report, report.plan_version.id, None if lyrics is None else lyrics.id
-        if gathered.request.documents == "current":
-            track = await self._tracks.lock(
-                gathered.track_id, user_id=user_id, product_id=product_id
-            )
-            if track is None:
-                raise StudioNotFound
-            return None, track.current_plan_version_id, track.current_lyrics_version_id
-        return None, None, None
+    async def _link_documents(self, gathered: _Gathered, user_id: UUID, product_id: str) -> _Links:
+        """What the audio version will link. Every source that writes or pins takes the track lock
+        here (the lock order's first)."""
+        match gathered.command.documents:
+            case ImportFromSong():
+                if gathered.import_request is None:  # set by the same match in ``_gather``
+                    raise RuntimeError("a Suno import from the song has no importer request")
+                # Takes the track lock; unchanged content writes no row.
+                request = msgspec.structs.replace(gathered.import_request, dry_run=False)
+                report = await self._importer.import_suno(
+                    gathered.track_id, request, user_id, product_id
+                )
+                if report.plan_version is None:  # a real import always names its plan
+                    raise RuntimeError("a Suno import returned no plan version")
+                lyrics = report.lyrics_version
+                return _Links(report, report.plan_version.id, None if lyrics is None else lyrics.id)
+            case CurrentDocuments():
+                track = await self._lock_track(gathered.track_id, user_id, product_id)
+                return _Links(None, track.current_plan_version_id, track.current_lyrics_version_id)
+            case NoDocuments():
+                return _Links(None, None, None)
+            case PinnedDocuments() as pinned:
+                await self._lock_track(gathered.track_id, user_id, product_id)
+                return await self._pinned_links(gathered.track_id, pinned, user_id, product_id)
+            case _:
+                assert_never(gathered.command.documents)
+
+    async def _lock_track(self, track_id: UUID, user_id: UUID, product_id: str) -> StudioTrack:
+        track = await self._tracks.lock(track_id, user_id=user_id, product_id=product_id)
+        if track is None:
+            raise StudioNotFound
+        return track
+
+    async def _pinned_links(
+        self, track_id: UUID, pinned: PinnedDocuments, user_id: UUID, product_id: str
+    ) -> _Links:
+        """The pinned versions that still exist, read under the track lock (a version delete needs
+        it too, so none can vanish before the write). Without its plan the audio links nothing;
+        without its lyrics, the plan alone."""
+        plan_id = await self._pinned_version(
+            pinned.plan_version_id, track_id, StudioDocumentKind.PLAN, user_id, product_id
+        )
+        if plan_id is None:
+            return _Links(None, None, None, missing=True)
+        lyrics_id = await self._pinned_version(
+            pinned.lyrics_version_id, track_id, StudioDocumentKind.LYRICS, user_id, product_id
+        )
+        lyrics_missing = lyrics_id is None and (
+            pinned.lyrics_version_id is not None or pinned.sang_lyrics
+        )
+        return _Links(None, plan_id, lyrics_id, missing=lyrics_missing)
+
+    async def _pinned_version(
+        self,
+        version_id: UUID | None,
+        track_id: UUID,
+        kind: StudioDocumentKind,
+        user_id: UUID,
+        product_id: str,
+    ) -> UUID | None:
+        if version_id is None:
+            return None
+        row = await self._versions.get_on_track(
+            version_id, track_id, user_id=user_id, product_id=product_id
+        )
+        return row.id if row is not None and row.kind == kind.value else None
 
     async def _map_or_keep(
         self,
