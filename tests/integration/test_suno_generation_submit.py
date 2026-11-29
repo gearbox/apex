@@ -13,7 +13,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from litestar.testing import AsyncTestClient
-from sqlalchemy import event, select, text, update
+from sqlalchemy import delete, event, select, text, update
 from structlog.testing import capture_logs
 
 from src.api.routes.studio_tracks import StudioTrackController
@@ -49,6 +49,7 @@ from tests.suno_generation_support import (
     make_plan_document,
     switched_on,
 )
+from tests.suno_support import GRANTED_SCOPES
 from tests.track_audio_support import Racer
 
 if TYPE_CHECKING:
@@ -425,6 +426,56 @@ async def test_a_replay_answers_the_same_generation_and_writes_nothing(
     assert len(await world.generations(user)) == 1
     assert await world.ledger(user) == ["suno_generation"]
     assert len(world.bus.published) == published  # a replay announces nothing
+
+
+async def _lose_the_link(world: GenerationWorld, user: User, loss: str) -> None:
+    mine = ExternalAccountLink.user_id == user.id
+    async with world.sessions() as session, session.begin():
+        if loss == "disconnected":
+            await session.execute(delete(ExternalAccountLink).where(mine))
+            return
+        values = (
+            {"scopes": GRANTED_SCOPES}
+            if loss == "spend-withdrawn"
+            else {"status": ExternalLinkStatus.REAUTH_REQUIRED.value}
+        )
+        await session.execute(update(ExternalAccountLink).where(mine).values(**values))
+
+
+@pytest.mark.parametrize(
+    ("loss", "code"),
+    [
+        ("disconnected", "suno_not_connected"),
+        ("spend-withdrawn", "suno_scope_required"),
+        ("reauth-required", "suno_reauth_required"),
+    ],
+)
+async def test_a_replay_is_answered_whatever_became_of_the_link(
+    world: GenerationWorld, loss: str, code: str
+) -> None:
+    """A replay writes nothing and calls no one, so no refusal applies to it: a client that lost
+    its ``202`` must learn that the generation exists."""
+    user = await world.user()
+    setup = await world.song_track(user)
+    key = uuid4().hex
+
+    async with world.client() as client:
+        first = await world.submit(client, user, setup.track_id, key=key)
+        await _lose_the_link(world, user, loss)
+        published = len(world.bus.published)
+        again = await world.submit(client, user, setup.track_id, key=key)
+        other_body = await world.submit(client, user, setup.track_id, key=key, model="v6")
+        new_key = await world.submit(client, user, setup.track_id)
+
+    assert (first.status_code, again.status_code) == (202, 200), again.text
+    assert again.json() == first.json()
+    # the key is looked at first for a conflicting body too; only a new submit needs the link
+    assert (other_body.status_code, other_body.json()["error"]) == (409, "idempotency_conflict")
+    assert (new_key.status_code, new_key.json()["error"]) == (409, code)
+    assert len(await world.generations(user)) == 1
+    assert await world.ledger(user) == ["suno_generation"]
+    assert len(world.bus.published) == published
+    assert world.suno.calls == []
 
 
 @pytest.mark.parametrize(

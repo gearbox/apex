@@ -7,9 +7,11 @@ same idempotency key. This module imports no Suno code (an architecture test).
 
 One transaction on the request session (the route commits, then publishes), in this order:
 
-1. the link must work and include ``credits:spend``;
-2. a replay of the ``Idempotency-Key`` answers its generation;
-3. the user's limits, under a per-user advisory lock of its own;
+1. a replay of the ``Idempotency-Key`` answers its generation (it writes nothing and calls no
+   one, so no refusal applies to it);
+2. the link must work and include ``credits:spend``;
+3. the user's limits, under a per-user advisory lock of its own (the replay is checked again
+   under it);
 4. the track lock, then the render, the refusals and the song cap;
 5. the generation and its usage-ledger row, in one savepoint.
 
@@ -145,6 +147,10 @@ class SunoGenerationService:
     ) -> GenerationWrite:
         """Accept a generation (or replay it).
 
+        The replay is looked up **before** anything can refuse: a replay writes nothing and calls
+        no one, so no refusal applies to it. A client whose ``202`` was lost must learn that its
+        generation exists, even if the link was disconnected, or lost spending, since.
+
         Args:
             track_id: The track to make songs of.
             request: The decoded body.
@@ -158,9 +164,9 @@ class SunoGenerationService:
 
         Raises:
             IdempotencyKeyRequired: No usable key.
+            IdempotencyConflict: The key belongs to a different request.
             ExternalProviderError: ``suno_not_connected``, ``suno_reauth_required`` or
                 ``suno_scope_required``.
-            IdempotencyConflict: The key belongs to a different request.
             SunoGenerationLimit: Too many generations in the last hour.
             SunoGenerationBusy: Too many generations in progress.
             StudioNotFound: The track or a named version is not the caller's.
@@ -174,13 +180,12 @@ class SunoGenerationService:
         """
         key = self._valid_key(idempotency_key)
         request_hash = _request_hash(track_id, request)
-        await self._accounts.require_scope(
-            user_id, product_id, ExternalProvider.SUNO, SUNO_SPEND_SCOPE
-        )
-
         replay = await self._replay(key, request_hash, user_id, product_id)
         if replay is not None:
             return replay
+        await self._accounts.require_scope(
+            user_id, product_id, ExternalProvider.SUNO, SUNO_SPEND_SCOPE
+        )
         await self._repo.lock_generation_quota(user_id)
         # An identical submit may have committed while this one waited for the lock: it must
         # replay, not be counted against its own limits.
