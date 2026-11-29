@@ -94,7 +94,8 @@ class _AccessToken:
 
 @dataclass(frozen=True, slots=True)
 class DetachedGrant:
-    """The refresh token of a link that has been deleted, still to be revoked at the provider."""
+    """The refresh token of a grant Apex does not keep (a deleted or replaced link's, or one
+    whose link was never stored), still to be revoked at the provider."""
 
     provider: ExternalProvider
     refresh_token: str = field(repr=False)
@@ -125,11 +126,15 @@ class ExternalAccountService:
     async def link(
         self, user_id: UUID, product_id: str, provider: ExternalProvider, tokens: TokenSet
     ) -> None:
-        """Store a freshly granted token pair; connecting again replaces the link.
+        """Store a freshly granted token pair; connecting again replaces the link, and the
+        grant it replaces is revoked after the commit (best effort).
 
         This is the one writer of links, so the rule that a closed account holds none is kept
         here: the user row is share-locked and checked in the transaction that writes the link
         (users row, then link row; see ``UserRepository.lock_active_for_link``).
+
+        An exception from here means ``tokens`` were not stored (short of a commit whose answer
+        was lost), so the caller may revoke them: nothing after the commit raises one.
 
         Raises:
             LinkRefused: ``user_id`` is not an active user of ``product_id``. Nothing is written.
@@ -137,10 +142,11 @@ class ExternalAccountService:
         aad = token_aad(provider, user_id, product_id)
         access, key_id = self._cipher.seal(tokens.access, aad)
         refresh, _ = self._cipher.seal(tokens.refresh, aad)
+        replaced: DetachedGrant | None = None
         async with self._sessions() as session, session.begin():
             if not await UserRepository(session).lock_active_for_link(user_id, product_id):
                 raise LinkRefused(provider)
-            await ExternalAccountLinkRepository(session).upsert(
+            previous = await ExternalAccountLinkRepository(session).upsert(
                 user_id=user_id,
                 product_id=product_id,
                 provider=provider,
@@ -150,7 +156,13 @@ class ExternalAccountService:
                 access_expires_at=tokens.expires_at,
                 key_id=key_id,
             )
+            if previous is not None:
+                replaced = self.grant_of(previous)
         self._log("external_account.linked", user_id, provider)
+        # After the commit, outside any transaction. Only the replaced row's token: Apex keeps
+        # one grant per user and provider.
+        if replaced is not None:
+            await self.revoke(replaced)
 
     async def status(
         self, user_id: UUID, product_id: str, provider: ExternalProvider
@@ -181,10 +193,10 @@ class ExternalAccountService:
             await self.revoke(grant)
 
     def grant_of(self, row: ExternalAccountLink) -> DetachedGrant | None:
-        """The grant of a link that is being deleted, to revoke after the commit.
+        """The grant of a link that is being deleted or replaced, to revoke after the commit.
 
         ``None`` when its token can no longer be read (its key left the ring): the row is deleted
-        either way, only the revocation is lost.
+        or replaced either way, only the revocation is lost.
         """
         provider = ExternalProvider(row.provider)
         aad = token_aad(provider, row.user_id, row.product_id)
@@ -196,7 +208,7 @@ class ExternalAccountService:
         return DetachedGrant(provider=provider, refresh_token=token)
 
     async def revoke(self, grant: DetachedGrant) -> None:
-        """Ask the provider to revoke a deleted link's grant. Never raises."""
+        """Ask the provider to revoke a grant Apex does not keep. Never raises."""
         client = self._clients.get(grant.provider)
         if client is None:
             return

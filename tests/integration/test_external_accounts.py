@@ -25,25 +25,37 @@ from src.api.services.external_accounts import (
     ReauthRequired,
     TokenCipherError,
 )
+from src.api.services.suno_link import LinkRedirect, SunoLinkService
 from src.core.enums import ExternalLinkStatus, ExternalProvider
 from src.core.external_providers import (
     ProviderInvalidGrantError,
     ProviderUnauthorizedError,
 )
+from src.core.product_registry import SYNTHARA_CONFIG
 from src.db.models.external_account import ExternalAccountLink
 from src.db.repositories.external_account import ExternalAccountLinkRepository
 from src.db.repositories.user import UserRepository
 from src.integrations.suno.errors import SunoUnavailable
 from tests.db_locks import backend_pid, wait_until_blocked, wait_until_blocked_by
-from tests.suno_support import GRANTED_SCOPES, FakeSunoOAuth, link, make_accounts, make_cipher
+from tests.suno_support import (
+    GRANTED_SCOPES,
+    FakeSunoOAuth,
+    InMemorySunoLinkStore,
+    link,
+    make_accounts,
+    make_cipher,
+    token_set,
+)
+from tests.unit.helpers import hermetic_settings
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
+    from collections.abc import AsyncGenerator, Callable, Coroutine
     from typing import Any
     from uuid import UUID
 
     from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+    from src.api.services.external_accounts import ExternalAccountService
     from src.db.models.user import User
     from tests.library_holds_support import HoldWorld
 
@@ -610,6 +622,37 @@ async def test_a_refused_link_leaves_an_earlier_one_untouched(
     )
 
 
+async def _behind_an_open_closure(
+    sessions: async_sessionmaker[AsyncSession],
+    db_engine: AsyncEngine,
+    pids: list[int],
+    accounts: ExternalAccountService,
+    user_id: UUID,
+    start: Callable[[], Coroutine[Any, Any, object]],
+) -> object:
+    """Run ``start()`` while a closure of ``user_id`` is open and has already deleted the links:
+    prove that its transaction (the last one in ``pids``) waits for the closure, commit the
+    closure, and give what ``start()`` returned or raised."""
+    racer: asyncio.Task[object] | None = None
+    try:
+        async with sessions() as closing:
+            holder = await backend_pid(closing)
+            users = UserRepository(closing)
+            await users.soft_delete_user(user_id)
+            assert await ExternalAccountClosure(closing, accounts).detach(user_id) == []
+            racer = asyncio.create_task(start())
+            waiter = await wait_until_blocked_by(db_engine, holder)
+            assert waiter == pids[-1]
+            assert not racer.done()
+            # Ending the sessions takes the row FOR UPDATE while the racer waits: no deadlock.
+            await users.lock_user_for_session_change(user_id)
+            await closing.commit()
+    finally:
+        racing = [] if racer is None else [racer]
+        results = await asyncio.gather(*racing, return_exceptions=True)
+    return results[0]
+
+
 async def test_a_link_waits_for_an_open_closure_and_is_then_refused(
     watched_engine: tuple[AsyncEngine, list[int]],
     db_engine: AsyncEngine,
@@ -621,27 +664,51 @@ async def test_a_link_waits_for_an_open_closure_and_is_then_refused(
     engine, pids = watched_engine
     oauth = FakeSunoOAuth()
     accounts = make_accounts(async_sessionmaker(bind=engine, expire_on_commit=False), oauth)
-    writer: asyncio.Task[None] | None = None
-    try:
-        async with hold_world.factory() as closing:
-            holder = await backend_pid(closing)
-            users = UserRepository(closing)
-            await users.soft_delete_user(user.id)
-            assert await ExternalAccountClosure(closing, accounts).detach(user.id) == []
-            writer = asyncio.create_task(link(accounts, user.id))
-            waiter = await wait_until_blocked_by(db_engine, holder)
-            assert waiter == pids[-1]  # it is the link's transaction that waits
-            assert not writer.done()
-            # Ending the sessions takes the row FOR UPDATE while the link waits: no deadlock.
-            await users.lock_user_for_session_change(user.id)
-            await closing.commit()
-    finally:
-        results = await asyncio.gather(
-            *([] if writer is None else [writer]), return_exceptions=True
-        )
 
-    (refused,) = results
+    refused = await _behind_an_open_closure(
+        hold_world.factory, db_engine, pids, accounts, user.id, lambda: link(accounts, user.id)
+    )
+
     assert isinstance(refused, LinkRefused)
+    assert await _row(hold_world.factory, user.id) is None
+    assert oauth.revoked == []  # the account service stored nothing; the flow revokes (below)
+
+
+async def test_a_callback_that_loses_to_a_closure_revokes_its_new_grant(
+    watched_engine: tuple[AsyncEngine, list[int]],
+    db_engine: AsyncEngine,
+    hold_world: HoldWorld,
+    user: User,
+) -> None:
+    engine, pids = watched_engine
+    oauth = FakeSunoOAuth(exchange_tokens=token_set(refresh="refresh-new"))
+    accounts = make_accounts(async_sessionmaker(bind=engine, expire_on_commit=False), oauth)
+    store = InMemorySunoLinkStore()
+    flow = SunoLinkService(
+        oauth=oauth,
+        store=store,
+        accounts=accounts,
+        settings=hermetic_settings(app_url_synthara="https://synthara.test"),
+    )
+    await flow.start(user_id=user.id, product=SYNTHARA_CONFIG, return_to=None, binding="browser")
+    (state,) = store.flows
+
+    outcome = await _behind_an_open_closure(
+        hold_world.factory,
+        db_engine,
+        pids,
+        accounts,
+        user.id,
+        lambda: flow.complete(
+            product=SYNTHARA_CONFIG, state=state, code="code", error=None, binding="browser"
+        ),
+    )
+
+    assert outcome == LinkRedirect(
+        url="https://synthara.test/studio/integrations#suno_error=account_inactive",
+        connected=False,
+    )
+    assert oauth.revoked == ["refresh-new"]
     assert await _row(hold_world.factory, user.id) is None
 
 
@@ -704,3 +771,131 @@ async def test_a_closure_waits_for_a_link_being_written_and_then_removes_it(
     assert oauth.revoked == ["refresh-late"]
     assert seen_at_revoke == [None]  # the delete was committed when Suno was called
     assert await _row(sessions, user.id) is None
+
+
+# ---------------------------------------------------------------------------
+# connecting again: the replaced grant is revoked
+# ---------------------------------------------------------------------------
+
+
+async def test_connecting_again_revokes_only_the_grant_it_replaced(
+    sessions: async_sessionmaker[AsyncSession], user: User
+) -> None:
+    stored_at_revoke: list[DetachedGrant | None] = []
+
+    async def on_revoke(_token: str) -> None:
+        # A separate session sees the new pair: it was committed before Suno was called.
+        row = await _row(sessions, user.id)
+        assert row is not None
+        stored_at_revoke.append(accounts.grant_of(row))
+
+    oauth = FakeSunoOAuth(on_revoke=on_revoke)
+    accounts = make_accounts(sessions, oauth)
+
+    await link(accounts, user.id, refresh="refresh-a")
+    assert oauth.revoked == []  # a first connection replaces nothing
+    await link(accounts, user.id, refresh="refresh-b")
+    await link(accounts, user.id, refresh="refresh-c")
+
+    assert oauth.revoked == ["refresh-a", "refresh-b"]
+    assert stored_at_revoke == [
+        DetachedGrant(SUNO, "refresh-b"),
+        DetachedGrant(SUNO, "refresh-c"),
+    ]
+
+
+async def test_a_replaced_grant_sealed_with_another_key_is_still_revoked(
+    sessions: async_sessionmaker[AsyncSession], user: User
+) -> None:
+    """The old token is opened with the old row's own ``key_id``."""
+    oauth = FakeSunoOAuth()
+    await link(make_accounts(sessions, oauth, cipher=make_cipher("a")), user.id, refresh="by-a")
+
+    await link(
+        make_accounts(sessions, oauth, cipher=make_cipher("b", ring=("a", "b"))),
+        user.id,
+        refresh="by-b",
+    )
+
+    assert oauth.revoked == ["by-a"]
+
+
+async def test_a_replaced_grant_whose_key_left_the_ring_is_replaced_all_the_same(
+    sessions: async_sessionmaker[AsyncSession], user: User
+) -> None:
+    oauth = FakeSunoOAuth()
+    await link(make_accounts(sessions, oauth, cipher=make_cipher("a")), user.id)
+    without_a = make_accounts(sessions, oauth, cipher=make_cipher("b", ring=("b",)))
+
+    await link(without_a, user.id, access="new-access")
+
+    assert oauth.revoked == []
+    assert await without_a.valid_access_token(user.id, PRODUCT, SUNO) == "new-access"
+
+
+async def test_two_first_connections_at_once_revoke_the_grant_that_is_overwritten(
+    watched_engine: tuple[AsyncEngine, list[int]],
+    db_engine: AsyncEngine,
+    hold_world: HoldWorld,
+    user: User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Neither finds a row to lock, and share locks on the user do not serialize them."""
+    engine, pids = watched_engine
+    oauth = FakeSunoOAuth()
+    accounts = make_accounts(async_sessionmaker(bind=engine, expire_on_commit=False), oauth)
+    inserted, release = asyncio.Event(), asyncio.Event()
+    upsert = ExternalAccountLinkRepository.upsert
+
+    async def hold_the_first(self: ExternalAccountLinkRepository, **values: Any) -> object:
+        previous = await upsert(self, **values)
+        if not inserted.is_set():
+            inserted.set()  # written, not committed
+            await asyncio.wait_for(release.wait(), 15)
+        return previous
+
+    monkeypatch.setattr(ExternalAccountLinkRepository, "upsert", hold_the_first)
+    first = asyncio.create_task(link(accounts, user.id, refresh="refresh-first"))
+    second: asyncio.Task[None] | None = None
+    try:
+        await asyncio.wait_for(inserted.wait(), 10)
+        holder = pids[-1]
+        second = asyncio.create_task(link(accounts, user.id, refresh="refresh-second"))
+        waiter = await wait_until_blocked_by(db_engine, holder)
+        assert waiter == pids[-1] != holder
+    finally:
+        release.set()
+        results = await asyncio.gather(
+            *(task for task in (first, second) if task is not None), return_exceptions=True
+        )
+
+    assert results == [None, None]
+    assert oauth.revoked == ["refresh-first"]
+    row = await _row(hold_world.factory, user.id)
+    assert row is not None
+    assert accounts.grant_of(row) == DetachedGrant(SUNO, "refresh-second")
+
+
+async def test_a_link_disconnected_while_it_is_being_replaced_is_inserted_again(
+    sessions: async_sessionmaker[AsyncSession], user: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row goes between the insert that conflicted with it and the read of it."""
+    oauth = FakeSunoOAuth()
+    accounts = make_accounts(sessions, oauth)
+    await link(accounts, user.id, refresh="refresh-gone")
+    lock = ExternalAccountLinkRepository.lock
+
+    async def disconnected_first(self: ExternalAccountLinkRepository, **owner: Any) -> object:
+        monkeypatch.setattr(ExternalAccountLinkRepository, "lock", lock)
+        async with sessions() as other, other.begin():
+            await ExternalAccountLinkRepository(other).delete(**owner)
+        return await lock(self, **owner)
+
+    monkeypatch.setattr(ExternalAccountLinkRepository, "lock", disconnected_first)
+
+    await link(accounts, user.id, refresh="refresh-new")
+
+    row = await _row(sessions, user.id)
+    assert row is not None
+    assert accounts.grant_of(row) == DetachedGrant(SUNO, "refresh-new")
+    assert oauth.revoked == []  # whoever disconnected revokes what they removed

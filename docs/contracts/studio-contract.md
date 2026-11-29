@@ -1491,7 +1491,7 @@ interface SunoConnection {              // GET /v1/integrations/suno  (Cache-Con
 }
 ```
 
-Never a token, and never the Suno account's name or handle. `DELETE /v1/integrations/suno` → `204` (idempotent): Apex deletes the stored tokens and asks Suno to revoke them (best effort). Connecting again replaces the link. Closing the Apex account (`DELETE /v1/users/me`) disconnects it too.
+Never a token, and never the Suno account's name or handle. `DELETE /v1/integrations/suno` → `204` (idempotent): Apex deletes the stored tokens and asks Suno to revoke them (best effort). Connecting again replaces the link, and Apex asks Suno to revoke the old grant. A grant Apex receives but does not keep (the callback then refuses it: `suno_scope_denied`, `account_inactive`, `internal_error`) is revoked too. Both are best effort. Closing the Apex account (`DELETE /v1/users/me`) disconnects it too.
 
 ### Browsing the library
 

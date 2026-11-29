@@ -83,8 +83,18 @@ class ExternalAccountLinkRepository:
         refresh_token_enc: bytes,
         access_expires_at: datetime,
         key_id: str,
-    ) -> None:
-        """Connect, or connect again: the row is replaced and ``active``."""
+    ) -> ExternalAccountLink | None:
+        """Connect, or connect again: the row is replaced and ``active``.
+
+        Insert first, and replace only on a conflict. Two first connections of one user both find
+        no row to lock, but only one of them inserts: the other waits for it in its own insert,
+        then locks and reads what it wrote. So no row is ever overwritten unread, and the caller
+        needs no lock of its own for that.
+
+        Returns:
+            ``None`` for a new link, else the replaced row **as it was**: its ``refresh_token_enc``
+            under ``key_id`` is the only record left of a grant the provider still honours.
+        """
         values = {
             "scopes": scopes,
             "access_token_enc": access_token_enc,
@@ -93,19 +103,33 @@ class ExternalAccountLinkRepository:
             "key_id": key_id,
             "status": ExternalLinkStatus.ACTIVE.value,
         }
-        statement = pg_insert(ExternalAccountLink).values(
-            id=new_id(),
-            user_id=user_id,
-            product_id=product_id,
-            provider=provider.value,
-            **values,
-        )
-        await self._session.execute(
-            statement.on_conflict_do_update(
-                constraint=_OWNER_PROVIDER,
-                set_={**values, "created_at": func.now(), "updated_at": func.clock_timestamp()},
+        insert = (
+            pg_insert(ExternalAccountLink)
+            .values(
+                id=new_id(),
+                user_id=user_id,
+                product_id=product_id,
+                provider=provider.value,
+                **values,
             )
+            .on_conflict_do_nothing(constraint=_OWNER_PROVIDER)
+            .returning(ExternalAccountLink.id)
         )
+        while True:
+            if (await self._session.execute(insert)).scalar_one_or_none() is not None:
+                return None
+            previous = await self.lock(user_id=user_id, product_id=product_id, provider=provider)
+            if previous is not None:
+                break
+            # Disconnected between the two statements: there is room to insert now.
+        await self._session.execute(
+            update(ExternalAccountLink)
+            .where(*self._owned(user_id, product_id, provider))
+            .values(**values, created_at=func.now(), updated_at=func.clock_timestamp())
+            # ``previous`` keeps what it was read with.
+            .execution_options(synchronize_session=False)
+        )
+        return previous
 
     async def update_tokens(
         self,

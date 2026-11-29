@@ -31,6 +31,7 @@ from src.api.services.token_revocation import TokenRevocationService
 from src.core.external_providers import ExternalProviderError
 from src.db.models.external_account import ExternalAccountLink
 from src.db.models.user import User
+from src.db.repositories.external_account import ExternalAccountLinkRepository
 from src.integrations.suno.errors import SunoInvalidGrant, SunoUnavailable
 from tests.legal_support import make_legal_registry
 from tests.library_holds_support import SECRET, bearer
@@ -243,6 +244,7 @@ async def test_the_callback_connects_the_account_and_clears_the_binding(
     row = await harness.row(user)
     assert row is not None
     assert (row.status, row.scopes, row.product_id) == ("active", GRANTED_SCOPES, "synthara")
+    assert harness.oauth.revoked == []  # a grant Apex keeps is not revoked
 
 
 async def test_the_redirect_goes_back_where_the_flow_asked(harness: _Harness, user: User) -> None:
@@ -285,7 +287,7 @@ async def test_neither_the_code_nor_a_token_is_in_the_redirect_or_a_log(
 async def test_a_grant_without_the_needed_scopes_stores_nothing(
     harness: _Harness, user: User, scope: str | None
 ) -> None:
-    harness.oauth.exchange_tokens = token_set(scope=scope)
+    harness.oauth.exchange_tokens = token_set(scope=scope, refresh="refresh-unkept")
 
     async with harness.client() as client:
         _, state = await _start(client, user)
@@ -294,6 +296,7 @@ async def test_a_grant_without_the_needed_scopes_stores_nothing(
     assert _fragment(response) == {"suno_error": "suno_scope_denied"}
     assert response.headers.get_list("set-cookie") == []
     assert await harness.row(user) is None
+    assert harness.oauth.revoked == ["refresh-unkept"]
 
 
 async def test_extra_scopes_are_stored_as_returned(harness: _Harness, user: User) -> None:
@@ -402,6 +405,7 @@ async def test_a_failed_exchange_is_suno_unavailable(
 
     assert _fragment(response) == {"suno_error": "suno_unavailable"}
     assert await harness.row(user) is None
+    assert harness.oauth.revoked == []  # nothing was issued
 
 
 async def test_an_unexpected_error_still_redirects_and_logs_only_its_type(
@@ -423,6 +427,8 @@ async def test_an_unexpected_error_still_redirects_and_logs_only_its_type(
 async def test_an_account_closed_during_the_flow_is_not_linked(
     harness: _Harness, user: User
 ) -> None:
+    harness.oauth.exchange_tokens = token_set(refresh="refresh-unkept")
+
     async with harness.client() as client:
         _, state = await _start(client, user)
         async with harness.sessions() as session, session.begin():
@@ -431,6 +437,7 @@ async def test_an_account_closed_during_the_flow_is_not_linked(
 
     assert _fragment(response) == {"suno_error": "account_inactive"}
     assert await harness.row(user) is None
+    assert harness.oauth.revoked == ["refresh-unkept"]
 
 
 async def test_a_deleted_user_is_not_linked(harness: _Harness, user: User) -> None:
@@ -441,6 +448,112 @@ async def test_a_deleted_user_is_not_linked(harness: _Harness, user: User) -> No
         response = await _return(client, code=_CODE, state=state)
 
     assert _fragment(response) == {"suno_error": "account_inactive"}
+    assert harness.oauth.revoked == ["refresh-1"]
+
+
+# ---------------------------------------------------------------------------
+# grants Apex does not keep are revoked
+# ---------------------------------------------------------------------------
+
+
+async def _connect(
+    client: AsyncTestClient[Litestar], harness: _Harness, user: User, **tokens: Any
+) -> Response:
+    """One whole flow in which Suno issues ``token_set(**tokens)``."""
+    harness.oauth.exchange_tokens = token_set(**tokens)
+    _, state = await _start(client, user)
+    return await _return(client, code=_CODE, state=state)
+
+
+async def _stored_refresh(harness: _Harness, user: User) -> str | None:
+    row = await harness.row(user)
+    grant = None if row is None else harness.accounts.grant_of(row)
+    return None if grant is None else grant.refresh_token
+
+
+def _upsert_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fail(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("quoting refresh-new-DO-NOT-LEAK")
+
+    monkeypatch.setattr(ExternalAccountLinkRepository, "upsert", fail)
+
+
+async def test_a_link_that_cannot_be_stored_has_its_grant_revoked(
+    harness: _Harness, user: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _upsert_fails(monkeypatch)
+
+    with capture_logs() as logs:
+        async with harness.client() as client:
+            response = await _connect(client, harness, user, refresh="refresh-new-DO-NOT-LEAK")
+
+    assert _fragment(response) == {"suno_error": "internal_error"}
+    assert harness.oauth.revoked == ["refresh-new-DO-NOT-LEAK"]
+    assert await harness.row(user) is None
+    assert "DO-NOT-LEAK" not in repr(logs)
+
+
+async def test_connecting_again_stores_the_new_grant_and_revokes_the_old_one(
+    harness: _Harness, user: User
+) -> None:
+    stored_at_revoke: list[str | None] = []
+
+    async def on_revoke(_token: str) -> None:
+        stored_at_revoke.append(await _stored_refresh(harness, user))
+
+    harness.oauth.on_revoke = on_revoke
+
+    with capture_logs() as logs:
+        async with harness.client() as client:
+            await _connect(client, harness, user, refresh="refresh-old-DO-NOT-LEAK")
+            response = await _connect(client, harness, user, refresh="refresh-new-DO-NOT-LEAK")
+
+    assert _fragment(response) == {"suno": "connected"}
+    assert harness.oauth.revoked == ["refresh-old-DO-NOT-LEAK"]  # never the new one
+    assert stored_at_revoke == ["refresh-new-DO-NOT-LEAK"]  # after the commit
+    assert await _stored_refresh(harness, user) == "refresh-new-DO-NOT-LEAK"
+    assert "DO-NOT-LEAK" not in repr(logs)
+
+
+@pytest.mark.parametrize(
+    ("case", "fragment", "kept", "revoked"),
+    [
+        ("replaced", {"suno": "connected"}, "refresh-new", "refresh-old"),
+        ("scope-denied", {"suno_error": "suno_scope_denied"}, "refresh-old", "refresh-new"),
+        ("deactivated", {"suno_error": "account_inactive"}, "refresh-old", "refresh-new"),
+        ("not-stored", {"suno_error": "internal_error"}, "refresh-old", "refresh-new"),
+    ],
+    ids=["replaced", "scope-denied", "deactivated", "not-stored"],
+)
+async def test_a_failing_revocation_changes_neither_the_redirect_nor_the_stored_link(
+    harness: _Harness,
+    user: User,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    fragment: dict[str, str],
+    kept: str,
+    revoked: str,
+) -> None:
+    """With a link already there: only the grant Apex does not keep is ever revoked."""
+    harness.oauth.revoke_error = RuntimeError("suno down")
+    scope = "api:v0 offline_access" if case == "scope-denied" else GRANTED_SCOPES
+
+    async with harness.client() as client:
+        await _connect(client, harness, user, refresh="refresh-old")
+        if case == "deactivated":
+            # Deactivated by an admin, who keeps the links. The bearer token still starts a
+            # flow here: this app has no revocation store.
+            async with harness.sessions() as session, session.begin():
+                await session.execute(
+                    update(User).where(User.id == user.id).values(is_active=False)
+                )
+        if case == "not-stored":
+            _upsert_fails(monkeypatch)
+        response = await _connect(client, harness, user, refresh="refresh-new", scope=scope)
+
+    assert _fragment(response) == fragment
+    assert harness.oauth.revoked == [revoked]
+    assert await _stored_refresh(harness, user) == kept
 
 
 # ---------------------------------------------------------------------------

@@ -14,6 +14,9 @@ Apex is a top-level navigation that carries no ``Authorization`` header:
 or ``#suno_error=<code>`` in the fragment, which no server ever receives. Suno's own error text is
 never echoed. Logs carry ids and our codes only: never the state, the code, the binding, the
 verifier or a token.
+
+Once Suno has issued tokens, either they become the user's link or Apex asks Suno to revoke them
+(best effort): a grant Apex does not keep must not stay live in the user's Suno account.
 """
 
 from __future__ import annotations
@@ -26,7 +29,7 @@ from urllib.parse import quote, urlencode
 import structlog
 
 from src.api.security.oauth_tx_cookie import binding_hash
-from src.api.services.external_accounts import LinkRefused
+from src.api.services.external_accounts import DetachedGrant, LinkRefused
 from src.api.services.oauth.models import SunoLinkFlow
 from src.api.services.oauth.pkce import (
     generate_opaque_token,
@@ -184,6 +187,17 @@ class SunoLinkService:
         if not code:
             raise _Refused(SunoLinkErrorCode.INVALID_STATE)
         tokens = await self._oauth.exchange(code, flow.code_verifier)
+        try:
+            await self._keep(flow, product, tokens)
+        except Exception:
+            # Every refusal and failure from here on, and any transaction has ended by now. Not
+            # ``BaseException``: a cancellation can arrive after the link is committed, while
+            # the grant it replaced is being revoked.
+            await self._accounts.revoke(DetachedGrant(ExternalProvider.SUNO, tokens.refresh))
+            raise
+
+    async def _keep(self, flow: SunoLinkFlow, product: ProductConfig, tokens: TokenSet) -> None:
+        """Store the grant as the user's link, or raise why it will not be stored."""
         if not set((tokens.scope or "").split()) >= REQUIRED_SCOPES:
             raise _Refused(SunoLinkErrorCode.SCOPE_DENIED)
         try:
