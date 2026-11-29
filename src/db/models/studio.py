@@ -14,6 +14,9 @@ Graph::
     studio_track_audio ─< studio_audio_timelines   (CASCADE; current_timeline_id and parent_id are
                                                     composite same-audio FKs, NO ACTION)
 
+    studio_tracks ─< studio_suno_generations ─< studio_suno_songs   (CASCADE; a generation's plan /
+                                                    lyrics pins are ON DELETE SET NULL)
+
 Design notes (see ``docs/contracts/studio-contract.md``):
 
 * Versions are **immutable full snapshots** in a per-(track, kind) tree. The table has no
@@ -32,6 +35,10 @@ Design notes (see ``docs/contracts/studio-contract.md``):
 * ``studio_runs`` (planner runs, P2a) hangs off a track (``ON DELETE CASCADE``) and points at the
   versions it produced with ``ON DELETE SET NULL``. A run is terminal once: the CHECKs tie
   ``finished_at`` to the terminal statuses and a ``failed`` run to its ``error_code``.
+* ``studio_suno_generations`` (S2b) is a Suno generation job: the request body is frozen in
+  ``payload`` when it is accepted, and a worker submits and polls it. Its songs
+  (``studio_suno_songs``) are candidates: nothing is downloaded until one is kept, and "kept" is
+  **derived** by joining ``studio_track_audio`` on the Suno song id, never stored.
 """
 
 from __future__ import annotations
@@ -72,6 +79,9 @@ from src.core.enums import (
     StudioTimelineOrigin,
     StudioTrackAudioOrigin,
     StudioUsageKind,
+    SunoGenerationStatus,
+    SunoSongStatus,
+    SunoVoiceSource,
 )
 from src.core.uid import new_id
 from src.db.models.base import Base
@@ -80,12 +90,15 @@ from src.studio.constraints import (
     MEMORY_IMAGE_MAX,
     MEMORY_THEME_MAX,
     MEMORY_TITLE_MAX,
+    SUNO_CLIP_TITLE_MAX,
 )
 
 __all__ = [
     "CAST_PERFORMER_FK",
     "RUN_ONE_ACTIVE_PER_TRACK",
     "RUN_USER_IDEMPOTENCY",
+    "SUNO_GENERATION_USER_IDEMPOTENCY",
+    "SUNO_SONG_EXTERNAL_REF",
     "TIMELINE_PARENT_FK",
     "TRACK_AUDIO_CURRENT_TIMELINE_FK",
     "TRACK_AUDIO_HOLDER_KIND",
@@ -98,6 +111,8 @@ __all__ = [
     "StudioDocumentVersion",
     "StudioProjectProfile",
     "StudioRun",
+    "StudioSunoGeneration",
+    "StudioSunoSong",
     "StudioTrack",
     "StudioTrackAudio",
     "StudioUsage",
@@ -123,6 +138,10 @@ RUN_ONE_ACTIVE_PER_TRACK = "uq_studio_runs_one_active_per_track"
 """Partial unique index: at most one queued/running run per track. The authority for 409."""
 RUN_USER_IDEMPOTENCY = "uq_studio_runs_user_idempotency"
 """``UNIQUE (user_id, idempotency_key)``: a replayed submit is the same run."""
+SUNO_GENERATION_USER_IDEMPOTENCY = "uq_studio_suno_generations_user_idempotency"
+"""``UNIQUE (user_id, idempotency_key)``: a replayed submit is the same generation."""
+SUNO_SONG_EXTERNAL_REF = "uq_studio_suno_songs_owner_external_ref"
+"""One row per Suno song and owner: a violation means a submit wrote its songs twice."""
 
 
 def _in_list(column: str, members: type[StrEnum]) -> str:
@@ -183,11 +202,18 @@ class StudioArtist(Base):
     """Optional link to the cast member who performs this artist (S1-P3). The FK is composite
     (see ``__table_args__``): it also pins ``user_id`` / ``product_id``. ``NO ACTION``: deleting the
     member is refused (409), never silently unlinked."""
+    suno_voice_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    """The Suno voice every generation of this artist uses unless the request says otherwise
+    (S2b, SG-3). Only its format is checked: Suno decides at generation, and a voice can be
+    deleted on suno.com at any time. Never given to the planner or a renderer."""
 
     created_at: Mapped[datetime] = _created_at()
     updated_at: Mapped[datetime] = _updated_at()
 
     __table_args__ = (
+        CheckConstraint(
+            "suno_voice_id ~ '^[A-Za-z0-9-]{1,64}$'", name="ck_studio_artists_suno_voice_id"
+        ),
         ForeignKeyConstraint(
             ["performer_cast_member_id", "user_id", "product_id"],
             [
@@ -871,12 +897,213 @@ class StudioRun(Base):
         return f"<StudioRun {self.id} track={self.track_id} {self.kind} {self.status}>"
 
 
+_ACTIVE_GENERATION_STATUSES = ", ".join(f"'{m.value}'" for m in SunoGenerationStatus.active())
+
+
+class StudioSunoGeneration(Base):
+    """One Suno generation: a job that makes two songs of a track on the user's own Suno account.
+
+    The request only queues it; ``SunoGenerationWorker`` submits it to Suno (idempotency key
+    ``apex-sg-{id}``) and polls until its songs settle: ``queued → submitted → succeeded |
+    failed``, or ``queued → failed``. Every change is a guarded ``UPDATE … WHERE status =
+    <expected> AND revision = <claimed>`` that bumps ``revision``.
+
+    ``payload`` is the exact Suno request body, frozen when the request is accepted (SG-10): a
+    submit retry sends the same input under the same key, and deleting the plan or lyrics later
+    changes nothing that was sent. It holds user text: **never logged, never returned**.
+
+    ``plan_version_id`` / ``lyrics_version_id`` are the pair it was rendered from, which keeping
+    a song links to its audio version; ``ON DELETE SET NULL``, so deleting a version is never
+    blocked by a generation.
+    """
+
+    __tablename__ = "studio_suno_generations"
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=new_id)
+    product_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    user_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    track_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    """The FK is composite (see ``__table_args__``): it also pins ``user_id`` / ``product_id``."""
+    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    plan_version_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(
+            "studio_document_versions.id",
+            name="fk_studio_suno_generations_plan_version",
+            ondelete="SET NULL",
+        ),
+        nullable=True,
+    )
+    lyrics_version_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(
+            "studio_document_versions.id",
+            name="fk_studio_suno_generations_lyrics_version",
+            ondelete="SET NULL",
+        ),
+        nullable=True,
+    )
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    voice_source: Mapped[str] = mapped_column(String(10), nullable=False)
+
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    """Submit attempts claimed so far (the poll phase does not count)."""
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    error_code: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    """A ``SunoGenerationErrorCode``; set exactly when ``failed``."""
+    suno_code: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    """Suno's own machine code behind a ``suno_request_refused``, only when it looks like one."""
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = _updated_at()
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["track_id", "user_id", "product_id"],
+            ["studio_tracks.id", "studio_tracks.user_id", "studio_tracks.product_id"],
+            name="fk_studio_suno_generations_track_owner",
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint("user_id", "idempotency_key", name=SUNO_GENERATION_USER_IDEMPOTENCY),
+        # The target of the songs' composite FK: a song belongs to its generation's track.
+        UniqueConstraint("id", "track_id", name="uq_studio_suno_generations_id_track"),
+        CheckConstraint(
+            _in_list("status", SunoGenerationStatus), name="ck_studio_suno_generations_status"
+        ),
+        CheckConstraint(
+            _in_list("voice_source", SunoVoiceSource),
+            name="ck_studio_suno_generations_voice_source",
+        ),
+        CheckConstraint("revision >= 1", name="ck_studio_suno_generations_revision"),
+        CheckConstraint("attempts >= 0", name="ck_studio_suno_generations_attempts"),
+        CheckConstraint(
+            "(status = 'failed') = (error_code IS NOT NULL)",
+            name="ck_studio_suno_generations_error_code",
+        ),
+        CheckConstraint(
+            "suno_code IS NULL OR (status = 'failed' AND suno_code ~ '^[a-z][a-z0-9_]{0,39}$')",
+            name="ck_studio_suno_generations_suno_code",
+        ),
+        CheckConstraint(
+            "(status IN ('succeeded', 'failed')) = (finished_at IS NOT NULL)",
+            name="ck_studio_suno_generations_finished",
+        ),
+        # A failed row may have either: it failed during the submit, or after it.
+        CheckConstraint(
+            "status <> 'queued' OR submitted_at IS NULL",
+            name="ck_studio_suno_generations_queued_unsubmitted",
+        ),
+        CheckConstraint(
+            "status NOT IN ('submitted', 'succeeded') OR submitted_at IS NOT NULL",
+            name="ck_studio_suno_generations_submitted_at",
+        ),
+        # The worker's claim: due rows of one phase, oldest due first.
+        Index(
+            "ix_studio_suno_generations_due",
+            "status",
+            "next_attempt_at",
+            postgresql_where=text(f"status IN ({_ACTIVE_GENERATION_STATUSES})"),
+        ),
+        Index("ix_studio_suno_generations_track_created", "track_id", text("created_at DESC")),
+        # The per-user active cap.
+        Index(
+            "ix_studio_suno_generations_active_owner",
+            "user_id",
+            "product_id",
+            postgresql_where=text(f"status IN ({_ACTIVE_GENERATION_STATUSES})"),
+        ),
+        # A version delete finds the pins it nulls (ON DELETE SET NULL).
+        Index(
+            "ix_studio_suno_generations_plan_version",
+            "plan_version_id",
+            postgresql_where=text("plan_version_id IS NOT NULL"),
+        ),
+        Index(
+            "ix_studio_suno_generations_lyrics_version",
+            "lyrics_version_id",
+            postgresql_where=text("lyrics_version_id IS NOT NULL"),
+        ),
+    )
+
+    def __repr__(self) -> str:
+        return f"<StudioSunoGeneration {self.id} track={self.track_id} {self.status}>"
+
+
+class StudioSunoSong(Base):
+    """One song a generation made: a **candidate**, not yet an audio version (SG-4).
+
+    Suno keeps the song in the user's library; Apex keeps this reference to it. Nothing is
+    downloaded until the user keeps it, which runs the ordinary Suno import and creates an audio
+    version whose ``external_ref`` is this row's: that join is what "kept" means, and there is no
+    column for it here. ``title``, ``image_url`` and ``song_url`` are Suno's, as returned: user
+    content, never logged.
+    """
+
+    __tablename__ = "studio_suno_songs"
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=new_id)
+    product_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    user_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    generation_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    track_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    """Both FKs are composite (see ``__table_args__``)."""
+    external_ref: Mapped[str] = mapped_column(String(64), nullable=False)
+    """Suno's song (clip) id."""
+    position: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    """0-based, in the order Suno listed the clips of the generation."""
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    title: Mapped[str | None] = mapped_column(String(SUNO_CLIP_TITLE_MAX), nullable=True)
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    image_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    song_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = _updated_at()
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["track_id", "user_id", "product_id"],
+            ["studio_tracks.id", "studio_tracks.user_id", "studio_tracks.product_id"],
+            name="fk_studio_suno_songs_track_owner",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["generation_id", "track_id"],
+            ["studio_suno_generations.id", "studio_suno_generations.track_id"],
+            name="fk_studio_suno_songs_generation",
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint(
+            "generation_id", "position", name="uq_studio_suno_songs_generation_position"
+        ),
+        UniqueConstraint("user_id", "product_id", "external_ref", name=SUNO_SONG_EXTERNAL_REF),
+        CheckConstraint(_in_list("status", SunoSongStatus), name="ck_studio_suno_songs_status"),
+        CheckConstraint("position >= 0", name="ck_studio_suno_songs_position"),
+        CheckConstraint("duration_ms > 0", name="ck_studio_suno_songs_duration"),
+        Index("ix_studio_suno_songs_track_created", "track_id", text("created_at DESC")),
+    )
+
+    def __repr__(self) -> str:
+        return f"<StudioSunoSong {self.id} generation={self.generation_id} {self.status}>"
+
+
 class StudioUsage(Base):
     """One accepted, rate-limited job of the studio: the ledger behind the hourly limits (R2).
 
     ``STUDIO_RUNS_PER_USER_PER_HOUR`` and ``STUDIO_CHAT_JOBS_PER_USER_PER_HOUR`` exist to cap
     provider spend whatever the price is (a price of 0 bills nothing), and
-    ``SUNO_IMPORTS_PER_USER_PER_HOUR`` caps Suno song imports (SL-8). Counting the surviving
+    ``SUNO_IMPORTS_PER_USER_PER_HOUR`` / ``SUNO_GENERATIONS_PER_USER_PER_HOUR`` cap Suno song
+    imports (SL-8) and generations (SG-9). Counting the surviving
     ``studio_runs`` / chat rows made the cap resettable: send → complete → delete the chat (or the
     track) → repeat. This table is **append-only and has no foreign key to anything a studio
     delete reaches** (no chat, message, draft, track or run): the one FK is to ``users``, so

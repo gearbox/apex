@@ -37,6 +37,8 @@ if TYPE_CHECKING:
 _ROOT = Path(__file__).resolve().parents[2]
 _PATH = _ROOT / "alembic" / "versions" / "064_suno_link.py"
 
+# The kinds 064's CHECK admits. Later revisions widen it (065 adds ``suno_generation``).
+_KINDS_AT_064 = ("chat_message", "memory_draft", "run", "suno_import")
 _LINK_CONSTRAINTS = {
     # name -> contype
     "external_account_links_pkey": "p",
@@ -180,8 +182,9 @@ async def _assert_upgraded(url: str) -> None:
     assert revision == "064"
     assert old_exists is False
     assert {name: kind for name, (kind, _) in ledger.items()} == _LEDGER_CONSTRAINTS
-    for kind in StudioUsageKind:  # the migration's frozen list and the enum agree
-        assert f"'{kind.value}'" in ledger["ck_studio_usage_kind"][1]
+    for kind in _KINDS_AT_064:  # the migration's frozen list
+        assert f"'{kind}'" in ledger["ck_studio_usage_kind"][1]
+        assert kind in {member.value for member in StudioUsageKind}  # and the enum knows them
     assert set(ledger_indexes) == {"studio_usage_pkey", "ix_studio_usage_window"}
     assert ledger_indexes["ix_studio_usage_window"].endswith(
         "USING btree (user_id, product_id, kind, created_at)"
@@ -222,8 +225,10 @@ async def test_upgrade_downgrade_upgrade_on_a_fresh_database(fresh_database_url:
     _alembic(fresh_database_url, "downgrade", "063")
     await _assert_downgraded(fresh_database_url)
 
-    _alembic(fresh_database_url, "upgrade", "head")
+    _alembic(fresh_database_url, "upgrade", "064")
     await _assert_upgraded(fresh_database_url)
+
+    _alembic(fresh_database_url, "upgrade", "head")
     # the models and the migrations agree after the round trip (``alembic check``)
     _alembic(fresh_database_url, "check")
 

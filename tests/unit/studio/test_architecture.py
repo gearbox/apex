@@ -35,6 +35,7 @@ STUDIO_FILES = sorted(
         SRC / "db/repositories/studio_cast.py",
         SRC / "db/repositories/studio_track_audio.py",
         SRC / "db/repositories/studio_timeline.py",
+        SRC / "db/repositories/studio_suno.py",
         *SRC.glob("api/routes/studio_*.py"),
         SRC / "api/schemas/studio.py",
         SRC / "api/schemas/studio_runs.py",
@@ -178,7 +179,11 @@ def test_the_studio_repository_never_flushes_or_commits() -> None:
 
 @pytest.mark.parametrize(
     "path",
-    [SRC / "db/repositories/studio_timeline.py", SRC / "studio/services/timeline.py"],
+    [
+        SRC / "db/repositories/studio_timeline.py",
+        SRC / "studio/services/timeline.py",
+        SRC / "db/repositories/studio_suno.py",
+    ],
     ids=lambda p: str(p.relative_to(SRC)),
 )
 def test_the_timeline_code_never_flushes_or_commits(path: Path) -> None:

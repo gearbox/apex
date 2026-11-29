@@ -54,6 +54,7 @@ __all__ = [
     "MAX_CAST_REFERENCES",
     "MAX_CHATS_PER_ARTIST",
     "MAX_MESSAGES_PER_CHAT",
+    "MAX_SUNO_SONGS_PER_TRACK",
     "MAX_TIMELINES_PER_AUDIO",
     "MEMORY_BODY_MAX",
     "MEMORY_CONTEXT_BUDGET",
@@ -63,6 +64,8 @@ __all__ = [
     "MEMORY_THEME_MAX",
     "MEMORY_TITLE_MAX",
     "OUT_OF_RANGE",
+    "SUNO_CLIP_TITLE_MAX",
+    "SUNO_SONGS_PER_GENERATION",
     "TOO_LONG",
     "TOO_MANY",
     "collect_count_issues",
@@ -134,6 +137,13 @@ AUDIO_LABEL_MAX: Final = 60
 MAX_TIMELINES_PER_AUDIO: Final = 50
 """Realized timeline versions one audio version holds (a hard cap, counted under the track lock;
 S3-2)."""
+MAX_SUNO_SONGS_PER_TRACK: Final = 100
+"""Suno song versions one track holds, counting the songs queued generations will make
+(``409 suno_song_limit_reached``; a hard cap, counted under the track lock; SG-9)."""
+SUNO_SONGS_PER_GENERATION: Final = 2
+"""Songs one Suno generation makes."""
+SUNO_CLIP_TITLE_MAX: Final = 256
+"""Characters in a Suno song title: the most Suno takes, and what a song version stores."""
 MAX_CAST_REFERENCES: Final = 12
 """Reference images one cast member holds (a hard cap, counted under the member lock)."""
 MAX_CAST_LOOKS: Final = 12
