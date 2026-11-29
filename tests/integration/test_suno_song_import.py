@@ -76,6 +76,7 @@ from src.integrations.suno.errors import (
     SunoUnavailable,
 )
 from src.integrations.suno.port import SongPage, SunoAlignment, SunoWord
+from src.studio.constraints import MAX_AUDIO_VERSIONS_PER_TRACK
 from src.studio.documents import (
     LyricLine,
     LyricsDocument,
@@ -109,7 +110,7 @@ from tests.suno_support import (
     make_accounts,
     make_song,
 )
-from tests.track_audio_support import assert_audio_reconciled
+from tests.track_audio_support import assert_audio_reconciled, attach_body, audio_service
 from tests.unit.helpers import hermetic_settings
 
 if TYPE_CHECKING:
@@ -294,6 +295,15 @@ class _Harness:
             json={"song_id": SONG_ID, **body},
             headers=bearer(user.id, product=_PRODUCT),
         )
+
+    async def record_imports(self, user: User, count: int) -> None:
+        """Use ``count`` imports of the user's hour."""
+        async with self.sessions() as session, session.begin():
+            usage = StudioUsageRepository(session)
+            for _ in range(count):
+                await usage.record(
+                    user_id=user.id, product_id=_PRODUCT, kind=StudioUsageKind.SUNO_IMPORT
+                )
 
     async def rows(self, user: User) -> dict[str, int]:
         """What the user's imports have written, by table."""
@@ -547,10 +557,64 @@ async def test_another_users_import_of_the_same_song_is_never_reused(
     assert len(harness.r2.uploads) == 2
 
 
-async def test_two_concurrent_imports_of_one_song_make_one_audio_version(
+async def test_a_replay_at_the_hourly_limit_is_still_answered(
     harness: _Harness, user: User
 ) -> None:
-    """A double submit: both pass the early check and download; only one writes."""
+    """A retry after a lost response, when that import used the last one of the hour."""
+    assert harness.settings.suno_imports_per_user_per_hour == 30
+    await harness.record_imports(user, 29)
+    track_id = await harness.new_track(user)
+
+    async with harness.client() as client:
+        thirtieth = await harness.import_song(client, user, track_id)
+        written = await harness.rows(user)
+        harness.suno.calls.clear()
+        again = await harness.import_song(client, user, track_id)
+
+    assert thirtieth.status_code == 201, thirtieth.text
+    assert again.status_code == 200, again.text
+    assert again.json()["audio"]["id"] == thirtieth.json()["audio"]["id"]
+    assert harness.suno.calls == []
+    assert await harness.rows(user) == written
+    assert written["ledger"] == 30
+
+
+async def test_a_track_at_the_audio_cap_still_replays_its_song(
+    harness: _Harness, hold_world: HoldWorld, user: User
+) -> None:
+    track_id = await harness.new_track(user)
+    harness.suno.songs[_OTHER_SONG] = make_song(_OTHER_SONG)
+
+    async with harness.client() as client:
+        first = await harness.import_song(client, user, track_id)
+        for _ in range(MAX_AUDIO_VERSIONS_PER_TRACK - 1):
+            asset = await hold_world.audio(user)
+            async with harness.sessions() as session:
+                await audio_service(session).create(
+                    track_id, user.id, _PRODUCT, attach_body(asset), source=AudioSource.upload()
+                )
+                await session.commit()
+        written = await harness.rows(user)
+        harness.suno.calls.clear()
+        again = await harness.import_song(client, user, track_id)
+        refused = await harness.import_song(client, user, track_id, song_id=_OTHER_SONG)
+
+    assert written["audio"] == MAX_AUDIO_VERSIONS_PER_TRACK
+    assert again.status_code == 200, again.text
+    assert again.json()["audio"]["id"] == first.json()["audio"]["id"]
+    # The control: the track is full for a new song.
+    assert (refused.status_code, _error(refused)) == (409, "audio_version_limit_reached")
+    assert harness.suno.calls == []
+    assert await harness.rows(user) == written
+
+
+@pytest.mark.parametrize("earlier_imports", [0, 29], ids=["first-of-the-hour", "at-the-limit"])
+async def test_two_concurrent_imports_of_one_song_make_one_audio_version(
+    harness: _Harness, user: User, earlier_imports: int
+) -> None:
+    """A double submit: both pass the early check and download; only one writes. The other is
+    answered with a replay, even when the winner used the last import of the hour."""
+    await harness.record_imports(user, earlier_imports)
     track_id = await harness.new_track(user)
     arrived: list[str] = []
     gate = asyncio.Event()
@@ -571,11 +635,14 @@ async def test_two_concurrent_imports_of_one_song_make_one_audio_version(
                 await session.commit()
             return result.created
 
-    created = await asyncio.wait_for(asyncio.gather(one_request(), one_request()), 60)
+    outcomes = await asyncio.wait_for(
+        asyncio.gather(one_request(), one_request(), return_exceptions=True), 60
+    )
 
-    assert sorted(created) == [False, True]
+    assert sorted(outcomes, key=repr) == [False, True]
     rows = await harness.rows(user)
-    assert (rows["audio"], rows["assets"], rows["ledger"], rows["timelines"]) == (1, 1, 1, 1)
+    assert (rows["audio"], rows["assets"], rows["timelines"]) == (1, 1, 1)
+    assert rows["ledger"] == earlier_imports + 1
     assert len(harness.r2.uploads) == 2
     assert len(harness.r2.objects) == 1  # the loser's upload was discarded
 

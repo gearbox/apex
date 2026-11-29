@@ -1603,7 +1603,7 @@ interface SunoSongImportResult {
 | `suno_processing` | 409 | resend (above) | 10 |
 | `suno_rate_limited` | 429 | Suno is limiting requests (also its daily download limit) | Suno's, else 60 |
 | `suno_unavailable` | 503 | Suno failed, answered something unexpected, or the file could not be fetched | |
-| `suno_import_limit` | 429 | more than **30** imports in an hour (`SUNO_IMPORTS_PER_USER_PER_HOUR`); deleting audio does not reset it | 3600 |
+| `suno_import_limit` | 429 | more than **30** imports in an hour (`SUNO_IMPORTS_PER_USER_PER_HOUR`); deleting audio does not reset it. A replay is never refused by the limit | 3600 |
 | `suno_timing_processing` | 409 | later timing route: not ready | 30 |
 | `suno_timing_unavailable` | 422 | later timing route: Suno has none | |
 | `suno_timing_unmatched` | 422 | later timing route: Suno's timing times none of the lyric lines; nothing saved (see "Timing") | |

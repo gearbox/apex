@@ -7,8 +7,9 @@ an ``aligner`` timeline that is never made current.
 
 Order: the network first, then one transaction
 ----------------------------------------------
-1. Read-only checks: the hourly limit (pre-check), whether this track already has the song (then
-   the answer is that version: ``200``, no Suno call, no write), and the track's audio cap.
+1. Read-only checks. First, whether this track already has the song: then the answer is that
+   version (``200``: no Suno call, no write, and no limit applies). Only for a new import, the
+   hourly limit (pre-check) and then the track's audio cap.
 2. The song, and for ``documents="import"`` a **dry run** of the importer, so lyrics that cannot be
    imported are refused before anything is downloaded.
 3. The timing, if wanted and the audio will link lyrics.
@@ -265,7 +266,8 @@ class SunoSongImportService:
             # Another request imported this song into the track meanwhile: nothing of this one
             # is kept, and the answer is that request's version.
             await self._abandon(key)
-            replay = await self._precheck(track_id, user_id, product_id, request.song_id)
+            state = await self._import_state(track_id, user_id, product_id, request.song_id)
+            replay = await self._replay(state, track_id, user_id, product_id)
             if replay is None:  # deleted again in between: the client sends the request again
                 raise SunoProcessing
             yield SunoSongImport(replay, created=False)
@@ -287,22 +289,36 @@ class SunoSongImportService:
     async def _precheck(
         self, track_id: UUID, user_id: UUID, product_id: str, song_id: str
     ) -> SunoSongImportOut | None:
-        """The read-only checks, before any call: the limit, the replay and the audio cap.
+        """The read-only checks, before any call: the replay, then the hourly limit and the audio
+        cap.
+
+        The order matters: a replay writes nothing and calls no one, so no limit applies to it.
 
         Returns:
             The replay answer when this track already has the song, else ``None``.
         """
+        # One statement: a song that lands meanwhile cannot count against the cap unseen.
+        state = await self._import_state(track_id, user_id, product_id, song_id)
+        replay = await self._replay(state, track_id, user_id, product_id)
+        if replay is not None:
+            return replay
+        # A new import: refused here rather than after a download that may cost a credit. The
+        # limit is decided again under the import lock, the cap under the track lock.
         recent = await self._usage.count_last_hour(
             user_id=user_id, product_id=product_id, kinds=StudioUsageKind.suno_imports()
         )
         if recent >= self._settings.suno_imports_per_user_per_hour:
             raise SunoImportLimit
-        state = await self._import_state(track_id, user_id, product_id, song_id)
+        if state.audio_count >= MAX_AUDIO_VERSIONS_PER_TRACK:
+            raise AudioVersionLimitReached(MAX_AUDIO_VERSIONS_PER_TRACK)
+        return None
+
+    async def _replay(
+        self, state: TrackImportState, track_id: UUID, user_id: UUID, product_id: str
+    ) -> SunoSongImportOut | None:
+        """The answer when ``state`` says the track already has the song, else ``None``. No limit
+        or cap is checked here."""
         if state.imported_audio_id is None:
-            # Refused here rather than after a download that may cost a credit. The audio
-            # service decides again under the track lock.
-            if state.audio_count >= MAX_AUDIO_VERSIONS_PER_TRACK:
-                raise AudioVersionLimitReached(MAX_AUDIO_VERSIONS_PER_TRACK)
             return None
         existing = await self._audio_service.get(state.imported_audio_id, user_id, product_id)
         logger.info("suno_import.replayed", track_id=str(track_id), audio_id=str(existing.id))
