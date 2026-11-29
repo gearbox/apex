@@ -72,6 +72,7 @@ from src.api.routes.studio_chat import StudioChatController
 from src.api.routes.studio_memories import StudioMemoryController
 from src.api.routes.studio_projects import StudioProjectController
 from src.api.routes.studio_runs import StudioRunController
+from src.api.routes.studio_suno_generations import StudioSunoGenerationController
 from src.api.routes.studio_timelines import StudioTimelineController
 from src.api.routes.studio_track_audio import StudioTrackAudioController
 from src.api.routes.studio_tracks import StudioTrackController
@@ -353,7 +354,8 @@ def asset_held_handler(request: Request[Any, Any, Any], exc: AssetHeldError) -> 
 def studio_error_handler(request: Request[Any, Any, Any], exc: StudioError) -> Response[Any]:
     # Only the stable code is logged — never document text, names or ids from the payload.
     _log_handler_event("studio.error", request, exc.status_code, code=exc.code)
-    return _error(exc.code, exc.message, exc.status_code, exc.detail)
+    headers = None if exc.retry_after is None else {"Retry-After": str(exc.retry_after)}
+    return _error(exc.code, exc.message, exc.status_code, exc.detail, headers=headers)
 
 
 def external_provider_error_handler(
@@ -666,6 +668,7 @@ def create_app() -> Litestar:
             StudioMemoryController,
             StudioProjectController,
             StudioRunController,
+            StudioSunoGenerationController,
             StudioTimelineController,
             StudioTrackAudioController,
             StudioTrackController,

@@ -56,6 +56,7 @@ class EventType(StrEnum):
     STUDIO_CHAT_DELTA = "studio.chat.delta"
     STUDIO_CHAT_MESSAGE_UPDATED = "studio.chat.message.updated"
     STUDIO_MEMORY_DRAFT_UPDATED = "studio.memory_draft.updated"
+    STUDIO_SUNO_GENERATION_UPDATED = "studio.suno_generation.updated"
 
 
 # --- Payloads ---
@@ -179,6 +180,28 @@ class StudioChatMessageUpdatedPayload(msgspec.Struct, kw_only=True):
     message_id: UUID
     status: str
     revision: int
+
+
+class SunoSongStatePayload(msgspec.Struct, kw_only=True):
+    id: UUID
+    status: str
+
+
+class SunoGenerationUpdatedPayload(msgspec.Struct, kw_only=True):
+    """A Suno generation, or one of its songs, changed (``studio.suno_generation.updated``).
+
+    ``revision`` strictly increases with every change; a client applies a frame only when its
+    ``revision`` is greater than the cached one, and reads the generation with
+    ``GET /v1/studio/suno-generations/{id}`` (delivery is lossy). Ids, statuses and codes only:
+    never a title, a URL or the text that was sent.
+    """
+
+    generation_id: UUID
+    track_id: UUID
+    status: str
+    revision: int
+    error_code: str | None = None
+    songs: list[SunoSongStatePayload] = msgspec.field(default_factory=list)
 
 
 class StudioMemoryDraftUpdatedPayload(msgspec.Struct, kw_only=True):

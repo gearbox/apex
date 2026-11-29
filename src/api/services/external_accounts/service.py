@@ -29,7 +29,12 @@ from typing import TYPE_CHECKING, Final, Protocol
 import structlog
 
 from src.api.services.external_accounts.crypto import TokenCipherError, token_aad
-from src.api.services.external_accounts.errors import LinkRefused, NotConnected, ReauthRequired
+from src.api.services.external_accounts.errors import (
+    LinkRefused,
+    NotConnected,
+    ReauthRequired,
+    ScopeRequired,
+)
 from src.core.enums import ExternalLinkStatus, ExternalProvider
 from src.core.external_providers import ProviderInvalidGrantError, ProviderUnauthorizedError
 from src.db.repositories.external_account import ExternalAccountLinkRepository
@@ -188,6 +193,24 @@ class ExternalAccountService:
             scopes=row.scopes,
             connected_at=row.created_at,
         )
+
+    async def require_scope(
+        self, user_id: UUID, product_id: str, provider: ExternalProvider, scope: str
+    ) -> None:
+        """Make sure a working connection includes ``scope``. A read: the provider is not called.
+
+        Raises:
+            NotConnected: Nothing is connected.
+            ReauthRequired: The grant is no longer accepted.
+            ScopeRequired: The grant does not include ``scope``.
+        """
+        link = await self.status(user_id, product_id, provider)
+        if link is None:
+            raise NotConnected(provider)
+        if link.status is ExternalLinkStatus.REAUTH_REQUIRED:
+            raise ReauthRequired(provider)
+        if not link.has_scope(scope):
+            raise ScopeRequired(provider, scope)
 
     async def unlink(self, user_id: UUID, product_id: str, provider: ExternalProvider) -> None:
         """Delete the link, then revoke its grant at the provider (best effort). Idempotent."""

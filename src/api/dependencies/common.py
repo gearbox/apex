@@ -96,6 +96,8 @@ from src.api.services.session_termination import (
 )
 from src.api.services.sse_ticket import SSETicketService
 from src.api.services.storage import R2StorageService, R2StorageSettings, StorageError
+from src.api.services.suno_generation.queries import SunoGenerationQueries
+from src.api.services.suno_generation.submit import SunoGenerationService
 from src.api.services.suno_import import SunoSongImportService
 from src.api.services.telegram.sender import HttpxTelegramSender
 from src.api.services.token_revocation import TokenRevocationService
@@ -142,6 +144,7 @@ from src.studio.services.project import StudioProjectService
 from src.studio.services.project_deletion_guard import StudioProjectDeletionGuard
 from src.studio.services.run import StudioRunService
 from src.studio.services.run_events import StudioRunEvents
+from src.studio.services.suno_generation_events import SunoGenerationEvents
 from src.studio.services.timeline import TimelineService
 from src.studio.services.track import TrackService
 from src.studio.services.track_audio import TrackAudioService
@@ -882,6 +885,25 @@ def get_suno_song_import_service(
         audio=get_studio_track_audio_service(session, settings),
         timelines=get_studio_timeline_service(session),
         settings=settings,
+    )
+
+
+def get_suno_generation_queries(session: AsyncSession) -> SunoGenerationQueries:
+    """Provide the Suno generation reads per-request."""
+    return SunoGenerationQueries(session)
+
+
+def get_suno_generation_service(session: AsyncSession, settings: Settings) -> SunoGenerationService:
+    """Provide the Suno generation request side per-request (commit-free; the route commits,
+    then publishes). Only reachable behind ``suno_generation_guard``, so the Suno stack exists.
+    """
+    return SunoGenerationService(
+        session,
+        accounts=suno_wiring.get_suno_stack().accounts,
+        export=get_studio_export_service(session),
+        queries=get_suno_generation_queries(session),
+        settings=settings,
+        events=SunoGenerationEvents(_services.event_bus),
     )
 
 
@@ -2385,6 +2407,9 @@ dependencies = {
     ),
     "suno_link_service": Provide(suno_wiring.get_suno_link_service, sync_to_thread=False),
     "suno_account_service": Provide(suno_wiring.get_suno_account_service, sync_to_thread=False),
+    # Suno generation: only reachable behind SUNO_GENERATION_ENABLED
+    "suno_generation_service": Provide(get_suno_generation_service, sync_to_thread=False),
+    "suno_generation_queries": Provide(get_suno_generation_queries, sync_to_thread=False),
     "suno_library_service": Provide(suno_wiring.get_suno_library_service, sync_to_thread=False),
     "suno_song_import_service": Provide(get_suno_song_import_service, sync_to_thread=False),
     # Studio artist chat: reachable only behind STUDIO_CHAT_ENABLED (the supervisor exists then)
