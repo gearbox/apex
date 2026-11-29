@@ -12,9 +12,11 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 import pytest
+from litestar.testing import AsyncTestClient
 from sqlalchemy import event, select, text, update
 from structlog.testing import capture_logs
 
+from src.api.routes.studio_tracks import StudioTrackController
 from src.api.schemas.studio import ArtistPatch
 from src.api.schemas.studio_suno import SunoGenerationCreate
 from src.core.enums import (
@@ -23,15 +25,20 @@ from src.core.enums import (
     SunoGenerationStatus,
     SunoSongStatus,
 )
+from src.core.product_registry import SYNTHARA_CONFIG
 from src.db.models.external_account import ExternalAccountLink
 from src.db.models.studio import StudioSunoGeneration, StudioSunoSong, StudioTrack
 from src.db.repositories.studio_suno import StudioSunoRepository
 from src.studio.constraints import MAX_SUNO_SONGS_PER_TRACK
 from src.studio.documents import LyricLine, LyricsDocument, LyricsSection, PlanSection, StyleSpec
+from src.studio.errors import SunoGenerationInProgress
 from src.studio.services.artist import ArtistService
 from src.studio.services.export import ExportService
+from src.studio.services.track import TrackService
+from tests.library_holds_support import build_app, make_holds
 from tests.suno_generation_support import (
     AVOID_SENTINEL,
+    HOST,
     LYRIC_SENTINEL,
     PRODUCT,
     SENTINELS,
@@ -42,8 +49,11 @@ from tests.suno_generation_support import (
     make_plan_document,
     switched_on,
 )
+from tests.track_audio_support import Racer
 
 if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+
     from src.db.models.user import User
     from tests.library_holds_support import HoldWorld
 
@@ -866,6 +876,110 @@ async def test_two_dismisses_of_the_last_two_songs_leave_nothing_behind(
     await asyncio.gather(*(dismiss(song) for song in songs))
 
     assert not await _exists(world, StudioSunoGeneration, generation_id)
+
+
+# ---------------------------------------------------------------------------
+# deleting the track: not while Suno may still be making its songs
+# ---------------------------------------------------------------------------
+
+
+async def _delete_track(session: AsyncSession, user: User, track_id: UUID) -> None:
+    await TrackService(session, make_holds(session)).delete(track_id, user.id, PRODUCT)
+
+
+async def _delete_and_commit(world: GenerationWorld, user: User, track_id: UUID) -> None:
+    async with world.sessions() as session:
+        await _delete_track(session, user, track_id)
+        await session.commit()
+
+
+@pytest.mark.parametrize(
+    ("status", "songs"),
+    [
+        (SunoGenerationStatus.QUEUED, ()),
+        (SunoGenerationStatus.SUBMITTED, (SunoSongStatus.PENDING, SunoSongStatus.PENDING)),
+    ],
+    ids=["queued", "submitted"],
+)
+async def test_a_track_with_a_generation_in_flight_cannot_be_deleted(
+    world: GenerationWorld, status: SunoGenerationStatus, songs: tuple[SunoSongStatus, ...]
+) -> None:
+    user = await world.user()
+    setup = await world.song_track(user)
+    generation_id, song_ids = await world.seed_generation(user, setup, status=status, songs=songs)
+
+    with pytest.raises(SunoGenerationInProgress):
+        await _delete_and_commit(world, user, setup.track_id)
+
+    assert await _exists(world, StudioTrack, setup.track_id)
+    assert (await world.generation(generation_id)).status == status.value
+    assert [song.id for song in await world.songs(generation_id)] == song_ids
+
+
+@pytest.mark.parametrize("status", [SunoGenerationStatus.SUCCEEDED, SunoGenerationStatus.FAILED])
+async def test_a_finished_generations_songs_go_with_the_track(
+    world: GenerationWorld, status: SunoGenerationStatus
+) -> None:
+    user = await world.user()
+    setup = await world.song_track(user)
+    generation_id, song_ids = await world.seed_generation(user, setup, status=status)
+
+    await _delete_and_commit(world, user, setup.track_id)
+
+    assert not await _exists(world, StudioTrack, setup.track_id)
+    assert not await _exists(world, StudioSunoGeneration, generation_id)
+    for song_id in song_ids:
+        assert not await _exists(world, StudioSunoSong, song_id)
+
+
+async def test_a_delete_waits_for_a_submit_in_progress_and_then_sees_its_generation(
+    world: GenerationWorld, hold_world: HoldWorld, db_engine: AsyncEngine
+) -> None:
+    user = await world.user()
+    setup = await world.song_track(user)
+    racer = Racer(hold_world, lambda session: _delete_track(session, user, setup.track_id))
+
+    try:
+        async with world.sessions() as submitting:
+            # Inserted but not committed: the submit still holds the track lock.
+            write = await world.generation_service(submitting).submit(
+                setup.track_id,
+                SunoGenerationCreate(),
+                idempotency_key=uuid4().hex,
+                user_id=user.id,
+                product_id=PRODUCT,
+            )
+            await racer.start()
+            await racer.blocked(db_engine)
+            await submitting.commit()
+    finally:
+        # After the holder's block, so a failure above never leaves the delete waiting on it.
+        outcome = await racer.outcome() if racer.task is not None else None
+
+    assert isinstance(outcome, SunoGenerationInProgress)
+    assert await _exists(world, StudioTrack, setup.track_id)
+    assert [row.id for row in await world.generations(user)] == [write.out.id]
+
+
+async def test_the_delete_route_answers_suno_generation_in_progress(
+    world: GenerationWorld,
+) -> None:
+    user = await world.user()
+    setup = await world.song_track(user)
+    await world.submit_directly(user, setup.track_id)
+    app = build_app(world.sessions, [StudioTrackController], config=SYNTHARA_CONFIG)
+
+    async with AsyncTestClient(app=app, base_url=HOST) as client:
+        response = await client.delete(f"/v1/studio/tracks/{setup.track_id}", headers=auth(user))
+
+    assert response.status_code == 409, response.text
+    body = response.json()
+    assert (body["error"], body["message"], body["detail"]) == (
+        "suno_generation_in_progress",
+        "The track has a Suno generation in progress.",
+        None,
+    )
+    assert await _exists(world, StudioTrack, setup.track_id)
 
 
 def test_an_omitted_voice_and_a_null_voice_are_different_requests() -> None:

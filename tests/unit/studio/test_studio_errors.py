@@ -102,6 +102,7 @@ CASES: list[tuple[Callable[[], Exception], int, str]] = [
     (e.SunoVoiceAndVocalGender, 422, "suno_voice_and_vocal_gender"),
     (e.SunoVoiceOnInstrumental, 422, "suno_voice_on_instrumental"),
     (e.SunoSongPending, 409, "suno_song_pending"),
+    (e.SunoGenerationInProgress, 409, "suno_generation_in_progress"),
 ]
 
 

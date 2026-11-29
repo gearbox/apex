@@ -59,7 +59,8 @@ _ERRORS = {
         description=(
             "version_unchanged, plan_required, lyrics_incompatible_with_plan, "
             "version_limit_reached, version_is_current, version_has_children, "
-            "version_is_lyrics_base, version_has_audio or version_in_use_by_run."
+            "version_is_lyrics_base, version_has_audio, version_in_use_by_run, or (deleting a "
+            "track) run_in_progress or suno_generation_in_progress."
         ),
     ),
     422: ResponseSpec(

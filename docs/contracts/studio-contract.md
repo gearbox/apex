@@ -228,7 +228,7 @@ All paths are under `/v1/studio`; all need a bearer token and answer `404` when 
 | GET | `/projects/{id}/tracks` | 200 `Track[]` | ordered, not paginated (≤ 64) |
 | POST | `/projects/{id}/tracks` | 201 `Track` | appended; max **64** per project |
 | PUT | `/projects/{id}/tracks/order` | 200 `Track[]` | body `{track_ids}` — the exact set, in the new order; positions become `0..n-1` |
-| GET / PATCH / DELETE | `/tracks/{id}` | 200 `TrackDetail` / 200 `Track` / 204 | delete removes the track's versions too |
+| GET / PATCH / DELETE | `/tracks/{id}` | 200 `TrackDetail` / 200 `Track` / 204 | delete removes the track's versions too; `409 run_in_progress` (§11) or `409 suno_generation_in_progress` (§18) while work on the track is in progress |
 | GET | `/tracks/{id}/versions` | 200 page of `VersionSummary` | `?kind=plan\|lyrics`, `limit` 1–100 (30), newest first |
 | POST | `/tracks/{id}/versions` | **201** created / **200** replay | see §4 |
 | GET | `/versions/{id}` | 200 `PlanVersion \| LyricsVersion` | |
@@ -359,6 +359,7 @@ Every error is the unified envelope `{error, message, status_code, detail}`. `me
 | 409 | `memory_limit_reached` | the artist already has 200 **active** memories (creating, or restoring an archived one, §12) |
 | 409 | `project_has_tracks` | disabling studio on a project with tracks |
 | 409 | `track_limit_reached` | 64 tracks |
+| 409 | `suno_generation_in_progress` | deleting a track that has a `queued` or `submitted` Suno generation (§18) |
 | 409 | `plan_required` | lyrics made current without a plan; a `lyrics` run with no plan to write for (§11) |
 | 409 | `lyrics_required` | a `revise_lyrics` run on a track with no lyrics (§11) |
 | 409 | `version_in_use_by_run` | deleting the input of a run in progress (§6) |
@@ -696,7 +697,7 @@ The same `Idempotency-Key` with the same body returns the **same run** with `200
 | `422` | `document_invalid` | the body is invalid after normalization, an input cannot be used (the table above), or a pinned memory cannot be used (the memories table above) — `detail.issues` |
 | `429` | `run_rate_limited` | more than 30 runs accepted in the last hour (configurable). Every **accepted** run counts, however it ends (finished, failed, cancelled, refunded) and **whatever happens to it later: deleting the track, which removes its runs, does not give the allowance back** (a usage ledger the deletes do not reach). A replay of the same `Idempotency-Key` and a `402` count nothing |
 
-`409 run_in_progress` is also what `DELETE /v1/studio/tracks/{id}` answers while the track has an active run (a finished run never blocks a delete; deleting the track removes its runs).
+`409 run_in_progress` is also what `DELETE /v1/studio/tracks/{id}` answers while the track has an active run (a finished run never blocks a delete; deleting the track removes its runs). A Suno generation in progress blocks the delete with its own code, `suno_generation_in_progress` (§18).
 
 ### `RunOut`
 
@@ -1790,6 +1791,10 @@ While a generation is active, only a `complete` song can be kept (`409 suno_song
 
 `DELETE /v1/studio/suno-songs/{id}` → `204`. Removes the song version from the track; **the song stays in the user's Suno library**, and an audio version kept from it stays. `409 suno_song_pending` while its generation is `queued` or `submitted`; `404 not_found`. Dismissing the last song of a finished generation removes the generation too.
 
+### Deleting a track
+
+`DELETE /v1/studio/tracks/{id}` answers **`409 suno_generation_in_progress`** while the track has a `queued` or `submitted` generation: Suno is making its songs, or already has, on the user's credits, so they are never removed along with the track. Tell the user to **wait for the songs** (it is a different code from `run_in_progress`, the planner's, §11); the lifecycle deadlines above end every generation, as long as Apex's generation worker is running. A `succeeded` or `failed` generation never blocks: it and its song versions go with the track, as audio versions do, and **the songs stay in the user's Suno library**.
+
 ### Request errors
 
 | `error` | Status | When | `Retry-After` |
@@ -1808,6 +1813,7 @@ While a generation is active, only a `complete` song can be kept (`409 suno_song
 | `suno_voice_on_instrumental` | 422 | a voice named for an instrumental plan | |
 | `suno_song_not_ready` | 409 | keep or listen: Suno has not finished (or failed) the song | |
 | `suno_song_pending` | 409 | dismiss while the generation is active | |
+| `suno_generation_in_progress` | 409 | delete a track while one of its generations is active | |
 
 Also from the pair: `404 not_found`, `409 plan_required`, `409 lyrics_incompatible_with_plan` (§8). Keeping also answers every §17 import error.
 
@@ -1819,3 +1825,4 @@ Also from the pair: `404 not_found`, `409 plan_required`, `409 lyrics_incompatib
 - Generation takes about a minute: show the queued and submitted states, let the user leave the page, and play a song as soon as it is `streaming`.
 - Offer `model` from `allowed_models`, and the vocal gender only when `can.advanced_controls`. With a voice chosen (or an artist's default), disable the gender or send `voice_id: null`.
 - After `documents_missing: true`, say that the plan or lyrics the song was made from were deleted.
+- While a track has a queued or submitted generation, say that it cannot be deleted until the songs arrive; before deleting a track with finished ones, say that songs not kept disappear from Apex and stay in the Suno library.

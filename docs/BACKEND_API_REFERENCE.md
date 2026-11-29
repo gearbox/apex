@@ -668,7 +668,9 @@ Errors in addition to the link's: `suno_scope_required` (409, `detail.scope`),
 `Retry-After`), `suno_generation_busy`, `suno_song_limit_reached`, `suno_song_not_ready`,
 `suno_song_pending` (409), `suno_fields_over_limit`, `suno_lyrics_required`,
 `suno_voice_and_vocal_gender`, `suno_voice_on_instrumental` (422). A generation that fails later
-carries its own `error_code` (§18). Limits: `SUNO_GENERATIONS_PER_USER_PER_HOUR` (20) and
+carries its own `error_code` (§18). `DELETE /v1/studio/tracks/{id}` answers 409
+`suno_generation_in_progress` while the track has a queued or submitted generation.
+Limits: `SUNO_GENERATIONS_PER_USER_PER_HOUR` (20) and
 `SUNO_GENERATIONS_ACTIVE_PER_USER` (3).
 
 ---

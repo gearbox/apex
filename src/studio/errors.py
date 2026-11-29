@@ -77,6 +77,7 @@ __all__ = [
     "StudioNotFound",
     "SunoFieldsOverLimit",
     "SunoGenerationBusy",
+    "SunoGenerationInProgress",
     "SunoGenerationLimit",
     "SunoLyricsRequired",
     "SunoSongLimitReached",
@@ -829,6 +830,15 @@ class SunoSongPending(StudioError):
     code = "suno_song_pending"
     status_code = 409
     message = "The song is still being generated."
+
+
+class SunoGenerationInProgress(StudioError):
+    """The track has a ``queued`` or ``submitted`` generation, so it cannot be deleted: the
+    cascade would remove the songs Suno is making, or has made, on the user's credits."""
+
+    code = "suno_generation_in_progress"
+    status_code = 409
+    message = "The track has a Suno generation in progress."
 
 
 # --- 500-class (never a StudioError: must reach the global handler and be logged loudly) ------

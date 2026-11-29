@@ -3,9 +3,10 @@
 Conventions (those of ``studio.py``, P1-9):
 
 * Every request-side query filters ``product_id`` **and** ``user_id`` (the row's own scope), so a
-  foreign or cross-product id is simply "not found" - the same 404 as an unknown one. The worker
-  methods work on the rows the worker claimed; its claim is cross-tenant by design, like the
-  studio run worker's.
+  foreign or cross-product id is simply "not found" - the same 404 as an unknown one. The one
+  exception is :meth:`StudioSunoRepository.has_active_for_track`, which guards the cascade of a
+  track the caller has already locked. The worker methods work on the rows the worker claimed; its
+  claim is cross-tenant by design, like the studio run worker's.
 * Writes are Core ``insert/update/delete … RETURNING``; this repository never ``flush()``es or
   ``commit()``s. Locking reads use ``populate_existing``.
 * **Every state change of a generation is a guarded** ``UPDATE … WHERE status = <expected> AND
@@ -14,7 +15,8 @@ Conventions (those of ``studio.py``, P1-9):
 * A song's "kept" audio version is never stored: :meth:`StudioSunoRepository.kept_audio` derives it
   from ``studio_track_audio`` by the Suno song id. The studio only reads that table here.
 * Request side lock order: the per-user generation quota (an advisory lock), then the **track** row.
-  A dismiss locks only the generation row.
+  A dismiss locks only the generation row. A track delete takes the track row too (after the
+  project profile) and never the quota.
 """
 
 from __future__ import annotations
@@ -106,6 +108,24 @@ class StudioSunoRepository:
             )
         )
         return result.scalar_one()
+
+    async def has_active_for_track(self, track_id: UUID) -> bool:
+        """Whether the track has a ``queued`` or ``submitted`` generation, which blocks its delete.
+
+        Not owner-scoped, like the run repository's check: what it guards is the cascade, which
+        removes every generation of the track. The caller has locked the track as the owner's, and
+        holds that lock as ``submit`` does, so no generation can become active after the answer
+        (the worker only moves active rows on).
+        """
+        result = await self._session.execute(
+            select(StudioSunoGeneration.id)
+            .where(
+                StudioSunoGeneration.track_id == track_id,
+                StudioSunoGeneration.status.in_(_ACTIVE),
+            )
+            .limit(1)
+        )
+        return result.first() is not None
 
     async def count_track_songs(self, track_id: UUID, *, user_id: UUID, product_id: str) -> int:
         """The track's song versions (dismissed ones are gone)."""
