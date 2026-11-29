@@ -1,6 +1,6 @@
 """Migration 063: realized timelines and detail waveform peaks (S3a, W2 / W9.10).
 
-``upgrade → downgrade -1 → upgrade`` on a **fresh database** (created for this module and dropped
+``upgrade → downgrade 062 → upgrade`` on a **fresh database** (created for this module and dropped
 afterwards), the constraints the design depends on (looked up in ``pg_constraint`` by name), and
 no drift between the models and the migration. The migration never imports application code.
 """
@@ -236,7 +236,7 @@ async def test_upgrade_downgrade_upgrade_on_a_fresh_database(fresh_database_url:
     _alembic(fresh_database_url, "upgrade", "063")
     await _assert_upgraded(fresh_database_url)
 
-    _alembic(fresh_database_url, "downgrade", "-1")
+    _alembic(fresh_database_url, "downgrade", "062")
     await _assert_downgraded(fresh_database_url)
 
     _alembic(fresh_database_url, "upgrade", "head")

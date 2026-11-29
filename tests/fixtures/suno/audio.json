@@ -1,0 +1,24 @@
+{
+  "comment_count": 1,
+  "cover_image_large_url": "https://cdn.suno.example/covers/7c1d2e3f-large.jpeg",
+  "cover_image_url": "https://cdn.suno.example/covers/7c1d2e3f.jpeg",
+  "created_at": "2026-11-26T09:30:00.000Z",
+  "error": null,
+  "handle": "someuser1",
+  "id": "7c1d2e3f-8a9b-4c0d-9e1f-2a3b4c5d6e7f",
+  "like_count": 2,
+  "liked": true,
+  "metadata": {
+    "description": null,
+    "duration": 92.4,
+    "lyrics": "[Verse]\nThe harbour lights are low tonight\nI count the boats from the dark.\nI know each hull, one by one.\n\n[Chorus]\nCarry me over the water\nCarry me home",
+    "model": "v6",
+    "style": "slow folk, 80 BPM, brushed drums",
+    "type": "generate"
+  },
+  "play_count": 5,
+  "song_url": "https://suno.example/song/7c1d2e3f-8a9b-4c0d-9e1f-2a3b4c5d",
+  "status": "complete",
+  "title": "Harbour Lights",
+  "visibility": "private"
+}

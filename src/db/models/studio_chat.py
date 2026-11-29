@@ -26,7 +26,7 @@ messages and drafts; deleting a chat deletes its messages and drafts (the servic
 reply or a draft is pending: ``ArtistBusy`` / ``ChatBusy``).
 
 The hourly limit does not count these rows (deleting a chat would reset it): every accepted job is
-also written to ``studio_llm_usage`` (``src/db/models/studio.py``), which no studio delete reaches.
+also written to ``studio_usage`` (``src/db/models/studio.py``), which no studio delete reaches.
 """
 
 from __future__ import annotations
@@ -233,7 +233,7 @@ class StudioArtistChatMessage(Base):
         ),
         Index("ix_studio_chat_messages_chat_position", "chat_id", text("position DESC")),
         # The users ON DELETE CASCADE finds this table's rows by user_id. (The hourly limit no
-        # longer reads this table: it counts ``studio_llm_usage``, which a delete cannot reach.)
+        # longer reads this table: it counts ``studio_usage``, which a delete cannot reach.)
         Index("ix_studio_artist_chat_messages_user_id", "user_id"),
         Index(
             "ix_studio_chat_messages_pending",

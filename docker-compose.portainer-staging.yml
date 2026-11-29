@@ -25,6 +25,13 @@
 #   MODEL_STUDIO_API_KEY    Alibaba Model Studio key (Wan video and the qwen entry)
 #   STUDIO_CHAT_MODEL       grok (default) or qwen; memory drafts follow it unless
 #                           STUDIO_MEMORY_DRAFT_MODEL is set (nested default: Compose v2)
+#
+# Optional, Suno link (off by default; see .env.staging.example):
+#   SUNO_LINK_ENABLED       true to switch on (also needs STUDIO_ENABLED)
+#   SUNO_CLIENT_ID / SUNO_CLIENT_SECRET / SUNO_REDIRECT_URI   this environment's registration
+#   SUNO_DOWNLOAD_HOST_SUFFIXES   hosts a download URL may use
+#   EXTERNAL_TOKEN_KEYS     JSON: key id -> base64 of 32 random bytes
+#   EXTERNAL_TOKEN_ACTIVE_KEY     the key id new tokens are encrypted with
 # =============================================================================
 
 services:
@@ -220,6 +227,25 @@ services:
       STUDIO_CHAT_MODEL_BY_PRODUCT: ${STUDIO_CHAT_MODEL_BY_PRODUCT:-}
       # Memory drafts follow the chat model unless set.
       STUDIO_MEMORY_DRAFT_MODEL: ${STUDIO_MEMORY_DRAFT_MODEL:-${STUDIO_CHAT_MODEL:-grok}}
+
+      # Suno link (a user's own suno.com account) - see docs/CONFIGURATION.md. Off by default;
+      # when on, the client, redirect URI, download hosts and token keys are required.
+      SUNO_LINK_ENABLED: ${SUNO_LINK_ENABLED:-false}
+      SUNO_CLIENT_ID: ${SUNO_CLIENT_ID:-}
+      SUNO_CLIENT_SECRET: ${SUNO_CLIENT_SECRET:-}
+      SUNO_REDIRECT_URI: ${SUNO_REDIRECT_URI:-}
+      SUNO_DOWNLOAD_HOST_SUFFIXES: ${SUNO_DOWNLOAD_HOST_SUFFIXES:-}
+      SUNO_DOWNLOAD_FORMAT: ${SUNO_DOWNLOAD_FORMAT:-mp3}
+      SUNO_HTTP_TIMEOUT_SECONDS: ${SUNO_HTTP_TIMEOUT_SECONDS:-20}
+      SUNO_IMPORTS_PER_USER_PER_HOUR: ${SUNO_IMPORTS_PER_USER_PER_HOUR:-30}
+      # Suno's endpoints and scopes; change only if Suno does.
+      SUNO_AUTH_SERVER_METADATA_URL: ${SUNO_AUTH_SERVER_METADATA_URL:-https://studio-api-prod.suno.com/.well-known/oauth-authorization-server/api/v2/external/oauth}
+      SUNO_RESOURCE: ${SUNO_RESOURCE:-https://api.suno.com/mcp}
+      SUNO_API_BASE_URL: ${SUNO_API_BASE_URL:-https://api.suno.com/v0}
+      SUNO_SCOPES: ${SUNO_SCOPES:-api:v0 library:read download offline_access}
+      # JSON: empty here, never a JSON default (see the note above on older Compose).
+      EXTERNAL_TOKEN_KEYS: ${EXTERNAL_TOKEN_KEYS:-}
+      EXTERNAL_TOKEN_ACTIVE_KEY: ${EXTERNAL_TOKEN_ACTIVE_KEY:-}
       COMFYUI_HOST: ${COMFYUI_HOST:-host.docker.internal}
       COMFYUI_PORT: ${COMFYUI_PORT:-18188}
 

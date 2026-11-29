@@ -143,6 +143,25 @@ services:
       # Memory drafts follow the chat model unless set.
       STUDIO_MEMORY_DRAFT_MODEL: ${STUDIO_MEMORY_DRAFT_MODEL:-${STUDIO_CHAT_MODEL:-grok}}
 
+      # Suno link (a user's own suno.com account) - see docs/CONFIGURATION.md. Off by default;
+      # when on, the client, redirect URI, download hosts and token keys are required.
+      SUNO_LINK_ENABLED: ${SUNO_LINK_ENABLED:-false}
+      SUNO_CLIENT_ID: ${SUNO_CLIENT_ID:-}
+      SUNO_CLIENT_SECRET: ${SUNO_CLIENT_SECRET:-}
+      SUNO_REDIRECT_URI: ${SUNO_REDIRECT_URI:-}
+      SUNO_DOWNLOAD_HOST_SUFFIXES: ${SUNO_DOWNLOAD_HOST_SUFFIXES:-}
+      SUNO_DOWNLOAD_FORMAT: ${SUNO_DOWNLOAD_FORMAT:-mp3}
+      SUNO_HTTP_TIMEOUT_SECONDS: ${SUNO_HTTP_TIMEOUT_SECONDS:-20}
+      SUNO_IMPORTS_PER_USER_PER_HOUR: ${SUNO_IMPORTS_PER_USER_PER_HOUR:-30}
+      # Suno's endpoints and scopes; change only if Suno does.
+      SUNO_AUTH_SERVER_METADATA_URL: ${SUNO_AUTH_SERVER_METADATA_URL:-https://studio-api-prod.suno.com/.well-known/oauth-authorization-server/api/v2/external/oauth}
+      SUNO_RESOURCE: ${SUNO_RESOURCE:-https://api.suno.com/mcp}
+      SUNO_API_BASE_URL: ${SUNO_API_BASE_URL:-https://api.suno.com/v0}
+      SUNO_SCOPES: ${SUNO_SCOPES:-api:v0 library:read download offline_access}
+      # JSON: empty here, never a JSON default (see the note above on older Compose).
+      EXTERNAL_TOKEN_KEYS: ${EXTERNAL_TOKEN_KEYS:-}
+      EXTERNAL_TOKEN_ACTIVE_KEY: ${EXTERNAL_TOKEN_ACTIVE_KEY:-}
+
       # Cloudflare R2 Storage
       R2_ACCOUNT_ID: ${R2_ACCOUNT_ID:-}
       R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}

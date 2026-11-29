@@ -15,6 +15,7 @@ from litestar.status_codes import (
     HTTP_400_BAD_REQUEST,
     HTTP_409_CONFLICT,
 )
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.schemas.auth import MessageResponse
 from src.api.schemas.errors import ErrorEnvelope
@@ -28,6 +29,7 @@ from src.api.schemas.user import (
 from src.api.security import CLEAR_SITE_DATA_HEADER, auth_guard
 from src.api.services.age_verification import AgeVerificationError
 from src.api.services.auth import AuthService
+from src.api.services.external_accounts import ExternalAccountClosure
 from src.api.services.legal.acceptance import RequestContext
 from src.api.services.user import (
     EmailAlreadyExistsError,
@@ -187,6 +189,8 @@ class UserController(Controller):
         user_service: UserService,
         product_config: ProductConfig,
         request_context: RequestContext,
+        session: AsyncSession,
+        external_account_closure: ExternalAccountClosure,
     ) -> Response[DeleteAccountResponse]:
         """Deactivate current user's account.
 
@@ -195,6 +199,9 @@ class UserController(Controller):
         ``withdraw`` event is recorded in the same transaction (products
         that require that consent only). Legal-exempt, so a user who hasn't
         accepted updated terms can still leave.
+        Connected external accounts (Suno) are disconnected: their stored
+        tokens are deleted with the account, then revoked at the provider
+        (best effort).
         All sessions will be invalidated, including the caller's own — so
         on success the response also sends
         `Clear-Site-Data: "cache", "storage"` to purge this origin's HTTP
@@ -204,6 +211,10 @@ class UserController(Controller):
             deactivated_at = await user_service.deactivate_account(
                 current_user_id, product=product_config, context=request_context
             )
+            # In the closure's transaction; the provider is only called once it is committed.
+            grants = await external_account_closure.detach(current_user_id)
+            await session.commit()
+            await external_account_closure.revoke(grants)
             return Response(
                 content=DeleteAccountResponse(
                     message="Account has been deactivated",

@@ -16,6 +16,7 @@ from msgspec import Meta
 
 from src.api.schemas.media import MediaObject
 from src.core.enums import (
+    ExternalProvider,
     StudioDocumentKind,
     StudioDocumentOrigin,
     StudioExportTarget,
@@ -400,12 +401,23 @@ class TrackAudioPatch(msgspec.Struct, forbid_unknown_fields=True, kw_only=True):
     lyrics_version_id: UUID | msgspec.UnsetType | None = msgspec.UNSET
 
 
+class TrackAudioExternalOut(msgspec.Struct, kw_only=True):
+    """What an imported audio version came from."""
+
+    provider: ExternalProvider
+    ref: str
+    """The provider's id of the source: the Suno song id."""
+
+
 class TrackAudioOut(msgspec.Struct, kw_only=True):
     id: UUID
     track_id: UUID
     version_number: int
     label: str | None
     origin: StudioTrackAudioOrigin
+    """``upload``, or ``suno`` for a song imported from the user's Suno library."""
+    external: TrackAudioExternalOut | None
+    """Set exactly when ``origin`` is ``suno``."""
     asset: MediaObject
     """The pinned library asset (built by the library's one builder; ``asset.asset_ref`` is its
     wire ref). Audio has no thumbnail variants: the client draws the peaks."""

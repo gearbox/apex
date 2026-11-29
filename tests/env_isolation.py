@@ -1,6 +1,6 @@
 """Keeps the tests independent of what the dev compose puts in the process environment.
 
-The ``api`` service forwards the studio / LLM settings into the container, interpolated from the
+The ``api`` service forwards the studio / LLM / Suno link settings into the container, interpolated from the
 developer's ``.env``. ``Settings(_env_file=None)`` skips the file but not the process env, so a
 test run inside that container would build ``Settings`` from the developer's registry and kill
 switches. The root ``tests/conftest.py`` removes them before every test; a test that needs one
@@ -17,8 +17,8 @@ if TYPE_CHECKING:
 
     import pytest
 
-# Every ``STUDIO_*`` / ``LLM_*`` name a compose file forwards (tests/unit/test_env_isolation.py
-# holds it to that). All of them are removed together: removing the registry but not a kill switch
+# Every ``STUDIO_*`` / ``LLM_*`` / ``SUNO_*`` / ``EXTERNAL_TOKEN_*`` name a compose file forwards
+# (tests/unit/test_env_isolation.py holds it to that). All of them are removed together: removing the registry but not a kill switch
 # that requires it makes ``Settings`` refuse to start.
 COMPOSE_FORWARDED_ENV: tuple[str, ...] = (
     "STUDIO_ENABLED",
@@ -30,6 +30,21 @@ COMPOSE_FORWARDED_ENV: tuple[str, ...] = (
     "STUDIO_CHAT_MODEL",
     "STUDIO_CHAT_MODEL_BY_PRODUCT",
     "STUDIO_MEMORY_DRAFT_MODEL",
+    # The Suno link, which needs the studio switched on (and its token key ring).
+    "SUNO_LINK_ENABLED",
+    "SUNO_CLIENT_ID",
+    "SUNO_CLIENT_SECRET",
+    "SUNO_REDIRECT_URI",
+    "SUNO_DOWNLOAD_HOST_SUFFIXES",
+    "SUNO_DOWNLOAD_FORMAT",
+    "SUNO_HTTP_TIMEOUT_SECONDS",
+    "SUNO_IMPORTS_PER_USER_PER_HOUR",
+    "SUNO_AUTH_SERVER_METADATA_URL",
+    "SUNO_RESOURCE",
+    "SUNO_API_BASE_URL",
+    "SUNO_SCOPES",
+    "EXTERNAL_TOKEN_KEYS",
+    "EXTERNAL_TOKEN_ACTIVE_KEY",
 )
 
 # `      NAME: ${NAME:-default}` - the default may itself be `${OTHER:-value}`.

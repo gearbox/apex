@@ -46,6 +46,7 @@ from src.studio.errors import (
     VersionKindMismatch,
     VersionNotFound,
 )
+from src.studio.services.track_audio import AudioSource
 from tests.library_holds_support import (
     RETENTION_DAYS,
     make_audio_upload,
@@ -93,7 +94,13 @@ async def _attach(
     **fields: object,
 ) -> UUID:
     asset = asset or await _audio(w)
-    out = await w.audio.create(track_id, w.user_id, w.product_id, attach_body(asset, **fields))  # type: ignore[arg-type]
+    out = await w.audio.create(
+        track_id,
+        w.user_id,
+        w.product_id,
+        attach_body(asset, **fields),  # type: ignore[arg-type]
+        source=AudioSource.upload(),
+    )
     return out.id
 
 
@@ -128,7 +135,11 @@ class TestCreate:
         asset = await _audio(world, duration_ms=187_500)
 
         out = await world.audio.create(
-            track_id, world.user_id, world.product_id, attach_body(asset, label="  Mix   one ")
+            track_id,
+            world.user_id,
+            world.product_id,
+            attach_body(asset, label="  Mix   one "),
+            source=AudioSource.upload(),
         )
 
         assert out.version_number == 1
@@ -164,7 +175,11 @@ class TestCreate:
         await world.session.flush()
 
         out = await world.audio.create(
-            track_id, world.user_id, world.product_id, attach_body(output)
+            track_id,
+            world.user_id,
+            world.product_id,
+            attach_body(output),
+            source=AudioSource.upload(),
         )
 
         assert out.duration_ms == 61_000
@@ -208,7 +223,13 @@ class TestCreate:
         image = await make_upload(world.session, world.user)
 
         with pytest.raises(AssetNotEligible):
-            await world.audio.create(track_id, world.user_id, world.product_id, attach_body(image))
+            await world.audio.create(
+                track_id,
+                world.user_id,
+                world.product_id,
+                attach_body(image),
+                source=AudioSource.upload(),
+            )
         number = (
             await world.session.execute(
                 select(StudioTrack.next_audio_version_number)
@@ -252,7 +273,11 @@ class TestCreate:
     async def test_a_label_is_optional(self, world: StudioWorld) -> None:
         track_id = await _track(world)
         out = await world.audio.create(
-            track_id, world.user_id, world.product_id, attach_body(await _audio(world))
+            track_id,
+            world.user_id,
+            world.product_id,
+            attach_body(await _audio(world)),
+            source=AudioSource.upload(),
         )
         assert out.label is None
 
@@ -287,6 +312,7 @@ class TestRealizedPlanLyricsPair:
                 world.user_id,
                 world.product_id,
                 attach_body(asset, lyrics_version_id=lyrics_id),
+                source=AudioSource.upload(),
             )
 
         assert raised.value.status_code == 422
@@ -307,6 +333,7 @@ class TestRealizedPlanLyricsPair:
                 world.user_id,
                 world.product_id,
                 attach_body(asset, plan_version_id=other_plan_id, lyrics_version_id=lyrics_id),
+                source=AudioSource.upload(),
             )
 
         assert raised.value.issues[0].code == "unknown_section"
@@ -382,6 +409,7 @@ class TestRealizedPlanLyricsPair:
             world.user_id,
             world.product_id,
             attach_body(asset, plan_version_id=other_plan_id, lyrics_version_id=lyrics_id),
+            source=AudioSource.upload(),
         )
 
         assert out.plan_version_id == other_plan_id
@@ -399,7 +427,13 @@ class TestCap:
         extra = await _audio(world)
 
         with pytest.raises(AudioVersionLimitReached) as raised:
-            await world.audio.create(track_id, world.user_id, world.product_id, attach_body(extra))
+            await world.audio.create(
+                track_id,
+                world.user_id,
+                world.product_id,
+                attach_body(extra),
+                source=AudioSource.upload(),
+            )
 
         assert raised.value.detail == {"limit": 20}
         assert len(await _numbers(world, track_id)) == 20
@@ -435,7 +469,13 @@ class TestRefusedAssets:
         image = await make_upload(world.session, world.user)
 
         with pytest.raises(AssetNotEligible) as raised:
-            await world.audio.create(track_id, world.user_id, world.product_id, attach_body(image))
+            await world.audio.create(
+                track_id,
+                world.user_id,
+                world.product_id,
+                attach_body(image),
+                source=AudioSource.upload(),
+            )
 
         assert raised.value.detail == {"reason": "media_kind_not_accepted"}
 
@@ -444,7 +484,13 @@ class TestRefusedAssets:
         video = await make_upload(world.session, world.user, content_type="video/mp4")
 
         with pytest.raises(AssetNotEligible) as raised:
-            await world.audio.create(track_id, world.user_id, world.product_id, attach_body(video))
+            await world.audio.create(
+                track_id,
+                world.user_id,
+                world.product_id,
+                attach_body(video),
+                source=AudioSource.upload(),
+            )
 
         assert raised.value.detail == {"reason": "media_kind_not_accepted"}
 
@@ -457,7 +503,11 @@ class TestRefusedAssets:
 
         with pytest.raises(AssetNotEligible) as raised:
             await world.audio.create(
-                track_id, world.user_id, world.product_id, attach_body(derivative)
+                track_id,
+                world.user_id,
+                world.product_id,
+                attach_body(derivative),
+                source=AudioSource.upload(),
             )
 
         assert raised.value.detail == {"reason": "derivative"}
@@ -468,7 +518,13 @@ class TestRefusedAssets:
         output = await make_output(world.session, world.user, job, content_type="audio/mpeg")
 
         with pytest.raises(AssetNotEligible) as raised:
-            await world.audio.create(track_id, world.user_id, world.product_id, attach_body(output))
+            await world.audio.create(
+                track_id,
+                world.user_id,
+                world.product_id,
+                attach_body(output),
+                source=AudioSource.upload(),
+            )
 
         assert raised.value.detail == {"reason": "job_not_available"}
 
@@ -484,7 +540,13 @@ class TestRefusedAssets:
         theirs = await make_audio_upload(world.session, other)
 
         with pytest.raises(AssetNotFound):
-            await world.audio.create(track_id, world.user_id, world.product_id, attach_body(theirs))
+            await world.audio.create(
+                track_id,
+                world.user_id,
+                world.product_id,
+                attach_body(theirs),
+                source=AudioSource.upload(),
+            )
 
     async def test_an_asset_of_another_product_is_not_found(self, world: StudioWorld) -> None:
         track_id = await _track(world)
@@ -492,7 +554,11 @@ class TestRefusedAssets:
 
         with pytest.raises(AssetNotFound):
             await world.audio.create(
-                track_id, world.user_id, world.product_id, attach_body(foreign)
+                track_id,
+                world.user_id,
+                world.product_id,
+                attach_body(foreign),
+                source=AudioSource.upload(),
             )
 
     async def test_an_unknown_asset_is_not_found(self, world: StudioWorld) -> None:
@@ -500,7 +566,13 @@ class TestRefusedAssets:
         ghost = AssetRef(source=LibraryAssetSource.UPLOAD, asset_id=uuid4())
 
         with pytest.raises(AssetNotFound):
-            await world.audio.create(track_id, world.user_id, world.product_id, attach_body(ghost))
+            await world.audio.create(
+                track_id,
+                world.user_id,
+                world.product_id,
+                attach_body(ghost),
+                source=AudioSource.upload(),
+            )
 
     @pytest.mark.parametrize(
         "raw", ["", "nope", f"image:{uuid4()}", "upload:not-a-uuid", "upload:"]
@@ -518,6 +590,7 @@ class TestRefusedAssets:
                 msgspec.structs.replace(
                     attach_body(AssetRef(LibraryAssetSource.UPLOAD, uuid4())), asset=raw
                 ),
+                source=AudioSource.upload(),
             )
 
         assert [(i.path, i.code) for i in raised.value.issues] == [("asset", "invalid_asset_ref")]
@@ -526,10 +599,20 @@ class TestRefusedAssets:
         asset = await _audio(world)
 
         with pytest.raises(StudioNotFound):
-            await world.audio.create(uuid4(), world.user_id, world.product_id, attach_body(asset))
+            await world.audio.create(
+                uuid4(),
+                world.user_id,
+                world.product_id,
+                attach_body(asset),
+                source=AudioSource.upload(),
+            )
         with pytest.raises(StudioNotFound):
             await world.audio.create(
-                await _track(world), uuid4(), world.product_id, attach_body(asset)
+                await _track(world),
+                uuid4(),
+                world.product_id,
+                attach_body(asset),
+                source=AudioSource.upload(),
             )
 
 
@@ -542,6 +625,7 @@ class TestLabel:
                 world.user_id,
                 world.product_id,
                 attach_body(await _audio(world), label="   \t "),
+                source=AudioSource.upload(),
             )
         assert [(i.path, i.code) for i in raised.value.issues] == [
             ("label", "empty_after_normalization")
@@ -557,6 +641,7 @@ class TestLabel:
                 world.user_id,
                 world.product_id,
                 attach_body(await _audio(world), label="क़" * 31),  # 31 -> 62 code points
+                source=AudioSource.upload(),
             )
         assert [(i.path, i.code) for i in raised.value.issues] == [
             ("label", "too_long_after_normalization")
@@ -570,6 +655,7 @@ class TestLabel:
             world.user_id,
             world.product_id,
             attach_body(await _audio(world), label="x" * 60),
+            source=AudioSource.upload(),
         )
         assert out.label == "x" * 60
 
@@ -590,6 +676,7 @@ class TestRealizedVersionLinks:
             world.user_id,
             world.product_id,
             attach_body(await _audio(world), plan_version_id=plan_id, lyrics_version_id=lyrics_id),
+            source=AudioSource.upload(),
         )
 
         assert (out.plan_version_id, out.lyrics_version_id) == (plan_id, lyrics_id)
@@ -604,6 +691,7 @@ class TestRealizedVersionLinks:
                 world.user_id,
                 world.product_id,
                 attach_body(await _audio(world), plan_version_id=other_plan),
+                source=AudioSource.upload(),
             )
         assert await _holds_of(world.session) == 0
 
@@ -615,6 +703,7 @@ class TestRealizedVersionLinks:
                 world.user_id,
                 world.product_id,
                 attach_body(await _audio(world), lyrics_version_id=uuid4()),
+                source=AudioSource.upload(),
             )
 
     async def test_a_lyrics_version_in_the_plan_slot_is_a_kind_mismatch(
@@ -629,6 +718,7 @@ class TestRealizedVersionLinks:
                 world.user_id,
                 world.product_id,
                 attach_body(await _audio(world), plan_version_id=lyrics_id),
+                source=AudioSource.upload(),
             )
 
         assert raised.value.detail == {"field": "plan_version_id", "expected": "plan"}
@@ -645,6 +735,7 @@ class TestRealizedVersionLinks:
                 world.user_id,
                 world.product_id,
                 attach_body(await _audio(world), lyrics_version_id=plan_id),
+                source=AudioSource.upload(),
             )
 
         assert raised.value.detail == {"field": "lyrics_version_id", "expected": "lyrics"}

@@ -1,7 +1,7 @@
 """Migration 060: the artist chat tables and the LLM usage ledger (invariant 18, R2).
 
 The upgrade creates ``studio_artist_chats``, ``studio_artist_chat_messages``,
-``studio_memory_drafts`` and ``studio_llm_usage`` with their CHECKs, composite owner FKs and
+``studio_memory_drafts`` and ``studio_usage`` with their CHECKs, composite owner FKs and
 indexes; the downgrade drops the four tables in reverse order and touches nothing else. The usage
 ledger's only foreign key is to ``users`` (nothing a studio delete reaches), and the upgrade
 backfills the runs of the last hour into it. After ``downgrade 059 && upgrade head`` the models and
@@ -23,7 +23,7 @@ from alembic.runtime.migration import MigrationContext
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
-from src.core.enums import StudioLlmUsageKind
+from src.core.enums import StudioUsageKind
 from src.db.models.base import Base
 
 if TYPE_CHECKING:
@@ -35,11 +35,12 @@ if TYPE_CHECKING:
     from tests.studio_runs_support import RunWorld
 
 _PATH = Path(__file__).resolve().parents[2] / "alembic" / "versions" / "060_studio_artist_chat.py"
+_RENAMING = _PATH.with_name("064_suno_link.py")
 _TABLES = (
     "studio_artist_chats",
     "studio_artist_chat_messages",
     "studio_memory_drafts",
-    "studio_llm_usage",
+    "studio_usage",
 )
 _CHECKS = {
     "studio_artist_chats": {
@@ -66,7 +67,7 @@ _CHECKS = {
         "ck_studio_drafts_price",
         "ck_studio_drafts_revision",
     },
-    "studio_llm_usage": {"ck_studio_llm_usage_kind"},
+    "studio_usage": {"ck_studio_usage_kind"},
 }
 _OWNER_FKS = {
     "studio_artist_chats": {
@@ -91,12 +92,12 @@ _OWNER_FKS = {
             "REFERENCES studio_artist_chats(id, user_id, product_id)",
         ),
     },
-    "studio_llm_usage": {},  # no owner FK: its one foreign key is to ``users``
+    "studio_usage": {},  # no owner FK: its one foreign key is to ``users``
 }
 
 
-def _load() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("revision_060", _PATH)
+def _load(path: Path = _PATH, name: str = "revision_060") -> ModuleType:
+    spec = importlib.util.spec_from_file_location(name, path)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -105,8 +106,15 @@ def _load() -> ModuleType:
 
 
 def _run(connection: Connection, action: str) -> None:
+    """060's ``upgrade`` / ``downgrade``, with 064 undone first and redone last: 064 renames the
+    usage ledger 060 created."""
     with Operations.context(MigrationContext.configure(connection)):
+        later = _load(_RENAMING, "revision_064")
+        if action == "downgrade":
+            later.downgrade()
         getattr(_load(), action)()
+        if action == "upgrade":
+            later.upgrade()
 
 
 async def _exists(connection: AsyncConnection, table: str) -> bool:
@@ -257,7 +265,7 @@ def _drift(connection: Connection) -> list[str]:
     diffs = compare_metadata(MigrationContext.configure(connection), Base.metadata)
     flat = [str(item) for diff in diffs for item in (diff if isinstance(diff, list) else [diff])]
     return [
-        item for item in flat if "chat" in item or "memory_draft" in item or "llm_usage" in item
+        item for item in flat if "chat" in item or "memory_draft" in item or "studio_usage" in item
     ]
 
 
@@ -424,17 +432,17 @@ async def test_the_usage_ledger_has_its_check_its_window_index_and_only_the_user
             await connection.execute(
                 text(
                     "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
-                    "WHERE conname = 'ck_studio_llm_usage_kind'"
+                    "WHERE conname = 'ck_studio_usage_kind'"
                 )
             )
         ).scalar_one()
-        window = await _index_definition(connection, "ix_studio_llm_usage_window")
+        window = await _index_definition(connection, "ix_studio_usage_window")
         references = {
             row[0]
             for row in await connection.execute(
                 text(
                     "SELECT confrelid::regclass::text FROM pg_constraint "
-                    "WHERE conrelid = 'studio_llm_usage'::regclass AND contype = 'f'"
+                    "WHERE conrelid = 'studio_usage'::regclass AND contype = 'f'"
                 )
             )
         }
@@ -443,11 +451,11 @@ async def test_the_usage_ledger_has_its_check_its_window_index_and_only_the_user
             for row in await connection.execute(
                 text(
                     "SELECT column_name, data_type, is_nullable FROM information_schema.columns "
-                    "WHERE table_name = 'studio_llm_usage'"
+                    "WHERE table_name = 'studio_usage'"
                 )
             )
         }
-    for kind in StudioLlmUsageKind:  # generated from the enum, like every other CHECK
+    for kind in StudioUsageKind:  # generated from the enum, like every other CHECK
         assert f"'{kind.value}'" in check
     assert window.endswith("USING btree (user_id, product_id, kind, created_at)")
     # the point of the table: no chat, message, draft, track or run can reach it
@@ -468,7 +476,7 @@ async def test_an_unknown_usage_kind_is_refused_and_deleting_the_user_removes_th
         transaction = await connection.begin()
         user_id, _, _ = await _seed(connection)
         insert = text(
-            "INSERT INTO studio_llm_usage (id, user_id, product_id, kind) "
+            "INSERT INTO studio_usage (id, user_id, product_id, kind) "
             "VALUES (:id, :user, 'vex', :kind)"
         )
         with pytest.raises(IntegrityError):
@@ -480,7 +488,7 @@ async def test_an_unknown_usage_kind_is_refused_and_deleting_the_user_removes_th
         await connection.execute(text("DELETE FROM users WHERE id = :id"), {"id": user_id})
         remaining = (
             await connection.execute(
-                text("SELECT count(*) FROM studio_llm_usage WHERE user_id = :id"), {"id": user_id}
+                text("SELECT count(*) FROM studio_usage WHERE user_id = :id"), {"id": user_id}
             )
         ).scalar_one()
         assert remaining == 0
@@ -511,8 +519,7 @@ async def test_the_upgrade_backfills_the_runs_of_the_last_hour_and_only_those(
     async def backfilled(connection: AsyncConnection, user_id: UUID) -> list[tuple[str, object]]:
         rows = await connection.execute(
             text(
-                "SELECT kind, created_at FROM studio_llm_usage WHERE user_id = :id "
-                "ORDER BY created_at"
+                "SELECT kind, created_at FROM studio_usage WHERE user_id = :id ORDER BY created_at"
             ),
             {"id": user_id},
         )

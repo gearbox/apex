@@ -63,7 +63,6 @@ from sqlalchemy.orm import Mapped, mapped_column
 from src.core.enums import (
     StudioDocumentKind,
     StudioDocumentOrigin,
-    StudioLlmUsageKind,
     StudioMemoryOrigin,
     StudioMemoryStatus,
     StudioReleaseKind,
@@ -72,6 +71,7 @@ from src.core.enums import (
     StudioRunStatus,
     StudioTimelineOrigin,
     StudioTrackAudioOrigin,
+    StudioUsageKind,
 )
 from src.core.uid import new_id
 from src.db.models.base import Base
@@ -96,11 +96,11 @@ __all__ = [
     "StudioArtistMemory",
     "StudioAudioTimeline",
     "StudioDocumentVersion",
-    "StudioLlmUsage",
     "StudioProjectProfile",
     "StudioRun",
     "StudioTrack",
     "StudioTrackAudio",
+    "StudioUsage",
 ]
 
 CAST_PERFORMER_FK = "fk_studio_artists_performer"
@@ -454,6 +454,10 @@ class StudioTrackAudio(Base):
     ``track_id``, so another track's version is unrepresentable (the service checks first for the
     typed ``404`` / ``422``; the keys are the backstop). They are ``NO ACTION``: deleting a
     realized version is refused (``409 version_has_audio``).
+
+    ``external_provider`` / ``external_ref`` name what an imported version came from (the Suno
+    song id), set exactly when ``origin = 'suno'``. The import looks a user's versions up by them
+    to reuse the stored file instead of downloading it again.
     """
 
     __tablename__ = "studio_track_audio"
@@ -482,6 +486,8 @@ class StudioTrackAudio(Base):
     lyrics_version_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
     duration_ms: Mapped[int] = mapped_column(Integer, nullable=False)
     """A snapshot of the asset's duration at attach time (the asset is immutable)."""
+    external_provider: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    external_ref: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     next_timeline_number: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default=text("1")
@@ -522,6 +528,19 @@ class StudioTrackAudio(Base):
         ),
         CheckConstraint(
             _in_list("origin", StudioTrackAudioOrigin), name="ck_studio_track_audio_origin"
+        ),
+        CheckConstraint(
+            f"(origin = '{StudioTrackAudioOrigin.SUNO.value}') = (external_provider IS NOT NULL)"
+            " AND (external_provider IS NULL) = (external_ref IS NULL)",
+            name="ck_studio_track_audio_external",
+        ),
+        Index(
+            "ix_studio_track_audio_external",
+            "user_id",
+            "product_id",
+            "external_provider",
+            "external_ref",
+            postgresql_where=text("external_ref IS NOT NULL"),
         ),
         Index(
             "ix_studio_track_audio_plan_version",
@@ -852,11 +871,12 @@ class StudioRun(Base):
         return f"<StudioRun {self.id} track={self.track_id} {self.kind} {self.status}>"
 
 
-class StudioLlmUsage(Base):
-    """One accepted, priced LLM job of the studio: the ledger behind the hourly limits (R2).
+class StudioUsage(Base):
+    """One accepted, rate-limited job of the studio: the ledger behind the hourly limits (R2).
 
     ``STUDIO_RUNS_PER_USER_PER_HOUR`` and ``STUDIO_CHAT_JOBS_PER_USER_PER_HOUR`` exist to cap
-    provider spend whatever the price is (a price of 0 bills nothing). Counting the surviving
+    provider spend whatever the price is (a price of 0 bills nothing), and
+    ``SUNO_IMPORTS_PER_USER_PER_HOUR`` caps Suno song imports (SL-8). Counting the surviving
     ``studio_runs`` / chat rows made the cap resettable: send → complete → delete the chat (or the
     track) → repeat. This table is **append-only and has no foreign key to anything a studio
     delete reaches** (no chat, message, draft, track or run): the one FK is to ``users``, so
@@ -876,7 +896,7 @@ class StudioLlmUsage(Base):
     and is the only access path (the ``users`` cascade finds rows by its ``user_id`` prefix).
     """
 
-    __tablename__ = "studio_llm_usage"
+    __tablename__ = "studio_usage"
 
     id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=new_id)
     user_id: Mapped[UUID] = mapped_column(
@@ -887,9 +907,9 @@ class StudioLlmUsage(Base):
     created_at: Mapped[datetime] = _created_at()
 
     __table_args__ = (
-        CheckConstraint(_in_list("kind", StudioLlmUsageKind), name="ck_studio_llm_usage_kind"),
-        Index("ix_studio_llm_usage_window", "user_id", "product_id", "kind", "created_at"),
+        CheckConstraint(_in_list("kind", StudioUsageKind), name="ck_studio_usage_kind"),
+        Index("ix_studio_usage_window", "user_id", "product_id", "kind", "created_at"),
     )
 
     def __repr__(self) -> str:
-        return f"<StudioLlmUsage {self.id} {self.kind}>"
+        return f"<StudioUsage {self.id} {self.kind}>"

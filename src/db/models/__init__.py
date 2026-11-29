@@ -15,6 +15,7 @@ from .billing import (
     TokenAccount,
     TokenTransaction,
 )
+from .external_account import ExternalAccountLink
 from .feedback import FeedbackReport
 from .generation_model import GenerationModel
 from .gpu_session import GpuSession
@@ -47,11 +48,11 @@ from .studio import (
     StudioArtistMemory,
     StudioAudioTimeline,
     StudioDocumentVersion,
-    StudioLlmUsage,
     StudioProjectProfile,
     StudioRun,
     StudioTrack,
     StudioTrackAudio,
+    StudioUsage,
 )
 from .studio_cast import (
     StudioCastLook,
@@ -71,6 +72,7 @@ __all__ = [
     "AdminTelegramLink",
     "Base",
     "EmailVerificationToken",
+    "ExternalAccountLink",
     "FeedbackReport",
     "GenerationJob",
     "GenerationJobSource",
@@ -111,12 +113,12 @@ __all__ = [
     "StudioCastMember",
     "StudioCastReference",
     "StudioDocumentVersion",
-    "StudioLlmUsage",
     "StudioMemoryDraft",
     "StudioProjectProfile",
     "StudioRun",
     "StudioTrack",
     "StudioTrackAudio",
+    "StudioUsage",
     "TokenAccount",
     "TokenTransaction",
     "User",

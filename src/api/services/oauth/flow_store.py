@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Final, Protocol
 import msgspec
 import structlog
 
-from src.api.services.oauth.models import OAuthFlow, OAuthHandoff, PendingSignup
+from src.api.services.oauth.models import OAuthFlow, OAuthHandoff, PendingSignup, SunoLinkFlow
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -29,6 +29,19 @@ logger = structlog.get_logger(__name__)
 FLOW_PREFIX: Final = "oauth:flow:"
 HANDOFF_PREFIX: Final = "oauth:handoff:"
 SIGNUP_PREFIX: Final = "oauth:signup:"
+SUNO_LINK_PREFIX: Final = "oauth:suno-link:"
+
+
+class SunoLinkFlowStore(Protocol):
+    """Storage for the pending flows of connecting a Suno account (single use, like the rest)."""
+
+    async def put_suno_link(self, state: str, flow: SunoLinkFlow, ttl: int) -> None:
+        """Store a pending authorize→callback flow."""
+        ...
+
+    async def take_suno_link(self, state: str) -> SunoLinkFlow | None:
+        """Consume a flow (GETDEL)."""
+        ...
 
 
 class OAuthFlowStore(Protocol):
@@ -64,7 +77,7 @@ class OAuthFlowStore(Protocol):
 
 
 class RedisOAuthFlowStore:
-    """``OAuthFlowStore`` over Redis (msgspec-JSON values).
+    """``OAuthFlowStore`` and ``SunoLinkFlowStore`` over Redis (msgspec-JSON values).
 
     Args:
         client_factory: Returns a client on the default short-lived pool.
@@ -93,6 +106,12 @@ class RedisOAuthFlowStore:
 
     async def take_signup(self, ticket: str) -> PendingSignup | None:
         return _decode(await self._client_factory().getdel(SIGNUP_PREFIX + ticket), PendingSignup)
+
+    async def put_suno_link(self, state: str, flow: SunoLinkFlow, ttl: int) -> None:
+        await self._put(SUNO_LINK_PREFIX + state, flow, ttl)
+
+    async def take_suno_link(self, state: str) -> SunoLinkFlow | None:
+        return _decode(await self._client_factory().getdel(SUNO_LINK_PREFIX + state), SunoLinkFlow)
 
     async def _put(self, key: str, value: msgspec.Struct, ttl: int) -> None:
         await self._client_factory().set(key, msgspec.json.encode(value), ex=ttl)

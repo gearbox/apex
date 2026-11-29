@@ -47,6 +47,7 @@ from src.api.routes.content import ContentProxyController
 from src.api.routes.feedback import FeedbackController
 from src.api.routes.gpu_session import GpuSessionController
 from src.api.routes.health import AdminHealthController, HealthController
+from src.api.routes.integrations_suno import SunoImportController, SunoIntegrationController
 from src.api.routes.internal_gpu_session import InternalGpuSessionController
 from src.api.routes.jobs import UnifiedJobController
 from src.api.routes.legal import LegalController
@@ -105,6 +106,7 @@ from src.api.services.library_project import (
 from src.api.services.library_tag import LibraryTagNameConflictError
 from src.api.services.unified_jobs import JobInProgressError
 from src.core.config import Settings, get_settings
+from src.core.external_providers import ExternalProviderError
 from src.core.logging import configure_logging
 from src.core.product_registry import PRODUCT_REGISTRY
 from src.studio.errors import StudioError
@@ -348,6 +350,16 @@ def studio_error_handler(request: Request[Any, Any, Any], exc: StudioError) -> R
     # Only the stable code is logged — never document text, names or ids from the payload.
     _log_handler_event("studio.error", request, exc.status_code, code=exc.code)
     return _error(exc.code, exc.message, exc.status_code, exc.detail)
+
+
+def external_provider_error_handler(
+    request: Request[Any, Any, Any], exc: ExternalProviderError
+) -> Response[Any]:
+    # A connected account's failure (Suno, and the link itself). Only the stable code is logged:
+    # the error carries nothing the provider sent.
+    _log_handler_event("external_provider.error", request, exc.status_code, code=exc.code)
+    headers = None if exc.retry_after is None else {"Retry-After": str(exc.retry_after)}
+    return _error(exc.code, exc.message, exc.status_code, exc.detail, headers=headers)
 
 
 def library_tag_name_conflict_handler(
@@ -653,6 +665,9 @@ def create_app() -> Litestar:
             StudioTimelineController,
             StudioTrackAudioController,
             StudioTrackController,
+            # Suno link (404 unless SUNO_LINK_ENABLED, STUDIO_ENABLED and the product has "studio")
+            SunoIntegrationController,
+            SunoImportController,
             # Content proxy
             ContentProxyController,
             # Web Push
@@ -684,6 +699,7 @@ def create_app() -> Litestar:
             LibraryBulkTagCapError: library_bulk_tag_cap_handler,
             JobInProgressError: job_in_progress_handler,
             StudioError: studio_error_handler,
+            ExternalProviderError: external_provider_error_handler,
             IdempotencyConflictError: idempotency_conflict_handler,
             LegalDocumentNotFoundError: legal_document_not_found_handler,
             LegalSubmissionIncompleteError: legal_submission_incomplete_handler,

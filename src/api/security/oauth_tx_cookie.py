@@ -6,7 +6,9 @@ Redis flow state, and sets the raw value in this cookie. Every later step
 so a handoff code or signup ticket leaked or injected into another browser
 is useless there (login-CSRF / session-swap defence).
 
-Host-only (no Domain) on the API host and scoped to ``/v1/auth/oauth``.
+Host-only (no Domain) on the API host and scoped to ``/v1/auth/oauth``. Connecting a Suno account
+uses the same binding with its own path (``/v1/integrations/suno``): a browser keeps the two apart
+by path, so neither flow can present the other's binding.
 ``SameSite=Lax`` works because the provider callback is a top-level GET
 navigation; a ``response_mode=form_post`` provider (Apple) would need
 ``SameSite=None`` — deliberately left to that provider's arc.
@@ -28,7 +30,9 @@ def binding_hash(binding: str) -> str:
     return hashlib.sha256(binding.encode()).hexdigest()
 
 
-def mint_oauth_tx_cookie(binding: str, *, max_age: int, secure: bool) -> Cookie:
+def mint_oauth_tx_cookie(
+    binding: str, *, max_age: int, secure: bool, path: str = OAUTH_TX_COOKIE_PATH
+) -> Cookie:
     """Set-Cookie carrying the raw binding value.
 
     Args:
@@ -36,6 +40,7 @@ def mint_oauth_tx_cookie(binding: str, *, max_age: int, secure: bool) -> Cookie:
         max_age: Lifetime in seconds of the Redis artifact guarded at this
             step (flow, login handoff, or signup ticket).
         secure: ``Settings.content_cookie_secure`` (dropped only in dev).
+        path: The routes the browser sends it to.
     """
     return Cookie(
         key=OAUTH_TX_COOKIE,
@@ -43,21 +48,21 @@ def mint_oauth_tx_cookie(binding: str, *, max_age: int, secure: bool) -> Cookie:
         httponly=True,
         secure=secure,
         samesite="lax",
-        path=OAUTH_TX_COOKIE_PATH,
+        path=path,
         domain=None,
         max_age=max_age,
     )
 
 
-def clear_oauth_tx_cookie(*, secure: bool) -> Cookie:
-    """Set-Cookie that expires the binding cookie (after exchange / complete-signup)."""
+def clear_oauth_tx_cookie(*, secure: bool, path: str = OAUTH_TX_COOKIE_PATH) -> Cookie:
+    """Set-Cookie that expires the binding cookie (after exchange / complete-signup / link)."""
     return Cookie(
         key=OAUTH_TX_COOKIE,
         value="",
         httponly=True,
         secure=secure,
         samesite="lax",
-        path=OAUTH_TX_COOKIE_PATH,
+        path=path,
         domain=None,
         max_age=0,
     )

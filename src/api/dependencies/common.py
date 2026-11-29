@@ -14,6 +14,7 @@ from litestar import Request  # noqa: TC002
 from litestar.di import Provide
 from sqlalchemy.ext.asyncio import AsyncSession  # noqa: TC002
 
+from src.api.dependencies import suno as suno_wiring
 from src.api.dependencies.request_context import provide_request_context
 from src.api.middleware.rate_limit import init_rate_limiter
 from src.api.security import JWTConfig, JWTService, PasswordService
@@ -95,6 +96,7 @@ from src.api.services.session_termination import (
 )
 from src.api.services.sse_ticket import SSETicketService
 from src.api.services.storage import R2StorageService, R2StorageSettings, StorageError
+from src.api.services.suno_import import SunoSongImportService
 from src.api.services.telegram.sender import HttpxTelegramSender
 from src.api.services.token_revocation import TokenRevocationService
 from src.api.services.unified_jobs import UnifiedJobService
@@ -861,6 +863,28 @@ def get_suno_import_service(session: AsyncSession) -> SunoImportService:
     return SunoImportService(session, versions=DocumentVersionService(session))
 
 
+def get_suno_song_import_service(
+    session: AsyncSession, user_content: UserContentService, settings: Settings
+) -> SunoSongImportService:
+    """Provide the Suno song import per-request (only reachable behind ``suno_link_guard``).
+
+    The upload and every studio service share the request session, so an import is written in
+    one transaction; the route commits.
+    """
+    stack = suno_wiring.get_suno_stack()
+    return SunoSongImportService(
+        session,
+        accounts=stack.accounts,
+        suno=stack.client,
+        fetcher=stack.fetcher,
+        uploads=user_content,
+        importer=get_suno_import_service(session),
+        audio=get_studio_track_audio_service(session, settings),
+        timelines=get_studio_timeline_service(session),
+        settings=settings,
+    )
+
+
 def get_studio_run_service(session: AsyncSession, settings: Settings) -> StudioRunService:
     """Provide the studio StudioRunService per-request (commit-free; the route commits, then publishes).
 
@@ -1223,6 +1247,11 @@ async def init_services(settings: Settings) -> JWTService:
         echo=settings.db_echo,
     )
     logger.info("db.pool_initialized")
+
+    # Suno link (a user's own suno.com account): its HTTP clients, token cipher and account
+    # service, only when served. No network call here: discovery is lazy.
+    if settings.suno_link_active:
+        suno_wiring.init_suno_stack(settings, _services.db_manager.session_factory)
 
     # The callback route supplies the request transaction to this pure writer.
     _services.operation_event_service = OperationEventService(settings=settings)
@@ -2242,6 +2271,9 @@ async def shutdown_services() -> None:
         await _services.receipt_db_manager.close()
         logger.info("receipt_db.closed")
 
+    # Before the database: the Suno account service opens its own sessions.
+    await suno_wiring.close_suno_stack()
+
     if _services.db_manager is not None:
         await _services.db_manager.close()
         logger.info("db.closed")
@@ -2343,6 +2375,17 @@ dependencies = {
     "studio_export_service": Provide(get_studio_export_service, sync_to_thread=False),
     "studio_suno_import_service": Provide(get_suno_import_service, sync_to_thread=False),
     "studio_run_service": Provide(get_studio_run_service, sync_to_thread=False),
+    # Suno link: only reachable behind SUNO_LINK_ENABLED (the Suno stack exists then). The
+    # closure is also used by account closure, which works with the link switched off.
+    "external_account_service": Provide(
+        suno_wiring.get_external_account_service, sync_to_thread=False
+    ),
+    "external_account_closure": Provide(
+        suno_wiring.get_external_account_closure, sync_to_thread=False
+    ),
+    "suno_link_service": Provide(suno_wiring.get_suno_link_service, sync_to_thread=False),
+    "suno_library_service": Provide(suno_wiring.get_suno_library_service, sync_to_thread=False),
+    "suno_song_import_service": Provide(get_suno_song_import_service, sync_to_thread=False),
     # Studio artist chat: reachable only behind STUDIO_CHAT_ENABLED (the supervisor exists then)
     "studio_chat_service": Provide(get_studio_chat_service, sync_to_thread=False),
     "studio_memory_draft_service": Provide(get_studio_memory_draft_service, sync_to_thread=False),

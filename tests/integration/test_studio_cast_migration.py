@@ -43,6 +43,7 @@ _VERSIONS = Path(__file__).resolve().parents[2] / "alembic" / "versions"
 _LATER = (
     ("062_studio_track_audio.py", "revision_062"),
     ("063_studio_audio_timelines.py", "revision_063"),
+    ("064_suno_link.py", "revision_064"),
 )
 
 
@@ -62,7 +63,8 @@ def _run(connection: Connection, action: str) -> None:
 
 def _run_next(connection: Connection, action: str) -> None:
     """The later revisions that sit on 061's tables (062's track audio points at the holds, 063's
-    timelines at 062's audio): newest first on the way down, oldest first on the way up."""
+    timelines at 062's audio, 064 widens 062's audio versions): newest first on the way down,
+    oldest first on the way up."""
     revisions = _LATER if action == "upgrade" else tuple(reversed(_LATER))
     for file_name, module_name in revisions:
         with Operations.context(MigrationContext.configure(connection)):

@@ -47,6 +47,7 @@ from src.studio.errors import (
     VersionNotFound,
 )
 from src.studio.services.track import TrackService
+from src.studio.services.track_audio import AudioSource
 from src.studio.services.version import DocumentVersionService
 from tests.library_holds_support import HoldWorld, make_holds
 from tests.studio_support import make_plan, make_section
@@ -92,7 +93,9 @@ async def _attach(
         body = attach_body(
             asset, plan_version_id=plan_version_id, lyrics_version_id=lyrics_version_id
         )
-        out = await audio_service(session).create(track_id, user.id, PRODUCT, body)
+        out = await audio_service(session).create(
+            track_id, user.id, PRODUCT, body, source=AudioSource.upload()
+        )
         await session.commit()
         return out.id
 
@@ -192,7 +195,7 @@ class TestAttachVsLibraryDelete:
         try:
             async with hold_world.factory() as attaching:
                 await audio_service(attaching).create(
-                    track_id, user.id, PRODUCT, attach_body(asset)
+                    track_id, user.id, PRODUCT, attach_body(asset), source=AudioSource.upload()
                 )
                 await racer.start()
                 await racer.blocked(db_engine)  # the DELETE waits for the hold's KEY SHARE
@@ -220,7 +223,7 @@ class TestAttachVsLibraryDelete:
         async with hold_world.factory() as attaching:
             with pytest.raises(AssetNotFound):
                 await audio_service(attaching).create(
-                    track_id, user.id, PRODUCT, attach_body(asset)
+                    track_id, user.id, PRODUCT, attach_body(asset), source=AudioSource.upload()
                 )
             await attaching.rollback()
 
@@ -242,7 +245,7 @@ class TestAttachVsLibraryDelete:
         try:
             async with hold_world.factory() as attaching:
                 await audio_service(attaching).create(
-                    track_id, user.id, PRODUCT, attach_body(asset)
+                    track_id, user.id, PRODUCT, attach_body(asset), source=AudioSource.upload()
                 )
                 await racer.start()
                 await racer.blocked(db_engine)
@@ -276,7 +279,7 @@ class TestTrackDeleteVsAttach:
         try:
             async with hold_world.factory() as attaching:
                 added = await audio_service(attaching).create(
-                    track_id, user.id, PRODUCT, attach_body(asset)
+                    track_id, user.id, PRODUCT, attach_body(asset), source=AudioSource.upload()
                 )
                 assert added.version_number == 2
                 await racer.start()
@@ -299,7 +302,9 @@ class TestTrackDeleteVsAttach:
         asset = await _audio(hold_world, user)
         racer = Racer(
             hold_world,
-            lambda s: audio_service(s).create(track_id, user.id, PRODUCT, attach_body(asset)),
+            lambda s: audio_service(s).create(
+                track_id, user.id, PRODUCT, attach_body(asset), source=AudioSource.upload()
+            ),
         )
         try:
             async with hold_world.factory() as deleting:
@@ -408,7 +413,11 @@ class TestVersionDeleteVsAttach:
         try:
             async with hold_world.factory() as attaching:
                 await audio_service(attaching).create(
-                    track_id, user.id, PRODUCT, attach_body(asset, plan_version_id=plan_id)
+                    track_id,
+                    user.id,
+                    PRODUCT,
+                    attach_body(asset, plan_version_id=plan_id),
+                    source=AudioSource.upload(),
                 )
                 await racer.start()
                 await racer.blocked(db_engine)  # the delete waits for the attach's track lock
@@ -431,7 +440,11 @@ class TestVersionDeleteVsAttach:
         racer = Racer(
             hold_world,
             lambda s: audio_service(s).create(
-                track_id, user.id, PRODUCT, attach_body(asset, plan_version_id=plan_id)
+                track_id,
+                user.id,
+                PRODUCT,
+                attach_body(asset, plan_version_id=plan_id),
+                source=AudioSource.upload(),
             ),
         )
         try:
@@ -466,12 +479,14 @@ class TestCapAndNumbering:
         first, second = await _audio(hold_world, user), await _audio(hold_world, user)
         racer = Racer(
             hold_world,
-            lambda s: audio_service(s).create(track_id, user.id, PRODUCT, attach_body(second)),
+            lambda s: audio_service(s).create(
+                track_id, user.id, PRODUCT, attach_body(second), source=AudioSource.upload()
+            ),
         )
         try:
             async with hold_world.factory() as winning:
                 added = await audio_service(winning).create(
-                    track_id, user.id, PRODUCT, attach_body(first)
+                    track_id, user.id, PRODUCT, attach_body(first), source=AudioSource.upload()
                 )
                 assert added.version_number == MAX_AUDIO_VERSIONS_PER_TRACK
                 await racer.start()
@@ -498,7 +513,7 @@ class TestCapAndNumbering:
         async def attach(asset: UserImage) -> int:
             async with hold_world.factory() as session:
                 out = await audio_service(session).create(
-                    track_id, user.id, PRODUCT, attach_body(asset)
+                    track_id, user.id, PRODUCT, attach_body(asset), source=AudioSource.upload()
                 )
                 await session.commit()
                 return out.version_number

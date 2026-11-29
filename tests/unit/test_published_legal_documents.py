@@ -7,14 +7,38 @@ real directory in CI, so a new document version is checked here.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
-from src.api.services.legal.registry import LegalDocumentRegistry
+import msgspec
+
+from src.api.services.legal.registry import (
+    MANIFEST_FILENAME,
+    LegalDocumentRegistry,
+    LegalManifest,
+    content_sha256,
+)
 from src.core.enums import LegalDocumentType, Product
 from src.core.product_registry import PRODUCT_REGISTRY
 
 _LEGAL_DIR = Path(__file__).parent.parent.parent / "legal"
+
+# The text of every privacy version. The startup check only proves that a file and the manifest
+# agree, and an edit in place changes both; these pins are what says the text itself changed.
+_PRIVACY_PINS = {
+    (Product.VEX, date(2026, 9, 25)): (
+        "edcdcdf48dd1dd9b70ab3c2d6ff3015a82589576462fe232f465930bf6713237"
+    ),
+    (Product.SYNTHARA, date(2026, 9, 25)): (
+        "c1ab0f26cbb9a0543b516cde33456047115d583057a1a9d4daee1fe8dd6f2064"
+    ),
+    (Product.SYNTHARA, date(2026, 12, 1)): (
+        "b623406a33a5026ed2a750617b498427324f854dd63e878cc29df8145c72ef7f"
+    ),
+    (Product.SYNTHARA, date(2026, 12, 2)): (
+        "f41fd5bf13ba52f3c863075a7f72ac13ba1debe204a03bc89bc4f4f891252874"
+    ),
+}
 
 
 def _load(today: date) -> LegalDocumentRegistry:
@@ -26,6 +50,37 @@ def _load(today: date) -> LegalDocumentRegistry:
 def test_published_documents_load_on_every_version_date() -> None:
     for today in (date(2026, 9, 25), date(2026, 11, 30), date(2026, 12, 1), date(2026, 12, 2)):
         assert _load(today) is not None
+
+
+def test_a_privacy_version_that_is_effective_never_changes_its_text() -> None:
+    """Published versions are immutable. Every version is pinned, the dormant ones too, so that
+    no pin can start to fail on the day its version takes effect; what differs is what a failure
+    allows."""
+    today = datetime.now(UTC).date()
+    registry = _load(today)
+    manifest = msgspec.toml.decode(
+        (_LEGAL_DIR / MANIFEST_FILENAME).read_bytes(), type=LegalManifest
+    )
+    declared = {
+        (product, entry.version)
+        for product, documents in manifest.items()
+        for entry in documents.get(LegalDocumentType.PRIVACY, [])
+    }
+    assert declared == set(_PRIVACY_PINS), "every privacy version is pinned, and none is removed"
+
+    changed = []
+    for (product, version), pinned in _PRIVACY_PINS.items():
+        text = registry.get(product, LegalDocumentType.PRIVACY, version).content_md
+        if content_sha256(text) == pinned:
+            continue
+        allowed = (
+            "it is effective, so immutable: restore it and publish a new dated version"
+            if version <= today
+            else "it is not effective yet: if the amendment is meant, update its pin, and merge "
+            "and deploy before that date"
+        )
+        changed.append(f"{product.value} privacy {version} changed; {allowed}")
+    assert changed == []
 
 
 def test_synthara_privacy_names_alibaba_cloud_from_2026_12_01() -> None:
@@ -104,6 +159,70 @@ def test_the_audio_sentence_is_its_own_paragraph_after_the_fingerprints_paragrap
     assert paragraphs[fingerprints + 1] == _NO_AUDIO_FINGERPRINTS
 
 
+_SUNO_TOKENS = (
+    "If you connect your own Suno account (optional), we also store the access tokens Suno issues"
+    " to us for that connection, in encrypted form, together with the permissions you granted and"
+    " whether the connection still works. We do not request or store your Suno profile."
+)
+_SUNO_SONGS = (
+    "- **Songs imported from Suno:** if you import a song from your connected Suno account into"
+    " Studio, its audio file and its Suno identifier and, depending on what you choose to import,"
+    " its title, lyrics, style description, and lyric timing."
+)
+_SUNO_RECIPIENT = (
+    "| Suno, Inc. | Optional connected service, used only if you connect your own Suno account;"
+    " an independent controller | The sign-in and permission exchange, and requests to list your"
+    " Suno library and to read or download your songs. We do not send Suno your Content | USA |"
+)
+_SUNO_NOTE = (
+    "**Note on Suno.** Connecting a Suno account is optional. You sign in and grant access on"
+    " Suno's own pages, where Suno handles your data under its own terms and privacy policy."
+    " While your account is connected, we ask Suno for your library list to show it to you, and"
+    " we do not store that list; any cover images shown with it are loaded by your browser"
+    " directly from Suno. You can disconnect Suno in the Service at any time: we then delete the"
+    " stored tokens and ask Suno to revoke them. Closing your Account also disconnects it."
+    " Disconnecting does not delete songs you have already imported; they are kept like your"
+    " other Content (see Section 9)."
+)
+_SUNO_RETENTION = (
+    "| Suno connection (encrypted tokens and permissions) | Until you disconnect Suno or close"
+    " your Account, whatever the period above |"
+)
+_SUNO_LINES = (_SUNO_TOKENS, _SUNO_SONGS, _SUNO_RECIPIENT, _SUNO_NOTE, _SUNO_RETENTION)
+
+
+def test_synthara_privacy_describes_the_optional_suno_connection_from_2026_12_02() -> None:
+    """SL-9: amended in place while dormant, like the audio wording above."""
+    before = _load(date(2026, 12, 1)).current(
+        Product.SYNTHARA, LegalDocumentType.PRIVACY, today=date(2026, 12, 1)
+    )
+    after = _load(date(2026, 12, 2)).current(
+        Product.SYNTHARA, LegalDocumentType.PRIVACY, today=date(2026, 12, 2)
+    )
+
+    assert "Suno" not in before.content_md
+    published = after.content_md.splitlines()
+    assert [line for line in _SUNO_LINES if line not in published] == []
+    assert after.requires_reacceptance is False
+
+
+def test_the_suno_wording_leaves_no_placeholder_or_drafting_note() -> None:
+    # Production startup refuses both. The file's older ones are for the operator to fill in;
+    # this change must not add to them.
+    assert [line for line in _SUNO_LINES if "[" in line or "DRAFTING NOTE" in line] == []
+
+
+def test_vex_documents_do_not_mention_suno() -> None:
+    registry = _load(date(2026, 12, 2))
+    mentions = [
+        doc_type
+        for doc_type in LegalDocumentType
+        if "Suno" in registry.current(Product.VEX, doc_type, today=date(2026, 12, 2)).content_md
+    ]
+
+    assert mentions == []
+
+
 def test_the_new_version_differs_from_the_previous_one_by_the_documented_changes_only() -> None:
     previous = _load(date(2026, 12, 1)).current(
         Product.SYNTHARA, LegalDocumentType.PRIVACY, today=date(2026, 12, 1)
@@ -115,10 +234,16 @@ def test_the_new_version_differs_from_the_previous_one_by_the_documented_changes
     previous_lines = previous.content_md.splitlines()
     current_lines = current.content_md.splitlines()
 
-    # The retention row (S1-P3) and the audio wording (S2a): nothing else changed.
+    # The retention row (S1-P3), the audio wording (S2a) and the Suno connection (SL-9):
+    # nothing else changed.
     assert [line for line in current_lines if line not in previous_lines] == [
+        _SUNO_TOKENS,
         _INPUTS_AFTER,
+        _SUNO_SONGS,
         _NO_AUDIO_FINGERPRINTS,
+        _SUNO_RECIPIENT,
+        _SUNO_NOTE,
+        _SUNO_RETENTION,
         _REFERENCES_ROW,
     ]
     assert [line for line in previous_lines if line not in current_lines] == [_INPUTS_BEFORE]

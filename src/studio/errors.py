@@ -24,8 +24,10 @@ __all__ = [
     "ArtistNotFound",
     "AssetNotEligible",
     "AssetNotFound",
+    "AudioHasNoLyrics",
     "AudioHasNoPlan",
     "AudioHasTimelines",
+    "AudioNotFromSuno",
     "AudioVersionIsCurrent",
     "AudioVersionLimitReached",
     "AudioVersionNotFound",
@@ -432,6 +434,22 @@ class AudioVersionIsCurrent(StudioError):
     code = "audio_version_is_current"
     status_code = 409
     message = "The audio version is the track's current audio."
+
+
+class AudioNotFromSuno(StudioError):
+    """Suno's timing exists only for a song imported from Suno."""
+
+    code = "audio_not_from_suno"
+    status_code = 409
+    message = "The audio version was not imported from Suno."
+
+
+class AudioHasNoLyrics(StudioError):
+    """Timing places lyric lines; this audio version links no lyrics."""
+
+    code = "audio_has_no_lyrics"
+    status_code = 409
+    message = "The audio version is not linked to lyrics."
 
 
 # --- realized timelines (S3a) -----------------------------------------------------------------

@@ -37,6 +37,7 @@ only source of the limit. Logs carry ids and counts only: never labels.
 from __future__ import annotations
 
 import unicodedata
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
 import msgspec
@@ -48,14 +49,24 @@ from src.api.schemas.pagination import (
     decode_version_number_cursor,
     encode_version_number_cursor,
 )
-from src.api.schemas.studio import TrackAudioCreate, TrackAudioOut, TrackAudioPatch
+from src.api.schemas.studio import (
+    TrackAudioCreate,
+    TrackAudioExternalOut,
+    TrackAudioOut,
+    TrackAudioPatch,
+)
 from src.api.services.library_holds import (
     AssetHolder,
     AssetNotEligibleError,
     AssetNotFoundError,
 )
 from src.api.services.library_media import build_media_object
-from src.core.enums import MediaKind, StudioDocumentKind, StudioTrackAudioOrigin
+from src.core.enums import (
+    ExternalProvider,
+    MediaKind,
+    StudioDocumentKind,
+    StudioTrackAudioOrigin,
+)
 from src.core.library_ref import AssetRef, LibraryAssetSource, parse_asset_ref
 from src.core.uid import new_id
 from src.db.integrity import violated_constraint
@@ -99,7 +110,7 @@ if TYPE_CHECKING:
     from src.api.services.library_holds import AssetHoldService
     from src.db.models.studio import StudioDocumentVersion, StudioTrack
 
-__all__ = ["TrackAudioService", "build_audio_outs"]
+__all__ = ["AudioSource", "TrackAudioService", "build_audio_outs"]
 
 logger = structlog.get_logger(__name__)
 
@@ -114,7 +125,36 @@ _LINK_FIELDS: Final = (
     ("lyrics_version_id", StudioDocumentKind.LYRICS, TRACK_AUDIO_LYRICS_FK),
 )
 
+_EXTERNAL_REF_MAX: Final = 64
+"""``studio_track_audio.external_ref`` is ``VARCHAR(64)``."""
+
 type _MediaKey = tuple[str, UUID]
+
+
+@dataclass(frozen=True, slots=True)
+class AudioSource:
+    """Where an audio version's file came from. Chosen by the server, never by a client: the
+    attach route passes :meth:`upload`, and only the Suno import passes :meth:`suno`."""
+
+    origin: StudioTrackAudioOrigin
+    external_provider: ExternalProvider | None = None
+    external_ref: str | None = None
+
+    @classmethod
+    def upload(cls) -> AudioSource:
+        """A file the user uploaded to their library."""
+        return cls(StudioTrackAudioOrigin.UPLOAD)
+
+    @classmethod
+    def suno(cls, song_id: str) -> AudioSource:
+        """A song of the user's Suno library.
+
+        Raises:
+            ValueError: ``song_id`` is empty or longer than the column.
+        """
+        if not 1 <= len(song_id) <= _EXTERNAL_REF_MAX:
+            raise ValueError("a Suno song id is 1 to 64 characters")
+        return cls(StudioTrackAudioOrigin.SUNO, ExternalProvider.SUNO, song_id)
 
 
 def _tidy(raw: str) -> str:
@@ -155,6 +195,14 @@ async def _media(
     return media
 
 
+def _external(row: TrackAudioRow) -> TrackAudioExternalOut | None:
+    if row.external_provider is None or row.external_ref is None:
+        return None  # the database keeps the two together
+    return TrackAudioExternalOut(
+        provider=ExternalProvider(row.external_provider), ref=row.external_ref
+    )
+
+
 async def build_audio_outs(
     session: AsyncSession, rows: Sequence[TrackAudioRow], user_id: UUID
 ) -> list[TrackAudioOut]:
@@ -168,6 +216,7 @@ async def build_audio_outs(
             version_number=row.version_number,
             label=row.label,
             origin=StudioTrackAudioOrigin(row.origin),
+            external=_external(row),
             asset=media[(row.source.value, row.asset_id)],
             duration_ms=row.duration_ms,
             plan_version_id=row.plan_version_id,
@@ -239,9 +288,19 @@ class TrackAudioService:
     # ----------------------------------------------------------------------------------------
 
     async def create(
-        self, track_id: UUID, user_id: UUID, product_id: str, data: TrackAudioCreate
+        self,
+        track_id: UUID,
+        user_id: UUID,
+        product_id: str,
+        data: TrackAudioCreate,
+        *,
+        source: AudioSource,
     ) -> TrackAudioOut:
         """Attach a library audio asset to the track as its next audio version, pinning it.
+
+        Args:
+            source: Where the file came from (:class:`AudioSource`); required, so that no caller
+                writes an origin by default.
 
         Raises:
             StudioDocumentInvalid: ``asset`` is not an asset ref, or the label is empty or too
@@ -285,7 +344,11 @@ class TrackAudioService:
                     track_id=track.id,
                     version_number=version_number,
                     label=label,
-                    origin=StudioTrackAudioOrigin.UPLOAD.value,
+                    origin=source.origin.value,
+                    external_provider=(
+                        None if source.external_provider is None else source.external_provider.value
+                    ),
+                    external_ref=source.external_ref,
                     hold_id=hold_id,
                     plan_version_id=data.plan_version_id,
                     lyrics_version_id=data.lyrics_version_id,

@@ -63,14 +63,18 @@ def _load(path: Path = _PATH, name: str = "revision_059") -> ModuleType:
 
 def _run(connection: Connection, action: str) -> None:
     """059's ``upgrade`` / ``downgrade``, with 060 undone first and redone last: 060's chats
-    reference 059's unique key on the artists, so 059 cannot be undone underneath them."""
+    reference 059's unique key on the artists, so 059 cannot be undone underneath them. 064 renames
+    060's usage ledger, so it goes around 060."""
     with Operations.context(MigrationContext.configure(connection)):
         chat = _load(_PATH_060, "revision_060")
+        renaming = _load(_PATH_060.with_name("064_suno_link.py"), "revision_064")
         if action == "downgrade":
+            renaming.downgrade()
             chat.downgrade()
         getattr(_load(), action)()
         if action == "upgrade":
             chat.upgrade()
+            renaming.upgrade()
 
 
 async def _exists(connection: AsyncConnection) -> bool:

@@ -331,6 +331,45 @@ class UserRepository:
         for user_id in sorted(set(user_ids)):
             await self.lock_user_for_session_change(user_id)
 
+    async def lock_active_for_link(self, user_id: UUID, product_id: str) -> bool:
+        """Share-lock the user row and say whether an external account may be linked to it.
+
+        The caller writes its link in the **same transaction** and holds the lock until commit.
+
+        **``FOR SHARE``, not ``FOR KEY SHARE``: that is what keeps a closed account without
+        links.** The link's INSERT already takes ``FOR KEY SHARE`` on this row for its foreign
+        key, and that does not conflict with the ``FOR NO KEY UPDATE`` held by account closure's
+        ``UPDATE users SET is_active = false``. A link could then be written while a closure was
+        still open, after the closure had deleted the user's links, and would survive it with
+        usable tokens. ``FOR SHARE`` does conflict, so one of the two waits for the other:
+
+        - closure first: this waits for its commit and then, under ``READ COMMITTED``, reads the
+          committed row, which is inactive;
+        - link first: the closure's ``UPDATE`` waits for the link's commit, so the ``DELETE`` of
+          the links that follows it sees the new row.
+
+        Lock order: **users row, then ``external_account_links`` row**, the order closure takes
+        them in. Share locks do not conflict with each other, so this does not serialize two
+        links of one user.
+
+        Args:
+            user_id: The user about to link an account.
+            product_id: The product the link is for.
+
+        Returns:
+            True only when the row exists, is active and belongs to ``product_id``.
+        """
+        result = await self._session.execute(
+            select(User.is_active, User.product_id)
+            .where(User.id == user_id)
+            .with_for_update(read=True)
+        )
+        row = result.one_or_none()
+        if row is None:
+            return False
+        is_active, owner_product_id = row
+        return is_active and owner_product_id == product_id
+
     async def revoke_all_refresh_tokens(self, user_id: UUID) -> int:
         """Revoke all active refresh tokens for a user.
 

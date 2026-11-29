@@ -1005,6 +1005,41 @@ class OAuthErrorCode(StrEnum):
 
 
 # ---------------------------------------------------------------------------
+# Connected external accounts (src/api/services/external_accounts)
+# ---------------------------------------------------------------------------
+
+
+class ExternalProvider(StrEnum):
+    """A third-party service a user can connect their own account of.
+
+    The CHECK on ``external_account_links.provider`` is generated from this enum; the value also
+    prefixes the provider's error codes (``suno_not_connected``).
+    """
+
+    SUNO = "suno"
+
+
+class ExternalLinkStatus(StrEnum):
+    """Whether a connected account's tokens still work (CHECK on ``external_account_links``)."""
+
+    ACTIVE = "active"
+    REAUTH_REQUIRED = "reauth_required"
+    """The provider refused the refresh token: the user has to connect again."""
+
+
+class SunoLinkErrorCode(StrEnum):
+    """``#suno_error=`` of the redirect that ends a failed Suno connect flow."""
+
+    INVALID_STATE = "invalid_state"
+    BINDING_MISMATCH = "binding_mismatch"
+    ACCESS_DENIED = "access_denied"
+    SCOPE_DENIED = "suno_scope_denied"
+    ACCOUNT_INACTIVE = "account_inactive"
+    UNAVAILABLE = "suno_unavailable"
+    INTERNAL_ERROR = "internal_error"
+
+
+# ---------------------------------------------------------------------------
 # Media Project Studio (src/studio) — values are wire-stable and CHECK-constrained
 # ---------------------------------------------------------------------------
 
@@ -1035,11 +1070,12 @@ class StudioDocumentOrigin(StrEnum):
 class StudioTrackAudioOrigin(StrEnum):
     """Where a track's audio version came from.
 
-    ``generated`` joins in S2b (a new CHECK member then); until a generator exists the column
-    admits only ``upload``.
+    ``suno``: imported from the user's own Suno library (the version then names the song).
+    ``generated`` joins in S2b (a new CHECK member then).
     """
 
     UPLOAD = "upload"
+    SUNO = "suno"
 
 
 class StudioTimelineOrigin(StrEnum):
@@ -1167,23 +1203,29 @@ class StudioMemoryDraftStatus(StrEnum):
     FAILED = "failed"
 
 
-class StudioLlmUsageKind(StrEnum):
-    """What one row of the studio's LLM usage ledger accounts for (hourly limits, S1-P2c R2).
+class StudioUsageKind(StrEnum):
+    """What one row of the studio's usage ledger accounts for (hourly limits, S1-P2c R2).
 
-    One member per kind of accepted, priced LLM job; the CHECK on ``studio_llm_usage.kind`` is
-    generated from this enum.
+    One member per kind of accepted job that is limited per hour: the priced LLM jobs and the Suno
+    song imports (SL-8). The CHECK on ``studio_usage.kind`` is generated from this enum.
     """
 
     CHAT_MESSAGE = "chat_message"
     MEMORY_DRAFT = "memory_draft"
     RUN = "run"
+    SUNO_IMPORT = "suno_import"
 
     @classmethod
-    def chat(cls) -> tuple[StudioLlmUsageKind, ...]:
+    def suno_imports(cls) -> tuple[StudioUsageKind, ...]:
+        """The kinds that count towards ``SUNO_IMPORTS_PER_USER_PER_HOUR``."""
+        return (cls.SUNO_IMPORT,)
+
+    @classmethod
+    def chat(cls) -> tuple[StudioUsageKind, ...]:
         """The kinds that share the chat's hourly budget (``STUDIO_CHAT_JOBS_PER_USER_PER_HOUR``)."""
         return (cls.CHAT_MESSAGE, cls.MEMORY_DRAFT)
 
     @classmethod
-    def runs(cls) -> tuple[StudioLlmUsageKind, ...]:
+    def runs(cls) -> tuple[StudioUsageKind, ...]:
         """The kinds that count towards ``STUDIO_RUNS_PER_USER_PER_HOUR``."""
         return (cls.RUN,)

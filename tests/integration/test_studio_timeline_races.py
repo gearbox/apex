@@ -31,6 +31,7 @@ import pytest
 from sqlalchemy import select
 
 from src.api.schemas.studio import TimelineCreate, TrackAudioPatch
+from src.core.enums import StudioTimelineOrigin
 from src.db.models.studio import StudioAudioTimeline, StudioTrackAudio
 from src.studio.constraints import MAX_TIMELINES_PER_AUDIO
 from src.studio.errors import (
@@ -114,6 +115,7 @@ def _create(
             song.user.id,
             PRODUCT,
             TimelineCreate(content=document, parent_id=parent_id, make_current=make_current),
+            origin=StudioTimelineOrigin.USER,
         )
 
     return work
