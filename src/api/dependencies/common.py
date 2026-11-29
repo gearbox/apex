@@ -96,6 +96,7 @@ from src.api.services.session_termination import (
 )
 from src.api.services.sse_ticket import SSETicketService
 from src.api.services.storage import R2StorageService, R2StorageSettings, StorageError
+from src.api.services.suno_generation.processor import SunoGenerationProcessor
 from src.api.services.suno_generation.queries import SunoGenerationQueries
 from src.api.services.suno_generation.submit import SunoGenerationService
 from src.api.services.suno_import import SunoSongImportService
@@ -155,6 +156,7 @@ from src.workers.payment_currency_sync import PaymentCurrencySyncWorker
 from src.workers.push_dispatcher import PushDispatcher
 from src.workers.studio_chat import StudioChatSweepWorker
 from src.workers.studio_run import StudioRunWorker
+from src.workers.suno_generation import SunoGenerationWorker
 from src.workers.telegram_dispatcher import TelegramDispatcher
 from src.workers.telegram_link_poller import TelegramLinkPoller
 from src.workers.token_cleanup import TokenCleanupWorker
@@ -224,6 +226,8 @@ class ServiceContainer:
     # worker fails and refunds the ones whose task died with its process.
     studio_chat_supervisor: ChatTaskSupervisor | None = None
     studio_chat_sweep_worker: StudioChatSweepWorker | None = None
+    # Suno generation (only when generation is served, and workers run here)
+    suno_generation_worker: SunoGenerationWorker | None = None
     content_retention_worker: ContentRetentionWorker | None = None
     media_ingestor: MediaIngestService | None = None
     provider_video_ingestor: MediaIngestService | None = None
@@ -1202,6 +1206,32 @@ async def _start_studio_chat_sweep_worker(
     return worker
 
 
+async def _start_suno_generation_worker(
+    settings: Settings, *, redis_enabled: bool
+) -> SunoGenerationWorker:
+    """Build and start the worker that submits and polls Suno generations, on the Suno stack."""
+    from src.core.redis import get_operational_redis_client
+
+    if _services.db_manager is None:
+        raise RuntimeError("the Suno generation worker needs the database")
+    stack = suno_wiring.get_suno_stack()
+    worker = SunoGenerationWorker(
+        processor=SunoGenerationProcessor(
+            sessions=_services.db_manager.session_factory,
+            accounts=stack.accounts,
+            suno=stack.client,
+            events=SunoGenerationEvents(_services.event_bus),
+            settings=settings,
+        ),
+        interval_seconds=settings.suno_generation_poll_interval_seconds,
+        redis_enabled=redis_enabled,
+        redis_client_factory=get_operational_redis_client,
+    )
+    await worker.start()
+    logger.info("suno_generation_worker.started")
+    return worker
+
+
 def _init_llm_access(settings: Settings) -> None:
     """Build the shared LLM registry and the one HTTP client every model call uses - or nothing.
 
@@ -1966,6 +1996,16 @@ async def init_services(settings: Settings) -> JWTService:
                 settings, redis_enabled=redis_enabled
             )
 
+    # Suno generation: the request side only queues, so this worker is what submits to Suno.
+    if (
+        settings.suno_generation_active
+        and workers_enabled
+        and settings.suno_generation_worker_in_process
+    ):
+        _services.suno_generation_worker = await _start_suno_generation_worker(
+            settings, redis_enabled=redis_enabled
+        )
+
     # Initialize Web Push (requires VAPID keys + Redis — see Settings.push_enabled)
     if settings.push_enabled:
         if settings.vapid_private_key is None or settings.vapid_subject is None:
@@ -2159,6 +2199,7 @@ async def init_services(settings: Settings) -> JWTService:
         for w in (
             _services.token_cleanup_worker,
             _services.studio_run_worker,
+            _services.suno_generation_worker,
             _services.content_retention_worker,
             _services.aisha_job_poller,
             _services.gpu_provisioning_worker,
@@ -2232,6 +2273,10 @@ async def shutdown_services() -> None:
     # The run worker drains its in-flight runs, so it stops before the pool and its client close.
     if _services.studio_run_worker is not None:
         await _services.studio_run_worker.stop()
+
+    # Finishes its tick (or leaves its rows to their leases) before the Suno stack and pool close.
+    if _services.suno_generation_worker is not None:
+        await _services.suno_generation_worker.stop()
 
     # In-flight chat replies are failed and refunded (server_shutdown) while the pool and the HTTP
     # client are still open; then the sweep worker stops.

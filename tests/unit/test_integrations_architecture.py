@@ -11,7 +11,18 @@ _ROOT = Path(__file__).resolve().parents[2]
 _SRC = _ROOT / "src"
 _INTEGRATIONS = _SRC / "integrations"
 _THIRD_PARTY_ALLOWED = frozenset({"httpx", "msgspec", "structlog", "cryptography"})
-_ORCHESTRATOR = "src/api/services/suno_import.py"
+_ORCHESTRATORS = frozenset(
+    {
+        "src/api/services/suno_import.py",
+        "src/api/services/suno_generation/processor.py",
+    }
+)
+# The request and read sides of Suno generation know nothing of the adapter.
+_ADAPTER_FREE = (
+    "src/api/services/suno_generation/submit.py",
+    "src/api/services/suno_generation/queries.py",
+    "src/api/services/suno_generation/payload.py",
+)
 
 
 def _absolute(node: ast.ImportFrom, path: Path) -> str:
@@ -98,7 +109,7 @@ def test_mcp_is_not_a_dependency() -> None:
     assert "mcp" not in names
 
 
-def test_only_the_import_orchestrator_joins_suno_and_the_studio() -> None:
+def test_only_the_orchestrators_join_suno_and_the_studio() -> None:
     both = {
         path.relative_to(_ROOT).as_posix()
         for path in _sources(_SRC)
@@ -106,4 +117,10 @@ def test_only_the_import_orchestrator_joins_suno_and_the_studio() -> None:
         and any(_under(m, "src.studio") for m in _imports(path))
     }
 
-    assert both == {_ORCHESTRATOR}
+    assert both == _ORCHESTRATORS
+
+
+def test_the_generation_request_and_read_sides_never_import_an_integration() -> None:
+    for name in _ADAPTER_FREE:
+        offenders = {m for m in _imports(_ROOT / name) if _under(m, "src.integrations")}
+        assert not offenders, name

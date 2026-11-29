@@ -17,7 +17,7 @@ from litestar import Litestar
 from litestar.di import Provide
 from litestar.exceptions import HTTPException
 from litestar.testing import AsyncTestClient
-from sqlalchemy import select, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession  # noqa: TC002 - Litestar resolves it
 
 from src.api.app import (
@@ -37,6 +37,7 @@ from src.api.schemas.studio import (
 )
 from src.api.schemas.studio_suno import SunoGenerationCreate
 from src.api.security.jwt import JWTConfig, JWTService
+from src.api.services.suno_generation.processor import SunoGenerationProcessor
 from src.api.services.suno_generation.queries import SunoGenerationQueries
 from src.api.services.suno_generation.submit import SunoGenerationService
 from src.api.services.token_revocation import TokenRevocationService
@@ -82,6 +83,7 @@ from tests.unit.helpers import hermetic_settings
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Sequence
+    from datetime import datetime
 
     from httpx import Response
     from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -279,6 +281,34 @@ class GenerationWorld:
             verse=verse,
             chorus=chorus,
         )
+
+    # -- the worker -----------------------------------------------------------------------
+
+    def processor(self) -> SunoGenerationProcessor:
+        return SunoGenerationProcessor(
+            sessions=self.sessions,
+            accounts=self.accounts,
+            suno=self.suno,
+            events=self.events,
+            settings=self.settings,
+        )
+
+    async def make_due(self, generation_id: UUID) -> None:
+        """Due now, and not leased: as if the wait had passed."""
+        await self.set_generation(
+            generation_id,
+            next_attempt_at=text("now() - interval '1 second'"),
+            lease_expires_at=None,
+        )
+
+    async def expire_lease(self, generation_id: UUID) -> None:
+        await self.set_generation(
+            generation_id, lease_expires_at=text("now() - interval '1 second'")
+        )
+
+    async def database_now(self) -> datetime:
+        async with self.sessions() as session:
+            return (await session.execute(select(func.now()))).scalar_one()
 
     # -- services and HTTP ----------------------------------------------------------------
 
