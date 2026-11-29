@@ -7,14 +7,38 @@ real directory in CI, so a new document version is checked here.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
-from src.api.services.legal.registry import LegalDocumentRegistry
+import msgspec
+
+from src.api.services.legal.registry import (
+    MANIFEST_FILENAME,
+    LegalDocumentRegistry,
+    LegalManifest,
+    content_sha256,
+)
 from src.core.enums import LegalDocumentType, Product
 from src.core.product_registry import PRODUCT_REGISTRY
 
 _LEGAL_DIR = Path(__file__).parent.parent.parent / "legal"
+
+# The text of every privacy version. The startup check only proves that a file and the manifest
+# agree, and an edit in place changes both; these pins are what says the text itself changed.
+_PRIVACY_PINS = {
+    (Product.VEX, date(2026, 9, 25)): (
+        "edcdcdf48dd1dd9b70ab3c2d6ff3015a82589576462fe232f465930bf6713237"
+    ),
+    (Product.SYNTHARA, date(2026, 9, 25)): (
+        "c1ab0f26cbb9a0543b516cde33456047115d583057a1a9d4daee1fe8dd6f2064"
+    ),
+    (Product.SYNTHARA, date(2026, 12, 1)): (
+        "b623406a33a5026ed2a750617b498427324f854dd63e878cc29df8145c72ef7f"
+    ),
+    (Product.SYNTHARA, date(2026, 12, 2)): (
+        "f41fd5bf13ba52f3c863075a7f72ac13ba1debe204a03bc89bc4f4f891252874"
+    ),
+}
 
 
 def _load(today: date) -> LegalDocumentRegistry:
@@ -26,6 +50,37 @@ def _load(today: date) -> LegalDocumentRegistry:
 def test_published_documents_load_on_every_version_date() -> None:
     for today in (date(2026, 9, 25), date(2026, 11, 30), date(2026, 12, 1), date(2026, 12, 2)):
         assert _load(today) is not None
+
+
+def test_a_privacy_version_that_is_effective_never_changes_its_text() -> None:
+    """Published versions are immutable. Every version is pinned, the dormant ones too, so that
+    no pin can start to fail on the day its version takes effect; what differs is what a failure
+    allows."""
+    today = datetime.now(UTC).date()
+    registry = _load(today)
+    manifest = msgspec.toml.decode(
+        (_LEGAL_DIR / MANIFEST_FILENAME).read_bytes(), type=LegalManifest
+    )
+    declared = {
+        (product, entry.version)
+        for product, documents in manifest.items()
+        for entry in documents.get(LegalDocumentType.PRIVACY, [])
+    }
+    assert declared == set(_PRIVACY_PINS), "every privacy version is pinned, and none is removed"
+
+    changed = []
+    for (product, version), pinned in _PRIVACY_PINS.items():
+        text = registry.get(product, LegalDocumentType.PRIVACY, version).content_md
+        if content_sha256(text) == pinned:
+            continue
+        allowed = (
+            "it is effective, so immutable: restore it and publish a new dated version"
+            if version <= today
+            else "it is not effective yet: if the amendment is meant, update its pin, and merge "
+            "and deploy before that date"
+        )
+        changed.append(f"{product.value} privacy {version} changed; {allowed}")
+    assert changed == []
 
 
 def test_synthara_privacy_names_alibaba_cloud_from_2026_12_01() -> None:
