@@ -38,6 +38,9 @@ _PRIVACY_PINS = {
     (Product.SYNTHARA, date(2026, 12, 2)): (
         "f41fd5bf13ba52f3c863075a7f72ac13ba1debe204a03bc89bc4f4f891252874"
     ),
+    (Product.SYNTHARA, date(2026, 12, 3)): (
+        "371de2311878f93a6cc47bda018a094bfcc847ffe72ed56ec5c46be71e451ef3"
+    ),
 }
 
 
@@ -48,7 +51,13 @@ def _load(today: date) -> LegalDocumentRegistry:
 
 
 def test_published_documents_load_on_every_version_date() -> None:
-    for today in (date(2026, 9, 25), date(2026, 11, 30), date(2026, 12, 1), date(2026, 12, 2)):
+    for today in (
+        date(2026, 9, 25),
+        date(2026, 11, 30),
+        date(2026, 12, 1),
+        date(2026, 12, 2),
+        date(2026, 12, 3),
+    ):
         assert _load(today) is not None
 
 
@@ -260,3 +269,55 @@ def test_the_published_synthara_versions_are_untouched_and_vex_is_not_changed() 
     ).version == date(2026, 9, 25)
     old = registry.current(Product.SYNTHARA, LegalDocumentType.PRIVACY, today=date(2026, 11, 30))
     assert old.version == date(2026, 9, 25)
+
+
+_SENT_WHEN_GENERATING = (
+    "Only when you ask us to generate songs, the title, style tags, styles to avoid and lyrics you"
+    " chose are sent to **your own** Suno account"
+)
+_KEPT_SONGS = "Songs you keep are stored in your library (see Section 9)."
+
+
+def test_synthara_privacy_describes_generating_with_suno_from_2026_12_03() -> None:
+    """SG-12: the text a generation sends to the user's own Suno account is named."""
+    before = _load(date(2026, 12, 2)).current(
+        Product.SYNTHARA, LegalDocumentType.PRIVACY, today=date(2026, 12, 2)
+    )
+    after = _load(date(2026, 12, 3)).current(
+        Product.SYNTHARA, LegalDocumentType.PRIVACY, today=date(2026, 12, 3)
+    )
+
+    assert _SENT_WHEN_GENERATING not in before.content_md
+    assert after.version == date(2026, 12, 3)
+    assert _SENT_WHEN_GENERATING in after.content_md
+    assert _KEPT_SONGS in after.content_md
+    # the old promise would now be untrue
+    assert "We do not send Suno your Content" not in after.content_md
+    assert after.requires_reacceptance is False
+
+
+def test_the_generation_version_changes_only_the_documented_lines() -> None:
+    previous = _load(date(2026, 12, 2)).current(
+        Product.SYNTHARA, LegalDocumentType.PRIVACY, today=date(2026, 12, 2)
+    )
+    current = _load(date(2026, 12, 3)).current(
+        Product.SYNTHARA, LegalDocumentType.PRIVACY, today=date(2026, 12, 3)
+    )
+    previous_lines = previous.content_md.splitlines()
+    current_lines = current.content_md.splitlines()
+
+    added = [line for line in current_lines if line not in previous_lines]
+    removed = [line for line in previous_lines if line not in current_lines]
+
+    assert [line.split(" ", 3)[:3] for line in added] == [
+        ["1.3.", "[EU", "representative"],
+        ["-", "**Studio", "content:**"],
+        ["-", "**Songs", "you"],
+        ["|", "Suno,", "Inc."],
+        ["**Note", "on", "generating"],
+    ]
+    assert len(removed) == 3  # line 1.3, the Studio content bullet and the Suno row
+    # no drafting note, and nothing the new lines add is a placeholder; the older bracket
+    # placeholders stay for the operator (production startup refuses them, as before)
+    assert "DRAFTING NOTE" not in current.content_md
+    assert [line for line in added[1:] if "[" in line] == []

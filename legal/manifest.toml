@@ -27,6 +27,9 @@ privacy = [
   # Adds the Studio references retention row (section 9), audio uploads and the optional Suno
   # connection. synthara requires no acceptance, so none is forced.
   { version = 2026-12-02, requires_reacceptance = false, sha256 = "f41fd5bf13ba52f3c863075a7f72ac13ba1debe204a03bc89bc4f4f891252874" },
+  # Adds generating songs with Suno (the text sent to the user's own account) and removes a drafting
+  # note. synthara requires no acceptance, so none is forced.
+  { version = 2026-12-03, requires_reacceptance = false, sha256 = "371de2311878f93a6cc47bda018a094bfcc847ffe72ed56ec5c46be71e451ef3" },
 ]
 sensitive_data_consent = [
   { version = 2026-09-25, requires_reacceptance = true, sha256 = "30f1d9e06c70891fdf5b57bff274116f1e7b57ee785830971f41d5bfdd48c864" },

@@ -1,6 +1,14 @@
 # Backend API Reference — Apex REST API
 
-> _Last updated: 2026-11-28 — **Suno link (additive, off by default; §2d).** Connect your own
+> _Last updated: 2026-11-29 — **Suno generation (additive, off by default; §2d).** A user who
+> allows spending (`authorize {generate: true}`) generates songs from a track's plan and lyrics on
+> their own Suno credits, listens to them through Apex and keeps the ones they like. New event
+> `studio.suno_generation.updated`. Additive fields: `SunoConnection.can_generate`,
+> `SunoSongImportResult.documents_missing`, `Artist.suno_voice_id`, and
+> `download_credits_remaining` in the `detail` of `suno_download_requires_credit`. Frontend should
+> regenerate types (`gen:api`)._
+>
+> _Prior (2026-11-28): **Suno link (additive, off by default; §2d).** Connect your own
 > suno.com account, browse its library and import songs into studio tracks.
 > `TrackAudio` gains `external` and its `origin` may be `"suno"`; `DELETE /v1/users/me` also
 > disconnects connected accounts. Frontend should regenerate types (`gen:api`)._
@@ -620,12 +628,12 @@ callback need `Authorization: Bearer <access_token>`; mutations are legal-enforc
 
 | Method | Path | Notes |
 |---|---|---|
-| POST | `/v1/integrations/suno/authorize` | `{return_to?}` → 200 `{authorization_url}`, sets `apex_oauth_tx` (HttpOnly, `SameSite=Lax`, `Path=/v1/integrations/suno`, host-only). Send with `credentials: 'include'` to the callback's host, then navigate to the URL. 400 `invalid_return_to`, 503 `suno_unavailable` |
-| GET | `/v1/integrations/suno/callback` | Suno's redirect target, bound by `state` + cookie. Always 302 → `{app_url}{return_to or /studio/integrations}#suno=connected` or `#suno_error=<code>` |
-| GET | `/v1/integrations/suno` | `{connected, status, scopes, connected_at}`; never a token. `no-store` |
+| POST | `/v1/integrations/suno/authorize` | `{return_to?, generate?}` → 200 `{authorization_url}`, sets `apex_oauth_tx` (HttpOnly, `SameSite=Lax`, `Path=/v1/integrations/suno`, host-only). Send with `credentials: 'include'` to the callback's host, then navigate to the URL. 400 `invalid_return_to`, 503 `suno_unavailable`; `generate: true` also asks to allow spending (404 while generation is off) |
+| GET | `/v1/integrations/suno/callback` | Suno's redirect target, bound by `state` + cookie. Always 302 → `{app_url}{return_to or /studio/integrations}#suno=connected` (plus `&suno_generate=denied` when spending was asked for and declined) or `#suno_error=<code>` |
+| GET | `/v1/integrations/suno` | `{connected, status, scopes, connected_at, can_generate}`; never a token. `no-store` |
 | DELETE | `/v1/integrations/suno` | 204: delete the stored tokens, revoke at Suno (best effort). Idempotent |
 | GET | `/v1/integrations/suno/songs?cursor&limit` | A page of the user's Suno library (`limit` 1–50, default 20), passed through, never stored. 400 `invalid_cursor`. `no-store` |
-| POST | `/v1/studio/tracks/{id}/imports/suno-song` | `{song_id, documents?, timing?, confirm_download_credit?}` → 201 (200 replay) `{audio, documents, timing_status, timeline, timing_counts, reused_asset}`. 409 `suno_processing` / `suno_download_requires_credit`: send the same body again. `timing_status: "unmatched"`: no lyric line could be timed, so no timeline was saved |
+| POST | `/v1/studio/tracks/{id}/imports/suno-song` | `{song_id, documents?, timing?, confirm_download_credit?}` → 201 (200 replay) `{audio, documents, timing_status, timeline, timing_counts, reused_asset, documents_missing}`. 409 `suno_processing` / `suno_download_requires_credit`: send the same body again. `timing_status: "unmatched"`: no lyric line could be timed, so no timeline was saved |
 | POST | `/v1/studio/audio/{id}/timelines/imports/suno` | `{}` → 201 (200 replay) `{timeline, timing_counts}`; 409 `suno_timing_processing`, 422 `suno_timing_unavailable` / `suno_timing_unmatched` |
 
 Errors: `suno_not_connected`, `suno_reauth_required` (409), `suno_access_not_enabled` (403),
@@ -637,6 +645,31 @@ Errors: `suno_not_connected`, `suno_reauth_required` (409), `suno_access_not_ena
 `suno_timing_unmatched` (422),
 `audio_not_from_suno` and `audio_has_no_lyrics` (409). Rate limits: the product's general API
 limits; imports additionally `SUNO_IMPORTS_PER_USER_PER_HOUR` (30).
+
+### Suno generation
+
+Off by default: every route below answers `404` (before authentication) unless
+`SUNO_GENERATION_ENABLED` is on as well as the Suno link. Flow, shapes, lifecycle, error codes and
+UI rules: **`docs/contracts/studio-contract.md` §18**.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/v1/integrations/suno/account` | `{plan_name, credits_remaining, download_credits_remaining, monthly_limit, allowed_models, can: {generate_custom, advanced_controls, voices, download}}`. `no-store` |
+| GET | `/v1/integrations/suno/voices?collection&cursor&limit&query` | `{items: [{id, name, image_url, is_owned}], next_cursor}`; `collection` `own` (default) or `loved`, `limit` 1–50 (default 20), `query` 1–200. 400 `invalid_cursor`. `no-store` |
+| POST | `/v1/studio/tracks/{id}/suno-generations` | `Idempotency-Key` required. `{plan_version_id?, lyrics_version_id?, model?, vocal_gender?, voice_id?}` → 202 `SunoGeneration` (200 replay). Queues only; sends the rendered title, style and lyrics to the caller's own Suno account |
+| GET | `/v1/studio/tracks/{id}/suno-generations?cursor&limit` | `CursorPage<SunoGeneration>`, newest first, with song versions (`limit` 1–50, default 20) |
+| GET | `/v1/studio/suno-generations/{id}` | One generation (the polling fallback of the event) |
+| POST | `/v1/studio/suno-songs/{id}/keep` | `{timing?, confirm_download_credit?}` → answers as the song import above: the audio version links the plan and lyrics the song was made from |
+| DELETE | `/v1/studio/suno-songs/{id}` | 204: dismiss a song version (it stays in the user's Suno library). 409 `suno_song_pending` |
+| GET | `/v1/content/suno-songs/{id}` | Listen: Suno's stream passed through with `Range` (200 / 206), `private, no-store`, never stored. Content cookie or bearer. 404 `not_found` / `suno_song_not_found`, 409 `suno_song_not_ready` |
+
+Errors in addition to the link's: `suno_scope_required` (409, `detail.scope`),
+`idempotency_key_required` (400), `idempotency_conflict` (409), `suno_generation_limit` (429 +
+`Retry-After`), `suno_generation_busy`, `suno_song_limit_reached`, `suno_song_not_ready`,
+`suno_song_pending` (409), `suno_fields_over_limit`, `suno_lyrics_required`,
+`suno_voice_and_vocal_gender`, `suno_voice_on_instrumental` (422). A generation that fails later
+carries its own `error_code` (§18). Limits: `SUNO_GENERATIONS_PER_USER_PER_HOUR` (20) and
+`SUNO_GENERATIONS_ACTIVE_PER_USER` (3).
 
 ---
 
@@ -2936,6 +2969,7 @@ data: <JSON-encoded inner payload>
 | `studio.chat.delta` | A piece of an artist chat reply being written (`seq` 1, 2, 3 … per message; owner's channel only; carries text, never logged). Contract §13 | `StudioChatDeltaPayload` |
 | `studio.chat.message.updated` | An artist chat message changed status (`pending` → `complete` \| `failed`; apply only when `revision` is greater). Contract §13 | `StudioChatMessageUpdatedPayload` |
 | `studio.memory_draft.updated` | A memory draft of a chat message changed status (ids only). Contract §13 | `StudioMemoryDraftUpdatedPayload` |
+| `studio.suno_generation.updated` | A Suno generation or one of its songs changed (ids and statuses only; apply only when `revision` is greater, then refetch). Contract §18 | `SunoGenerationUpdatedPayload` |
 | `system.notification` | Broadcast system message (maintenance, outage) | `SystemNotificationPayload` |
 
 ### Event Payload Schemas
@@ -3017,7 +3051,7 @@ interface SystemNotificationPayload {
 
 | Channel | Subscribers | Events |
 |---------|-------------|--------|
-| `user:{user_id}` | Per-user | `job.status_changed`, `job.progress`, `gpu_session.status_changed`, `gpu_session.deployment_status_changed`, `gpu_session.operation_updated`, `gpu_session.credit_warning`, `balance.updated`, `studio.run.updated`, `studio.chat.delta`, `studio.chat.message.updated`, `studio.memory_draft.updated` |
+| `user:{user_id}` | Per-user | `job.status_changed`, `job.progress`, `gpu_session.status_changed`, `gpu_session.deployment_status_changed`, `gpu_session.operation_updated`, `gpu_session.credit_warning`, `balance.updated`, `studio.run.updated`, `studio.chat.delta`, `studio.chat.message.updated`, `studio.memory_draft.updated`, `studio.suno_generation.updated` |
 | `system:broadcast` | All connected clients | `system.notification` |
 
 Each SSE connection subscribes to both the per-user channel and `system:broadcast`.

@@ -390,6 +390,27 @@ A user connects their **own** suno.com account and imports its songs into studio
 
 ---
 
+### Suno generation
+
+A user generates songs from a track's plan and lyrics on **their own** Suno credits (contract `docs/contracts/studio-contract.md` §18): the rendered title, style and lyrics are sent to their Suno account. Served only when `SUNO_GENERATION_ENABLED`, `SUNO_LINK_ENABLED` **and** `STUDIO_ENABLED` are on and the product has the `studio` feature; otherwise every generation route answers `404` and no generation worker runs. When it is served, startup **fails, naming the setting**, unless `SUNO_DOWNLOAD_HOST_SUFFIXES` covers `suno-data-uploads.s3.amazonaws.com` (the host of a generated song's download), `SUNO_GENERATE_SCOPES` includes `credits:spend`, and every `SUNO_STREAM_HOST_SUFFIXES` entry is a host suffix. Existing connections do not have `credits:spend`: users connect again with "allow generating".
+
+| Variable | Default | Type | Description |
+|----------|---------|------|-------------|
+| `SUNO_GENERATION_ENABLED` | `false` | `bool` | The kill switch. |
+| `SUNO_GENERATE_SCOPES` | `credits:spend` | `str` | Scopes added to `SUNO_SCOPES` when a user connects with `generate: true`; no other connection asks for them. |
+| `SUNO_GENERATIONS_PER_USER_PER_HOUR` | `20` | `int (≥ 1)` | Generations one user may have accepted per rolling hour, counted in the database from the usage ledger `studio_usage` (`429 suno_generation_limit`); deleting nothing gives the allowance back. |
+| `SUNO_GENERATIONS_ACTIVE_PER_USER` | `3` | `int (≥ 1)` | Queued plus submitted generations one user may have (`409 suno_generation_busy`). |
+| `SUNO_GENERATION_WORKER_IN_PROCESS` | `true` | `bool` | Run the worker (`suno_generation_poller`, leader-elected) in the API process. Set `false` **only** when a standalone worker runs (`python -m src.workers.suno_generation`, same environment): nothing else submits. Running both is safe (one lease). |
+| `SUNO_GENERATION_POLL_INTERVAL_SECONDS` | `3` | `float (> 0)` | The worker's tick, and how often a submitted generation is polled. |
+| `SUNO_GENERATION_BATCH_SIZE` | `20` | `int (≥ 1)` | Generations claimed per phase (submit, poll) per tick, processed together. |
+| `SUNO_GENERATION_SUBMIT_DEADLINE_SECONDS` | `600` | `int (60–86399)` | A submit is retried only this long after the request was accepted. It must stay below the **24 hours** Suno keeps an idempotency key, or a late retry would pay for a second generation. |
+| `SUNO_GENERATION_DEADLINE_SECONDS` | `900` | `int (≥ 120)` | A submitted generation whose songs have not settled this long after the submit fails `suno_generation_timeout` (its songs are kept). |
+| `SUNO_STREAM_HOST_SUFFIXES` | *(empty)* | `str` | Host suffixes (as `SUNO_DOWNLOAD_HOST_SUFFIXES`) a **redirect** of Suno's audio stream may name; it is then followed **without** the user's token. Empty: a redirect is `suno_unavailable`. Set it only if the paid live test showed a redirect. |
+
+> **Operations.** Turning the switch off hides the routes and stops the worker: queued and submitted generations wait until it is on again (a queued one past its submit deadline then fails without being sent). `alembic downgrade 064` drops the generation lists, the artists' default voices and the `suno_generation` ledger rows; the songs stay in the users' Suno libraries and kept audio versions are untouched.
+
+---
+
 ### Email (Resend)
 
 Verification and password-reset emails. With `RESEND_API_KEY` empty, `LogEmailService` is used and
