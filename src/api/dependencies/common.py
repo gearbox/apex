@@ -2384,6 +2384,7 @@ dependencies = {
         suno_wiring.get_external_account_closure, sync_to_thread=False
     ),
     "suno_link_service": Provide(suno_wiring.get_suno_link_service, sync_to_thread=False),
+    "suno_account_service": Provide(suno_wiring.get_suno_account_service, sync_to_thread=False),
     "suno_library_service": Provide(suno_wiring.get_suno_library_service, sync_to_thread=False),
     "suno_song_import_service": Provide(get_suno_song_import_service, sync_to_thread=False),
     # Studio artist chat: reachable only behind STUDIO_CHAT_ENABLED (the supervisor exists then)

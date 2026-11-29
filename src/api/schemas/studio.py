@@ -84,6 +84,7 @@ __all__ = [
     "SunoExportOut",
     "SunoImportOut",
     "SunoImportRequest",
+    "SunoVoiceId",
     "TimelineCreate",
     "TimelineExportOut",
     "TimelineExportWarningOut",
@@ -129,6 +130,9 @@ _CastLookName = Annotated[str, Meta(min_length=1, max_length=CAST_LOOK_NAME_MAX)
 _AudioLabel = Annotated[str, Meta(min_length=1, max_length=AUDIO_LABEL_MAX)]
 _AssetRefText = Annotated[str, Meta(min_length=1, max_length=100)]
 """A wire asset ref (``"upload:<uuid>"`` / ``"output:<uuid>"``): parsed by ``parse_asset_ref``."""
+# ``\A`` and ``\Z``: msgspec searches, and ``$`` would admit a trailing newline.
+SunoVoiceId = Annotated[str, Meta(pattern=r"\A[A-Za-z0-9-]{1,64}\Z")]
+"""A Suno voice id: format-checked only, Suno decides at generation."""
 
 # ---------------------------------------------------------------------------
 # Artists
@@ -149,6 +153,8 @@ class ArtistCreate(msgspec.Struct, forbid_unknown_fields=True, kw_only=True):
     performer_cast_member_id: UUID | None = None
     """Optional: the cast member who performs this artist (404 ``cast_member_not_found`` if the
     caller has no such member)."""
+    suno_voice_id: SunoVoiceId | None = None
+    """Optional: the Suno voice every generation of this artist uses unless it says otherwise."""
 
 
 class ArtistPatch(msgspec.Struct, forbid_unknown_fields=True, kw_only=True):
@@ -161,6 +167,8 @@ class ArtistPatch(msgspec.Struct, forbid_unknown_fields=True, kw_only=True):
     global_avoid: _Tags | msgspec.UnsetType = msgspec.UNSET
     performer_cast_member_id: UUID | msgspec.UnsetType | None = msgspec.UNSET
     """Absent = leave unchanged. ``null`` = unlink. UUID = link (must be the caller's member)."""
+    suno_voice_id: SunoVoiceId | msgspec.UnsetType | None = msgspec.UNSET
+    """Absent = leave unchanged. ``null`` = no default voice."""
 
 
 class ArtistOut(msgspec.Struct, kw_only=True):
@@ -173,6 +181,7 @@ class ArtistOut(msgspec.Struct, kw_only=True):
     style_tags: list[str]
     global_avoid: list[str]
     performer_cast_member_id: UUID | None
+    suno_voice_id: str | None
     created_at: datetime
     updated_at: datetime
 

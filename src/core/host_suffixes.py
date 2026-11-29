@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import Final
 
-__all__ = ["is_host_suffix", "parse_host_suffixes"]
+__all__ = ["host_matches_suffixes", "is_host_suffix", "parse_host_suffixes"]
 
 # Two labels at least: a single label (``com``) would admit almost any public host.
 _HOST_SUFFIX: Final = re.compile(
@@ -22,6 +22,12 @@ def parse_host_suffixes(raw: str) -> tuple[str, ...]:
     return tuple(
         suffix for suffix in (part.strip().strip(".").lower() for part in raw.split(",")) if suffix
     )
+
+
+def host_matches_suffixes(host: str, suffixes: tuple[str, ...]) -> bool:
+    """Whether the (lower-case, no trailing dot) ``host`` is one of ``suffixes`` or a subdomain of
+    one: a match on a label boundary only."""
+    return any(host == suffix or host.endswith(f".{suffix}") for suffix in suffixes)
 
 
 def is_host_suffix(suffix: str) -> bool:

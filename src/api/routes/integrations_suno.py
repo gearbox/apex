@@ -6,11 +6,14 @@ Endpoints:
   GET    /v1/integrations/suno             — the caller's connection
   DELETE /v1/integrations/suno             — disconnect (204): delete the link, revoke at Suno
   GET    /v1/integrations/suno/songs       — a page of the caller's Suno library (never stored)
+  GET    /v1/integrations/suno/account     — plan, credits and download credits (generation)
+  GET    /v1/integrations/suno/voices      — a page of the caller's Suno voices (generation)
   POST   /v1/studio/tracks/{id}/imports/suno-song        — import a song into a track
   POST   /v1/studio/audio/{id}/timelines/imports/suno    — fetch an imported song's timing later
 
 Everything answers 404 unless ``SUNO_LINK_ENABLED`` and ``STUDIO_ENABLED`` are on and the product
-has the ``studio`` feature. Connecting starts with an authenticated ``POST`` rather than a
+has the ``studio`` feature; ``/account``, ``/voices`` and ``authorize {generate: true}`` also need
+``SUNO_GENERATION_ENABLED``. Connecting starts with an authenticated ``POST`` rather than a
 redirect, because a browser navigation to the API carries no bearer token; the frontend then
 navigates to the returned URL. The callback is bound to that browser by the ``apex_oauth_tx``
 cookie, so the ``POST`` must be sent with ``credentials: 'include'`` to the host of
@@ -30,6 +33,7 @@ from uuid import UUID
 import structlog
 from litestar import Controller, Response, delete, get, post
 from litestar.di import Provide
+from litestar.exceptions import NotFoundException
 from litestar.openapi.datastructures import ResponseSpec
 from litestar.params import Body, Parameter
 from litestar.response import Redirect
@@ -49,6 +53,7 @@ from src.api.dependencies.auth import get_current_user_id
 from src.api.responses import error_response
 from src.api.schemas.errors import ErrorEnvelope
 from src.api.schemas.integrations import (
+    SunoAccountOut,
     SunoAuthorizeOut,
     SunoAuthorizeRequest,
     SunoConnectionOut,
@@ -57,6 +62,8 @@ from src.api.schemas.integrations import (
     SunoSongPageOut,
     SunoTimelineImportOut,
     SunoTimelineImportRequest,
+    SunoVoiceCollection,
+    SunoVoicePageOut,
 )
 from src.api.security import auth_guard
 from src.api.security.oauth_tx_cookie import (
@@ -64,9 +71,10 @@ from src.api.security.oauth_tx_cookie import (
     clear_oauth_tx_cookie,
     mint_oauth_tx_cookie,
 )
-from src.api.security.studio import studio_feature_guard, suno_link_guard
+from src.api.security.studio import studio_feature_guard, suno_generation_guard, suno_link_guard
 from src.api.services.external_accounts import ExternalAccountService
 from src.api.services.oauth.pkce import generate_opaque_token
+from src.api.services.suno_account import SunoAccountService
 from src.api.services.suno_import import SunoSongImportService
 from src.api.services.suno_library import SunoLibraryService
 from src.api.services.suno_link import SUNO_LINK_COOKIE_PATH, SunoLinkService
@@ -79,11 +87,12 @@ from src.api.services.user_content import (
 from src.core.config import Settings
 from src.core.enums import ExternalProvider
 from src.core.product import ProductConfig
+from src.core.suno_scopes import SUNO_SPEND_SCOPE
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-__all__ = ["SunoImportController", "SunoIntegrationController"]
+__all__ = ["SunoAccountController", "SunoImportController", "SunoIntegrationController"]
 
 logger = structlog.get_logger(__name__)
 
@@ -93,6 +102,16 @@ _REDIRECT_HEADERS: Final = {"Cache-Control": "no-store", "Referrer-Policy": "no-
 
 _ERRORS = {
     400: ResponseSpec(data_container=ErrorEnvelope, description="invalid_return_to."),
+    503: ResponseSpec(data_container=ErrorEnvelope, description="suno_unavailable."),
+}
+
+_ACCOUNT_ERRORS = {
+    400: ResponseSpec(data_container=ErrorEnvelope, description="invalid_cursor."),
+    403: ResponseSpec(data_container=ErrorEnvelope, description="suno_access_not_enabled."),
+    409: ResponseSpec(
+        data_container=ErrorEnvelope, description="suno_not_connected or suno_reauth_required."
+    ),
+    429: ResponseSpec(data_container=ErrorEnvelope, description="suno_rate_limited."),
     503: ResponseSpec(data_container=ErrorEnvelope, description="suno_unavailable."),
 }
 
@@ -196,7 +215,14 @@ class SunoIntegrationController(Controller):
         suno_link_service: SunoLinkService,
         settings: Settings,
     ) -> Response[Any]:
-        """Start connecting: store the flow, set the binding cookie, return Suno's URL."""
+        """Start connecting: store the flow, set the binding cookie, return Suno's URL.
+
+        ``generate: true`` also asks for permission to spend Suno credits (``404`` while
+        generation is off). If the user declines only that, the callback still connects and
+        adds ``suno_generate=denied`` to its fragment.
+        """
+        if data.generate and not settings.suno_generation_active:
+            raise NotFoundException()
         binding = generate_opaque_token()
         try:
             url = await suno_link_service.start(
@@ -204,6 +230,7 @@ class SunoIntegrationController(Controller):
                 product=product_config,
                 return_to=data.return_to,
                 binding=binding,
+                generate=data.generate,
             )
         except ValueError:
             return error_response(
@@ -272,6 +299,7 @@ class SunoIntegrationController(Controller):
             status=None if link is None else link.status,
             scopes=None if link is None else link.scopes,
             connected_at=None if link is None else link.connected_at,
+            can_generate=link is not None and link.has_scope(SUNO_SPEND_SCOPE),
         )
         return Response(content=out, status_code=HTTP_200_OK, headers=_NO_STORE)
 
@@ -297,6 +325,57 @@ class SunoIntegrationController(Controller):
         """A page of the caller's Suno library, newest first. Passed through, never stored."""
         page = await suno_library_service.list_songs(
             current_user_id, product_id, cursor=cursor, limit=limit
+        )
+        return Response(content=page, status_code=HTTP_200_OK, headers=_NO_STORE)
+
+
+class SunoAccountController(Controller):
+    """The caller's Suno plan, credits and voices - what generating needs to show."""
+
+    path = "/v1/integrations/suno"
+    tags: Sequence[str] | None = ("Integrations",)
+    # The switches run first: off is 404, even when unauthenticated.
+    guards = [  # noqa: RUF012
+        studio_feature_guard,
+        suno_link_guard,
+        suno_generation_guard,
+        auth_guard,
+    ]
+    dependencies = {"current_user_id": Provide(get_current_user_id)}  # noqa: RUF012
+
+    @get("/account", responses=_ACCOUNT_ERRORS)
+    async def get_account(
+        self,
+        current_user_id: UUID,
+        product_id: str,
+        suno_account_service: SunoAccountService,
+    ) -> Response[SunoAccountOut]:
+        """The plan, song and download credits, allowed models and capabilities."""
+        account = await suno_account_service.account(current_user_id, product_id)
+        return Response(content=account, status_code=HTTP_200_OK, headers=_NO_STORE)
+
+    @get("/voices", responses=_ACCOUNT_ERRORS)
+    async def list_voices(
+        self,
+        current_user_id: UUID,
+        product_id: str,
+        suno_account_service: SunoAccountService,
+        collection: SunoVoiceCollection = "own",
+        limit: Annotated[int, Parameter(ge=1, le=50)] = 20,
+        cursor: Annotated[str | None, Parameter(max_length=4096)] = None,
+        # ``query`` is a reserved Litestar argument name; the wire name stays ``query``.
+        voice_query: Annotated[
+            str | None, Parameter(query="query", min_length=1, max_length=200, required=False)
+        ] = None,
+    ) -> Response[SunoVoicePageOut]:
+        """A page of the caller's own (or loved) Suno voices; ``query`` also finds one by id."""
+        page = await suno_account_service.voices(
+            current_user_id,
+            product_id,
+            collection=collection,
+            cursor=cursor,
+            limit=limit,
+            query=voice_query,
         )
         return Response(content=page, status_code=HTTP_200_OK, headers=_NO_STORE)
 

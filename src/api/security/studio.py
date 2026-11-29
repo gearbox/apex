@@ -23,6 +23,7 @@ __all__ = [
     "studio_chat_guard",
     "studio_feature_guard",
     "studio_runs_guard",
+    "suno_generation_guard",
     "suno_link_guard",
 ]
 
@@ -86,6 +87,26 @@ async def suno_link_guard(
         NotFoundException: The Suno link is disabled.
     """
     if not get_settings().suno_link_active:
+        raise NotFoundException()
+
+
+async def suno_generation_guard(
+    _connection: ASGIConnection[Any, Any, Any, Any], _handler: BaseRouteHandler
+) -> None:
+    """Raise 404 unless Suno generation is served (``SUNO_GENERATION_ENABLED`` on top of the Suno
+    link and the studio).
+
+    Runs after :func:`studio_feature_guard` and before ``auth_guard`` (or
+    ``content_auth_guard``), so a disabled generation is as invisible as a disabled studio.
+
+    Args:
+        _connection: ASGI connection (unused).
+        _handler: Route handler (unused).
+
+    Raises:
+        NotFoundException: Suno generation is disabled.
+    """
+    if not get_settings().suno_generation_active:
         raise NotFoundException()
 
 

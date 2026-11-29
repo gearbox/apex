@@ -110,8 +110,15 @@ class SunoOAuthClient:
         self._metadata: tuple[float, _Metadata] | None = None
         self._discovery_lock = asyncio.Lock()
 
-    async def authorization_url(self, *, state: str, code_challenge: str) -> str:
+    async def authorization_url(
+        self, *, state: str, code_challenge: str, scopes: str | None = None
+    ) -> str:
         """The URL the user's browser is sent to.
+
+        Args:
+            state: The flow's single-use state.
+            code_challenge: The PKCE S256 challenge.
+            scopes: What to ask for, space-separated; the configured scopes when ``None``.
 
         Raises:
             SunoUnavailable: Discovery failed.
@@ -122,7 +129,7 @@ class SunoOAuthClient:
                 "response_type": "code",
                 "client_id": self._client_id,
                 "redirect_uri": self._redirect_uri,
-                "scope": self._scopes,
+                "scope": self._scopes if scopes is None else scopes,
                 "state": state,
                 "code_challenge": code_challenge,
                 "code_challenge_method": "S256",

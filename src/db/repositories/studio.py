@@ -128,6 +128,7 @@ class StudioArtistRepository:
         style_tags: Sequence[str],
         global_avoid: Sequence[str],
         performer_cast_member_id: UUID | None = None,
+        suno_voice_id: str | None = None,
     ) -> StudioArtist:
         """Insert an artist.
 
@@ -150,6 +151,7 @@ class StudioArtistRepository:
                 style_tags=list(style_tags),
                 global_avoid=list(global_avoid),
                 performer_cast_member_id=performer_cast_member_id,
+                suno_voice_id=suno_voice_id,
             )
             .returning(StudioArtist)
         )

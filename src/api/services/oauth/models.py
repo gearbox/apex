@@ -35,6 +35,9 @@ class SunoLinkFlow(msgspec.Struct, frozen=True, kw_only=True):
     code_verifier: str
     binding_hash: str
     return_to: str | None
+    generate: bool = False
+    """The user asked to also allow generating (``credits:spend``). Defaulted so a flow stored by
+    the previous build decodes."""
 
 
 class OAuthHandoff(msgspec.Struct, frozen=True, kw_only=True):

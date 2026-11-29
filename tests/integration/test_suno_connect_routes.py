@@ -570,6 +570,7 @@ async def test_the_status_of_no_connection(harness: _Harness, user: User) -> Non
         "status": None,
         "scopes": None,
         "connected_at": None,
+        "can_generate": False,
     }
     assert response.headers["cache-control"] == "no-store"
 
@@ -581,7 +582,8 @@ async def test_the_status_of_a_connection_carries_no_token(harness: _Harness, us
         response = await client.get(_BASE, headers=_auth(user))
 
     body = response.json()
-    assert set(body) == {"connected", "status", "scopes", "connected_at"}
+    assert set(body) == {"connected", "status", "scopes", "connected_at", "can_generate"}
+    assert body["can_generate"] is False  # the import scopes do not include credits:spend
     assert (body["connected"], body["status"], body["scopes"]) == (True, "active", GRANTED_SCOPES)
     assert body["connected_at"] is not None
     assert "DO-NOT-LEAK" not in response.text

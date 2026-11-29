@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Final
 import httpx
 import structlog
 
+from src.core.host_suffixes import host_matches_suffixes
 from src.integrations.suno.errors import SunoUnavailable
 
 if TYPE_CHECKING:
@@ -74,7 +75,7 @@ def allowed_url(url: str, host_suffixes: tuple[str, ...]) -> httpx.URL:
         pass
     else:
         raise UrlRefused("ip_address_host")
-    if not any(host == suffix or host.endswith(f".{suffix}") for suffix in host_suffixes):
+    if not host_matches_suffixes(host, host_suffixes):
         raise UrlRefused("host_not_allowed")
     return parsed
 

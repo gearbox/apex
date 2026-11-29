@@ -52,6 +52,7 @@ __all__ = [
     "ExternalAccountService",
     "ExternalOAuthClient",
     "LinkStatus",
+    "granted_scopes",
 ]
 
 logger = structlog.get_logger(__name__)
@@ -76,6 +77,12 @@ class ExternalOAuthClient(Protocol):
         ...
 
 
+def granted_scopes(scopes: str | None) -> frozenset[str]:
+    """The scopes of an OAuth scope string (space-separated, RFC 6749 §3.3); the one reader of
+    such a string, so no caller splits one itself."""
+    return frozenset((scopes or "").split())
+
+
 @dataclass(frozen=True, slots=True)
 class LinkStatus:
     """A connection as the owner may see it: never a token."""
@@ -83,6 +90,11 @@ class LinkStatus:
     status: ExternalLinkStatus
     scopes: str
     connected_at: datetime
+
+    def has_scope(self, scope: str) -> bool:
+        """Whether the stored grant includes ``scope`` (it may still need a re-connect:
+        ``status``)."""
+        return scope in granted_scopes(self.scopes)
 
 
 @dataclass(frozen=True, slots=True)

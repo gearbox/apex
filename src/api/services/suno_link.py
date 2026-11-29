@@ -17,6 +17,12 @@ verifier or a token.
 
 Once Suno has issued tokens, either they become the user's link or Apex asks Suno to revoke them
 (best effort): a grant Apex does not keep must not stay live in the user's Suno account.
+
+**Spending is a separate consent** (S2b, SG-8): only a flow started with ``generate`` asks for
+``credits:spend`` on top of the import scopes. If the user grants the rest but not that, the link
+**is stored** - its import scopes are valid - and the redirect says ``suno_generate=denied``.
+It is deliberately not refused and revoked: revoking a new grant while an older link exists is
+the case the Suno revocation check has not cleared.
 """
 
 from __future__ import annotations
@@ -29,7 +35,7 @@ from urllib.parse import quote, urlencode
 import structlog
 
 from src.api.security.oauth_tx_cookie import binding_hash
-from src.api.services.external_accounts import DetachedGrant, LinkRefused
+from src.api.services.external_accounts import DetachedGrant, LinkRefused, granted_scopes
 from src.api.services.oauth.models import SunoLinkFlow
 from src.api.services.oauth.pkce import (
     generate_opaque_token,
@@ -38,6 +44,7 @@ from src.api.services.oauth.pkce import (
     validate_return_to,
 )
 from src.core.enums import ExternalProvider, SunoLinkErrorCode
+from src.core.suno_scopes import SUNO_SPEND_SCOPE
 from src.integrations.suno.errors import SunoError
 
 if TYPE_CHECKING:
@@ -71,7 +78,9 @@ REQUIRED_SCOPES: Final = frozenset({"library:read", "download"})
 class SunoAuthorizationClient(Protocol):
     """The two steps of Suno's code flow (``SunoOAuthClient``)."""
 
-    async def authorization_url(self, *, state: str, code_challenge: str) -> str: ...
+    async def authorization_url(
+        self, *, state: str, code_challenge: str, scopes: str | None = None
+    ) -> str: ...
 
     async def exchange(self, code: str, verifier: str) -> TokenSet: ...
 
@@ -108,9 +117,16 @@ class SunoLinkService:
         self._settings = settings
 
     async def start(
-        self, *, user_id: UUID, product: ProductConfig, return_to: str | None, binding: str
+        self,
+        *,
+        user_id: UUID,
+        product: ProductConfig,
+        return_to: str | None,
+        binding: str,
+        generate: bool = False,
     ) -> str:
-        """Store a new flow and return Suno's authorization URL.
+        """Store a new flow and return Suno's authorization URL. ``generate`` also asks for the
+        permission to spend credits (``SUNO_GENERATE_SCOPES``).
 
         Raises:
             ValueError: ``return_to`` is not a same-origin path.
@@ -120,7 +136,9 @@ class SunoLinkService:
         state = generate_opaque_token()
         verifier = generate_verifier()
         url = await self._oauth.authorization_url(
-            state=state, code_challenge=s256_challenge(verifier)
+            state=state,
+            code_challenge=s256_challenge(verifier),
+            scopes=self._generation_scopes() if generate else None,
         )
         await self._store.put_suno_link(
             state,
@@ -130,10 +148,13 @@ class SunoLinkService:
                 code_verifier=verifier,
                 binding_hash=binding_hash(binding),
                 return_to=return_to,
+                generate=generate,
             ),
             self._settings.oauth_flow_ttl_seconds,
         )
-        logger.info("suno_link.started", user_id=str(user_id), product_id=product.slug)
+        logger.info(
+            "suno_link.started", user_id=str(user_id), product_id=product.slug, generate=generate
+        )
         return url
 
     async def complete(
@@ -150,7 +171,7 @@ class SunoLinkService:
         try:
             flow = await self._flow(product, state, binding)
             return_to = flow.return_to
-            await self._connect(flow, product, code, error)
+            tokens = await self._connect(flow, product, code, error)
         except _Refused as refused:
             return self._failed(product, return_to, refused.code)
         except SunoError:
@@ -159,9 +180,11 @@ class SunoLinkService:
             # By type only: a message could quote anything the flow handled.
             logger.error("suno_link.callback_failed", exc_type=type(exc).__name__)  # noqa: TRY400
             return self._failed(product, return_to, SunoLinkErrorCode.INTERNAL_ERROR)
-        return LinkRedirect(
-            url=self._url(product, return_to, {"suno": "connected"}), connected=True
-        )
+        fragment = {"suno": "connected"}
+        if flow.generate and SUNO_SPEND_SCOPE not in granted_scopes(tokens.scope):
+            fragment["suno_generate"] = "denied"
+            logger.info("suno_link.generate_denied", product_id=product.slug)
+        return LinkRedirect(url=self._url(product, return_to, fragment), connected=True)
 
     # -- internals --------------------------------------------------------------------------
 
@@ -179,9 +202,15 @@ class SunoLinkService:
             raise _Refused(SunoLinkErrorCode.INVALID_STATE)
         return flow
 
+    def _generation_scopes(self) -> str:
+        """The import scopes plus the generation ones, each once, in that order."""
+        wanted = f"{self._settings.suno_scopes} {self._settings.suno_generate_scopes}"
+        return " ".join(dict.fromkeys(wanted.split()))
+
     async def _connect(
         self, flow: SunoLinkFlow, product: ProductConfig, code: str | None, error: str | None
-    ) -> None:
+    ) -> TokenSet:
+        """Exchange the code and store the grant; the tokens that became the link."""
         if error is not None:
             raise _Refused(SunoLinkErrorCode.ACCESS_DENIED)
         if not code:
@@ -195,10 +224,11 @@ class SunoLinkService:
             # the grant it replaced is being revoked.
             await self._accounts.revoke(DetachedGrant(ExternalProvider.SUNO, tokens.refresh))
             raise
+        return tokens
 
     async def _keep(self, flow: SunoLinkFlow, product: ProductConfig, tokens: TokenSet) -> None:
         """Store the grant as the user's link, or raise why it will not be stored."""
-        if not set((tokens.scope or "").split()) >= REQUIRED_SCOPES:
+        if not granted_scopes(tokens.scope) >= REQUIRED_SCOPES:
             raise _Refused(SunoLinkErrorCode.SCOPE_DENIED)
         try:
             await self._accounts.link(flow.user_id, product.slug, ExternalProvider.SUNO, tokens)
