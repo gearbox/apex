@@ -37,6 +37,7 @@ from src.studio.director.drafts import CastDraft, SceneDraft, ShotDraft, Storybo
 from src.studio.errors import (
     AudioHasNoTimeline,
     AudioInUseByRun,
+    DocumentIssue,
     StoryboardHasChildren,
     StoryboardIsCurrent,
     StoryboardLimitReached,
@@ -910,6 +911,33 @@ async def test_director_intake_refuses_bad_inputs_before_reserving(
                 audio_version_id=song.audio_id,
             ),
         )
+    assert await run_world.count_runs(actor) == 0
+    assert await run_world.balance(actor) == 10
+
+
+@pytest.mark.parametrize(
+    ("second_is_a_repeat", "expected"),
+    [(True, "duplicate_cast"), (False, "cast_member_not_found")],
+)
+async def test_director_intake_tells_a_repeated_cast_id_from_an_unknown_one(
+    run_world: RunWorld,
+    director_inputs: tuple[Actor, Song, TimelineOut],
+    second_is_a_repeat: bool,
+    expected: str,
+) -> None:
+    actor, song, timeline = director_inputs
+    member, _ = await _cast_member(run_world, actor, "Performer")
+    second = member if second_is_a_repeat else uuid4()
+
+    with pytest.raises(StudioDocumentInvalid) as error:
+        await run_world.submit(
+            actor, song.track_id, request=_director_request(song, timeline, (member, second))
+        )
+
+    assert (error.value.status_code, error.value.issues) == (
+        422,
+        (DocumentIssue("cast_member_ids[1]", expected),),
+    )
     assert await run_world.count_runs(actor) == 0
     assert await run_world.balance(actor) == 10
 

@@ -336,12 +336,16 @@ class StoryboardIntake:
         members = await StudioCastMemberRepository(context.session).get_many(
             set(requested), **owner
         )
-        available = {member.id for member in members}
+        known = {member.id for member in members}
         issues: list[DocumentIssue] = []
+        seen: set[UUID] = set()
         for index, member_id in enumerate(requested):
-            if member_id not in available:
-                issues.append(DocumentIssue(f"cast_member_ids[{index}]", CastMemberNotFound.code))
-            available.discard(member_id)
+            path = f"cast_member_ids[{index}]"
+            if member_id not in known:
+                issues.append(DocumentIssue(path, CastMemberNotFound.code))
+            elif member_id in seen:
+                issues.append(DocumentIssue(path, "duplicate_cast"))
+            seen.add(member_id)
         if issues:
             raise StudioDocumentInvalid(tuple(issues))
         return requested

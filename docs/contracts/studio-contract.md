@@ -1977,7 +1977,9 @@ interface StoryboardRunRequest {
 ```
 
 Omitting `cast_member_ids` or passing `null` selects the artist's linked performer, when available.
-An empty array selects no cast. Intake checks the audio, complete timeline, linked plan and
+An empty array selects no cast. A listed id that is not one of your cast members is
+`422 document_invalid` (`cast_member_ids[i]`, `cast_member_not_found`), and a member named a
+second time is `duplicate_cast` at that position. Intake checks the audio, complete timeline, linked plan and
 optional lyrics, cast and memory pins before reserving a token. Missing default audio or timeline
 returns `409 track_has_no_audio` or `409 audio_has_no_timeline`.
 
