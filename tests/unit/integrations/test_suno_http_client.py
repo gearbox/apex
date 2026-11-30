@@ -585,12 +585,12 @@ async def test_analysis_decodes(name: str) -> None:
 
 
 async def test_analysis_can_return_just_beats_while_processing() -> None:
-    data = fixture("analysis_processing")
-    data["beats"] = fixture("analysis_complete")["beats"]
-    analysis = await _json(data).client.get_analysis(_TOKEN, _SONG)
-    assert analysis.status == "processing"
+    """The beats bring the tempo and meter; the duration only arrives with the sections."""
+    suno = _json(fixture("analysis_beats_only"))
+    analysis = await suno.client.get_analysis(_TOKEN, _SONG)
+    assert (analysis.status, analysis.bpm, analysis.time_signature) == ("processing", 68.1, 4)
     assert len(analysis.beats) == 8
-    assert analysis.sections == ()
+    assert (analysis.sections, analysis.duration_s) == ((), None)
 
 
 async def test_analysis_rejects_an_unknown_status() -> None:

@@ -287,7 +287,7 @@ async def test_analysis_routes_share_one_asset_cache(
         "suno_analysis_unavailable",
     )
 
-    suno_fake.analysis = SunoAnalysis(status="complete", duration_s=62)
+    suno_fake.analysis = replace_dataclass(fixture_analysis("analysis_complete"), duration_s=62.0)
     wrong = await client.post(post, headers=headers)
     assert (wrong.status_code, wrong.json()["error"]) == (422, "suno_analysis_mismatch")
     assert (await client.get(path, headers=headers)).status_code == 404
@@ -336,7 +336,10 @@ async def test_analysis_routes_share_one_asset_cache(
             ).one()
         )
 
-    suno_fake.analysis = replace_dataclass(complete, status="processing", sections=())
+    # The duration arrives with the sections, so a read without them has neither.
+    suno_fake.analysis = replace_dataclass(
+        complete, status="processing", sections=(), duration_s=None
+    )
     partial = await client.post(post, headers=headers)
     assert (partial.status_code, partial.json()["partial"], partial.json()["sections"]) == (
         202,
@@ -448,7 +451,8 @@ async def test_analysis_network_call_has_no_request_transaction(
             assert not session.in_transaction()
 
         fake = FakeSunoClient(
-            on_call=verify, analysis=SunoAnalysis(status="complete", duration_s=60)
+            on_call=verify,
+            analysis=replace_dataclass(fixture_analysis("analysis_complete"), duration_s=60.0),
         )
         service = SunoAnalysisImportService(session, accounts=_Accounts(), suno=fake)
         result, created = await service.import_for_audio(audio.id, song.user.id, PRODUCT)
