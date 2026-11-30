@@ -21,28 +21,63 @@ from typing import TYPE_CHECKING, Final
 import httpx
 import structlog
 
+from src.core.host_suffixes import host_matches_suffixes
 from src.integrations.suno.errors import SunoUnavailable
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-__all__ = ["DOWNLOAD_DEADLINE_S", "SunoDownloadFetcher"]
+__all__ = [
+    "DOWNLOAD_DEADLINE_S",
+    "MAX_REDIRECTS",
+    "REDIRECT_STATUSES",
+    "SunoDownloadFetcher",
+    "UrlRefused",
+    "allowed_url",
+]
 
 logger = structlog.get_logger(__name__)
 
-_MAX_REDIRECTS: Final = 5
-_REDIRECT_STATUSES: Final = frozenset({301, 302, 303, 307, 308})
+MAX_REDIRECTS: Final = 5
+REDIRECT_STATUSES: Final = frozenset({301, 302, 303, 307, 308})
 DOWNLOAD_DEADLINE_S: Final = 300.0
 """Wall-clock budget of one fetch, redirects included: the client's timeout bounds each read,
 not a body that keeps trickling."""
 
 
-class _Refused(Exception):
+class UrlRefused(Exception):
     """Why a fetch stopped; ``reason`` is a fixed word, safe to log."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+def allowed_url(url: str, host_suffixes: tuple[str, ...]) -> httpx.URL:
+    """``url`` parsed, if a credential-free fetch may request it: ``https``, no user info, not an
+    IP address, and a host under one of ``host_suffixes`` (matched on a label boundary). Checked
+    on the first URL and on every redirect hop; the stream's redirects use the same rule.
+
+    Raises:
+        UrlRefused: The URL may not be requested.
+        httpx.InvalidURL: It is not a URL.
+    """
+    parsed = httpx.URL(url)
+    if parsed.scheme != "https":
+        raise UrlRefused("not_https")
+    if parsed.userinfo:
+        # httpx would turn it into a Basic Authorization header.
+        raise UrlRefused("userinfo")
+    host = parsed.host.rstrip(".").lower()
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        raise UrlRefused("ip_address_host")
+    if not host_matches_suffixes(host, host_suffixes):
+        raise UrlRefused("host_not_allowed")
+    return parsed
 
 
 class SunoDownloadFetcher:
@@ -76,7 +111,7 @@ class SunoDownloadFetcher:
         try:
             async with asyncio.timeout(self._deadline_s):
                 data = await self._follow(url, max_bytes)
-        except _Refused as exc:
+        except UrlRefused as exc:
             self._log_failure(exc.reason, started)
             raise SunoUnavailable from None
         except TimeoutError:
@@ -94,52 +129,33 @@ class SunoDownloadFetcher:
         return data
 
     async def _follow(self, url: str, max_bytes: int) -> bytes:
-        target = self._allowed(url)
-        for _ in range(_MAX_REDIRECTS + 1):
+        target = allowed_url(url, self._suffixes)
+        for _ in range(MAX_REDIRECTS + 1):
             # Identity: the byte budget must bound what is received, not what it inflates to.
             async with self._http.stream(
                 "GET", target, headers={"Accept": "*/*", "Accept-Encoding": "identity"}
             ) as response:
-                if response.status_code in _REDIRECT_STATUSES:
+                if response.status_code in REDIRECT_STATUSES:
                     location = response.headers.get("location")
                     if not location:
-                        raise _Refused("redirect_without_location")
-                    target = self._allowed(str(target.join(location)))
+                        raise UrlRefused("redirect_without_location")
+                    target = allowed_url(str(target.join(location)), self._suffixes)
                     continue
                 if response.status_code != httpx.codes.OK:
-                    raise _Refused(f"status_{response.status_code}")
+                    raise UrlRefused(f"status_{response.status_code}")
                 return await self._read(response, max_bytes)
-        raise _Refused("too_many_redirects")
-
-    def _allowed(self, url: str) -> httpx.URL:
-        """``url`` parsed, if it may be requested."""
-        parsed = httpx.URL(url)
-        if parsed.scheme != "https":
-            raise _Refused("not_https")
-        if parsed.userinfo:
-            # httpx would turn it into a Basic Authorization header.
-            raise _Refused("userinfo")
-        host = parsed.host.rstrip(".").lower()
-        try:
-            ipaddress.ip_address(host)
-        except ValueError:
-            pass
-        else:
-            raise _Refused("ip_address_host")
-        if not any(host == suffix or host.endswith(f".{suffix}") for suffix in self._suffixes):
-            raise _Refused("host_not_allowed")
-        return parsed
+        raise UrlRefused("too_many_redirects")
 
     @staticmethod
     async def _read(response: httpx.Response, max_bytes: int) -> bytes:
         declared = response.headers.get("content-length", "")
         if declared.isascii() and declared.isdigit() and int(declared) > max_bytes:
-            raise _Refused("too_large")
+            raise UrlRefused("too_large")
         body = bytearray()
         async for chunk in response.aiter_bytes():
             body += chunk
             if len(body) > max_bytes:
-                raise _Refused("too_large")
+                raise UrlRefused("too_large")
         return bytes(body)
 
     @staticmethod

@@ -1,8 +1,12 @@
 """The REST adapter: :class:`~src.integrations.suno.port.SunoClientPort` over ``/v0``.
 
 Errors are decided by the HTTP status and Suno's ``code`` / ``reason`` fields, never by message
-text (SL-8). Nothing is retried here: the one retry after a 401 belongs to the account service, and
-the download ``POST`` is never retried.
+text (SL-8). Nothing is retried here: the one retry after a 401 belongs to the account service,
+the download ``POST`` is never retried, and the retries of a creation belong to the generation
+worker, which sends the same body under the same idempotency key.
+
+The audio stream is the one answer whose body is not buffered: the token goes to Suno's API only,
+and a redirect is followed without it (``stream.py``) or not at all.
 
 Logs carry the event ``suno.call``, the path **template**, the status, the duration and our own
 error code. Never a song id, a title, a URL, a token or anything Suno answered.
@@ -12,6 +16,7 @@ from __future__ import annotations
 
 import re
 import time
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from enum import StrEnum
@@ -22,36 +27,50 @@ import httpx
 import msgspec
 import structlog
 
+from src.integrations.suno.download import REDIRECT_STATUSES
 from src.integrations.suno.errors import (
     DEFAULT_RATE_LIMIT_RETRY_AFTER_S,
     SunoAccessNotEnabled,
     SunoDownloadNotAllowed,
     SunoError,
+    SunoFeatureNotOnPlan,
+    SunoIdempotencyConflict,
     SunoInsufficientCredits,
     SunoRateLimited,
+    SunoRequestRefused,
     SunoSongNotFound,
     SunoUnauthorized,
     SunoUnavailable,
+    SunoVoiceNotFound,
 )
 from src.integrations.suno.port import (
     SongPage,
+    SunoAccount,
     SunoAlignment,
+    SunoCreation,
     SunoDownload,
     SunoSong,
+    SunoStream,
+    SunoVoice,
     SunoWord,
+    VoicePage,
 )
 from src.integrations.suno.wire import (
+    WireAccountUsage,
     WireAlignment,
+    WireCreation,
     WireDownload,
     WireErrorBody,
     WireLibraryPage,
     WireSong,
+    WireVoicePage,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import AsyncIterator, Mapping
 
-    from src.integrations.suno.port import DownloadFormat
+    from src.integrations.suno.port import DownloadFormat, SunoCreateBody, VoiceCollection
+    from src.integrations.suno.stream import SunoStreamFetcher
 
 __all__ = ["HttpSunoClient"]
 
@@ -63,8 +82,16 @@ _NOT_FOUND_MARKERS: Final = frozenset({"not_found", "invalid_asset"})
 _DOWNLOAD_REFUSED_MARKERS: Final = frozenset(
     {"plan_required", "no_permission", "feature_not_on_plan", "forbidden"}
 )
+_PLAN_MARKERS: Final = frozenset({"plan_required", "feature_not_on_plan"})
 _MAX_RETRY_AFTER_S: Final = 86_400
 _ERROR_PATH: Final = re.compile(r" - at `(\$[^`]*)`$")
+_CLIP_ID: Final = re.compile(r"\A[A-Za-z0-9-]{1,64}\Z")
+"""A song id Apex can store and import."""
+_SUNO_CODE: Final = re.compile(r"\A[a-z][a-z0-9_]{0,39}\Z")
+"""Suno's own machine code is passed on only when it looks like one."""
+_AUDIO_TYPE: Final = re.compile(r"\Aaudio/[a-z0-9.+-]{1,60}\Z")
+_CONTENT_RANGE: Final = re.compile(r"\Abytes \d{1,18}-\d{1,18}/(\d{1,18}|\*)\Z")
+_STREAMABLE_STATUSES: Final = frozenset({200, 206})
 
 
 class _Operation(StrEnum):
@@ -74,6 +101,10 @@ class _Operation(StrEnum):
     SONG = "song"
     ALIGNMENT = "alignment"
     DOWNLOAD = "download"
+    CREATE = "create"
+    ACCOUNT = "account"
+    VOICES = "voices"
+    STREAM = "stream"
 
 
 _TEMPLATES: Final[Mapping[_Operation, str]] = {
@@ -81,19 +112,39 @@ _TEMPLATES: Final[Mapping[_Operation, str]] = {
     _Operation.SONG: "/audio/{id}",
     _Operation.ALIGNMENT: "/audio/{id}/lyrics-alignment",
     _Operation.DOWNLOAD: "/audio/{id}/download",
+    _Operation.CREATE: "/audio",
+    _Operation.ACCOUNT: "/account/usage",
+    _Operation.VOICES: "/voices",
+    _Operation.STREAM: "/audio/{id}/stream",
 }
+# Reads of the account itself: a 403 means Suno has not enabled it for connected apps, and a 404
+# means the path changed, never that a song is missing.
+_ACCOUNT_READS: Final = frozenset({_Operation.LIBRARY, _Operation.ACCOUNT, _Operation.VOICES})
 
 
 class HttpSunoClient:
     """Suno's REST API ``/v0`` over one shared ``httpx`` client (the process owns and closes it)."""
 
-    def __init__(self, http: httpx.AsyncClient, *, base_url: str) -> None:
+    def __init__(
+        self,
+        http: httpx.AsyncClient,
+        *,
+        base_url: str,
+        stream_http: httpx.AsyncClient | None = None,
+        stream_redirects: SunoStreamFetcher | None = None,
+    ) -> None:
         """Args:
         http: From :func:`~src.integrations.suno.transport.build_suno_http_client`.
         base_url: ``SUNO_API_BASE_URL``, e.g. ``https://api.suno.com/v0``.
+        stream_http: A client for the audio streams, so that long-lived listeners never
+            exhaust the connections of the API calls; ``http`` when omitted.
+        stream_redirects: Follows a stream redirect without credentials; ``None`` (no
+            ``SUNO_STREAM_HOST_SUFFIXES``) refuses one.
         """
         self._http = http
         self._base_url = base_url.rstrip("/")
+        self._stream_http = stream_http or http
+        self._stream_redirects = stream_redirects
 
     async def list_songs(self, token: str, *, cursor: str | None, limit: int) -> SongPage:
         params: dict[str, str | int] = {"limit": limit}
@@ -141,25 +192,180 @@ class HttpSunoClient:
             url=wire.url if wire.status == "ok" else None,
             expires_at=wire.expires_at,
             format=wire.format,
+            credits_remaining=(
+                wire.credits_remaining if wire.status == "requires_credit" else None
+            ),
         )
+
+    async def create_song(
+        self, token: str, body: SunoCreateBody, *, idempotency_key: str
+    ) -> SunoCreation:
+        wire, headers = await self._call_with_headers(
+            token,
+            _Operation.CREATE,
+            WireCreation,
+            json=_creation_json(body),
+            extra_headers={"Idempotency-Key": idempotency_key},
+            sent_voice=body.voice_id is not None,
+        )
+        clip_ids = [wire.id] if wire.clip_ids is None else wire.clip_ids
+        if (
+            not clip_ids
+            or len(set(clip_ids)) != len(clip_ids)
+            or not all(_CLIP_ID.match(clip_id) for clip_id in clip_ids)
+        ):
+            self._refuse_shape(_Operation.CREATE, "$.clip_ids")
+        return SunoCreation(
+            id=wire.id,
+            clip_ids=tuple(clip_ids),
+            status=wire.status,
+            replayed=headers.get("idempotency-replayed", "").strip().lower() == "true",
+        )
+
+    async def get_account(self, token: str) -> SunoAccount:
+        wire = await self._call(token, _Operation.ACCOUNT, WireAccountUsage)
+        account = wire.suno_account
+        return SunoAccount(
+            plan_name=account.plan.name,
+            credits_remaining=account.credits_remaining,
+            download_credits_remaining=account.download_credits_remaining,
+            monthly_limit=account.monthly_limit,
+            allowed_models=tuple(wire.allowed_models),
+            features=frozenset(wire.features),
+        )
+
+    async def list_voices(
+        self,
+        token: str,
+        *,
+        collection: VoiceCollection,
+        cursor: str | None,
+        limit: int,
+        query: str | None,
+    ) -> VoicePage:
+        params: dict[str, str | int] = {"collection": collection, "limit": limit}
+        if cursor is not None:
+            params["cursor"] = cursor
+        if query is not None:
+            params["query"] = query
+        page = await self._call(token, _Operation.VOICES, WireVoicePage, params=params)
+        return VoicePage(
+            items=tuple(
+                SunoVoice(
+                    id=voice.id,
+                    name=voice.name,
+                    image_url=_https_only(voice.image_url),
+                    is_owned=voice.is_owned,
+                )
+                for voice in page.voices
+            ),
+            next_cursor=page.next_cursor or None,
+        )
+
+    @asynccontextmanager
+    async def open_stream(
+        self, token: str, song_id: str, *, range_header: str | None
+    ) -> AsyncIterator[SunoStream]:
+        response = await self._open_stream_response(token, song_id, range_header)
+        try:
+            yield _stream_of(response)
+        finally:
+            await response.aclose()
 
     # -- internals --------------------------------------------------------------------------
 
     def _song(self, wire: WireSong, operation: _Operation) -> SunoSong:
         if wire.status == "complete" and wire.metadata.duration is None:
             self._refuse_shape(operation, "$.metadata.duration")
-        image = wire.cover_image_url
         return SunoSong(
             id=wire.id,
             title=wire.title,
             status=wire.status,
             duration_s=wire.metadata.duration,
             created_at=wire.created_at,
-            image_url=image if image is not None and image.startswith("https://") else None,
+            image_url=_https_only(wire.cover_image_url),
             lyrics=wire.metadata.lyrics,
             style=wire.metadata.style,
             negative_style=wire.metadata.negative_style,
+            song_url=_https_only(wire.song_url),
         )
+
+    async def _open_stream_response(
+        self, token: str, song_id: str, range_header: str | None
+    ) -> httpx.Response:
+        """The open ``200`` / ``206`` audio answer of a stream; the caller closes it."""
+        template = _TEMPLATES[_Operation.STREAM]
+        path = template.replace("{id}", quote(song_id, safe=""))
+        # Identity: the length and the byte range must describe the bytes that are passed on.
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "audio/*",
+            "Accept-Encoding": "identity",
+        }
+        if range_header is not None:
+            headers["Range"] = range_header
+        started = time.monotonic()
+        try:
+            response = await self._stream_http.send(
+                self._stream_http.build_request("GET", f"{self._base_url}{path}", headers=headers),
+                stream=True,
+            )
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError):
+            error = SunoUnavailable()
+            self._log("GET", template, None, started, error)
+            raise error from None
+        try:
+            if response.status_code in REDIRECT_STATUSES:
+                response = await self._follow_redirect(response, range_header, started)
+            elif response.status_code not in _STREAMABLE_STATUSES:
+                await self._refuse_stream(response, started)
+            self._check_audio(response, started)
+        except BaseException:
+            await response.aclose()
+            raise
+        self._log("GET", template, response.status_code, started, None)
+        return response
+
+    async def _follow_redirect(
+        self, response: httpx.Response, range_header: str | None, started: float
+    ) -> httpx.Response:
+        """The audio behind a redirect, fetched **without the token**, or a refusal."""
+        template = _TEMPLATES[_Operation.STREAM]
+        location = response.headers.get("location")
+        status = response.status_code
+        origin = response.request.url
+        await response.aclose()
+        if self._stream_redirects is None or not location:
+            error = SunoUnavailable()
+            self._log("GET", template, status, started, error)
+            raise error
+        followed = await self._stream_redirects.follow(origin, location, range_header=range_header)
+        if followed.status_code not in _STREAMABLE_STATUSES:
+            # Never mapped like Suno's own answers: a media host's 401 says nothing of our token.
+            error = SunoUnavailable()
+            self._log("GET", template, followed.status_code, started, error)
+            await followed.aclose()
+            raise error
+        return followed
+
+    async def _refuse_stream(self, response: httpx.Response, started: float) -> NoReturn:
+        try:
+            await response.aread()
+        except (httpx.HTTPError, httpx.StreamError):
+            error: SunoError = SunoUnavailable()
+        else:
+            error = self._refusal(response, _Operation.STREAM)
+        self._log("GET", _TEMPLATES[_Operation.STREAM], response.status_code, started, error)
+        raise error
+
+    def _check_audio(self, response: httpx.Response, started: float) -> None:
+        """Only audio, unencoded, is passed on."""
+        template = _TEMPLATES[_Operation.STREAM]
+        encoding = response.headers.get("content-encoding", "identity").strip().lower()
+        if _media_type(response) is None or encoding != "identity":
+            error = SunoUnavailable()
+            self._log("GET", template, response.status_code, started, error)
+            raise error
 
     async def _call[T](
         self,
@@ -171,10 +377,29 @@ class HttpSunoClient:
         params: Mapping[str, str | int] | None = None,
         json: Mapping[str, object] | None = None,
     ) -> T:
+        answer, _ = await self._call_with_headers(
+            token, operation, answer_type, song_id=song_id, params=params, json=json
+        )
+        return answer
+
+    async def _call_with_headers[T](
+        self,
+        token: str,
+        operation: _Operation,
+        answer_type: type[T],
+        *,
+        song_id: str | None = None,
+        params: Mapping[str, str | int] | None = None,
+        json: Mapping[str, object] | None = None,
+        extra_headers: Mapping[str, str] | None = None,
+        sent_voice: bool = False,
+    ) -> tuple[T, httpx.Headers]:
         template = _TEMPLATES[operation]
         # The id is percent-encoded whole: it can never add a path segment or a query.
         path = template if song_id is None else template.replace("{id}", quote(song_id, safe=""))
         method = "GET" if json is None else "POST"
+        headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+        headers.update(extra_headers or {})
         started = time.monotonic()
         try:
             response = await self._http.request(
@@ -182,7 +407,7 @@ class HttpSunoClient:
                 f"{self._base_url}{path}",
                 params=None if params is None else dict(params),
                 json=None if json is None else dict(json),
-                headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+                headers=headers,
             )
         except (httpx.HTTPError, httpx.InvalidURL, ValueError):
             # ``from None``: the cause can quote the URL (a song id) or the header (the token).
@@ -191,7 +416,7 @@ class HttpSunoClient:
             raise error from None
 
         if not response.is_success:
-            refusal = self._refusal(response, operation)
+            refusal = self._refusal(response, operation, sent_voice=sent_voice)
             self._log(method, template, response.status_code, started, refusal)
             raise refusal
         try:
@@ -201,10 +426,12 @@ class HttpSunoClient:
             found = _ERROR_PATH.search(str(exc))
             self._refuse_shape(operation, found.group(1) if found else "$")
         self._log(method, template, response.status_code, started, None)
-        return answer
+        return answer, response.headers
 
     @staticmethod
-    def _refusal(response: httpx.Response, operation: _Operation) -> SunoError:
+    def _refusal(
+        response: httpx.Response, operation: _Operation, *, sent_voice: bool = False
+    ) -> SunoError:
         """The error for a non-2xx answer, from its status and its machine fields only."""
         status = response.status_code
         try:
@@ -221,15 +448,17 @@ class HttpSunoClient:
             return SunoUnavailable()
         if status == 402 or markers & _CREDIT_MARKERS:
             return SunoInsufficientCredits()
+        if operation is _Operation.CREATE:
+            return _creation_refusal(status, body, markers, sent_voice=sent_voice)
         if status == 403:
-            # Not observed yet: a refused library read is how an account without access shows.
-            if operation is _Operation.LIBRARY:
+            # Not observed yet: a refused account read is how an account without access shows.
+            if operation in _ACCOUNT_READS:
                 return SunoAccessNotEnabled()
             if operation is _Operation.DOWNLOAD and markers & _DOWNLOAD_REFUSED_MARKERS:
                 return SunoDownloadNotAllowed()
             return SunoUnavailable()
-        # A 404 on the library is a changed path, not a missing song.
-        if operation is not _Operation.LIBRARY and (status == 404 or markers & _NOT_FOUND_MARKERS):
+        # A 404 on an account read is a changed path, not a missing song.
+        if operation not in _ACCOUNT_READS and (status == 404 or markers & _NOT_FOUND_MARKERS):
             return SunoSongNotFound()
         return SunoUnavailable()
 
@@ -255,6 +484,88 @@ class HttpSunoClient:
             duration_ms=round((time.monotonic() - started) * 1000),
             error=None if error is None else error.code,
         )
+
+
+def _creation_refusal(
+    status: int, body: WireErrorBody, markers: set[str], *, sent_voice: bool
+) -> SunoError:
+    """A refused creation (after the shared 401 / 429 / 5xx / credit rules).
+
+    Only what a status or a recorded machine code decides is named. A ``400`` for an unknown model
+    or a voice that is not ready cannot be told from the tool definitions alone, so until a fixture
+    shows its code it is ``suno_request_refused``: honest, never a guess.
+    """
+    if status == 409:
+        return SunoIdempotencyConflict()
+    if status == 403 and markers & _PLAN_MARKERS:
+        return SunoFeatureNotOnPlan()
+    if status == 404:
+        # "An unknown voice is 404". Without a voice in the request, the path itself is wrong.
+        return SunoVoiceNotFound() if sent_voice else SunoUnavailable()
+    if status in (400, 403, 422):
+        code = body.code
+        return SunoRequestRefused(code if code and _SUNO_CODE.match(code) else None)
+    return SunoUnavailable()
+
+
+def _creation_json(body: SunoCreateBody) -> dict[str, object]:
+    """The request body in a fixed order, so a retry sends byte-identical input; every ``None``
+    is left out."""
+    fields: tuple[tuple[str, object], ...] = (
+        ("title", body.title),
+        ("style", body.style),
+        ("negative_style", body.negative_style),
+        ("lyrics", body.lyrics),
+        ("instrumental", body.instrumental),
+        ("model", body.model),
+        ("vocal_gender", body.vocal_gender),
+        ("voice_id", body.voice_id),
+    )
+    return {name: value for name, value in fields if value is not None}
+
+
+def _https_only(url: str | None) -> str | None:
+    """``url`` if the app may show or open it (a browser follows these)."""
+    return url if url is not None and url.startswith("https://") else None
+
+
+def _media_type(response: httpx.Response) -> str | None:
+    """The answer's ``audio/*`` media type, without parameters; ``None`` for anything else."""
+    value = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    return value if _AUDIO_TYPE.match(value) else None
+
+
+def _stream_of(response: httpx.Response) -> SunoStream:
+    """The open answer as the port's value. Only the headers that describe the bytes are taken."""
+    media_type = _media_type(response) or "application/octet-stream"  # checked on opening
+    length = response.headers.get("content-length", "")
+    content_range = response.headers.get("content-range", "")
+    accept_ranges = response.headers.get("accept-ranges", "").strip().lower()
+    return SunoStream(
+        status_code=response.status_code,
+        content_type=media_type,
+        content_length=int(length) if length.isascii() and length.isdigit() else None,
+        content_range=(
+            content_range
+            if response.status_code == 206 and _CONTENT_RANGE.match(content_range)
+            else None
+        ),
+        accept_ranges=accept_ranges if accept_ranges in ("bytes", "none") else None,
+        body=_chunks(response),
+    )
+
+
+async def _chunks(response: httpx.Response) -> AsyncIterator[bytes]:
+    """The body as it arrives (only identity encoding is admitted, so these are the bytes on the
+    wire). The client's read timeout bounds the wait for each chunk; there is no byte cap, because
+    nothing is buffered."""
+    try:
+        async for chunk in response.aiter_bytes():
+            yield chunk
+    except (httpx.HTTPError, httpx.StreamError) as exc:
+        # ``from None``: an httpx error can quote the URL.
+        logger.warning("suno.stream_interrupted", error=type(exc).__name__)
+        raise SunoUnavailable from None
 
 
 def _retry_after(header: str | None) -> int:

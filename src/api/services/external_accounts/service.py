@@ -29,7 +29,12 @@ from typing import TYPE_CHECKING, Final, Protocol
 import structlog
 
 from src.api.services.external_accounts.crypto import TokenCipherError, token_aad
-from src.api.services.external_accounts.errors import LinkRefused, NotConnected, ReauthRequired
+from src.api.services.external_accounts.errors import (
+    LinkRefused,
+    NotConnected,
+    ReauthRequired,
+    ScopeRequired,
+)
 from src.core.enums import ExternalLinkStatus, ExternalProvider
 from src.core.external_providers import ProviderInvalidGrantError, ProviderUnauthorizedError
 from src.db.repositories.external_account import ExternalAccountLinkRepository
@@ -52,6 +57,7 @@ __all__ = [
     "ExternalAccountService",
     "ExternalOAuthClient",
     "LinkStatus",
+    "granted_scopes",
 ]
 
 logger = structlog.get_logger(__name__)
@@ -76,6 +82,12 @@ class ExternalOAuthClient(Protocol):
         ...
 
 
+def granted_scopes(scopes: str | None) -> frozenset[str]:
+    """The scopes of an OAuth scope string (space-separated, RFC 6749 §3.3); the one reader of
+    such a string, so no caller splits one itself."""
+    return frozenset((scopes or "").split())
+
+
 @dataclass(frozen=True, slots=True)
 class LinkStatus:
     """A connection as the owner may see it: never a token."""
@@ -83,6 +95,11 @@ class LinkStatus:
     status: ExternalLinkStatus
     scopes: str
     connected_at: datetime
+
+    def has_scope(self, scope: str) -> bool:
+        """Whether the stored grant includes ``scope`` (it may still need a re-connect:
+        ``status``)."""
+        return scope in granted_scopes(self.scopes)
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,6 +193,24 @@ class ExternalAccountService:
             scopes=row.scopes,
             connected_at=row.created_at,
         )
+
+    async def require_scope(
+        self, user_id: UUID, product_id: str, provider: ExternalProvider, scope: str
+    ) -> None:
+        """Make sure a working connection includes ``scope``. A read: the provider is not called.
+
+        Raises:
+            NotConnected: Nothing is connected.
+            ReauthRequired: The grant is no longer accepted.
+            ScopeRequired: The grant does not include ``scope``.
+        """
+        link = await self.status(user_id, product_id, provider)
+        if link is None:
+            raise NotConnected(provider)
+        if link.status is ExternalLinkStatus.REAUTH_REQUIRED:
+            raise ReauthRequired(provider)
+        if not link.has_scope(scope):
+            raise ScopeRequired(provider, scope)
 
     async def unlink(self, user_id: UUID, product_id: str, provider: ExternalProvider) -> None:
         """Delete the link, then revoke its grant at the provider (best effort). Idempotent."""

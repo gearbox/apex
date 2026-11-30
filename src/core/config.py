@@ -22,7 +22,7 @@ from src.core.constants import (
     validate_dev_ref_is_route_safe,
 )
 from src.core.enums import GitHubAuthMode, StudioRunKind, WorkerMode
-from src.core.host_suffixes import is_host_suffix, parse_host_suffixes
+from src.core.host_suffixes import host_matches_suffixes, is_host_suffix, parse_host_suffixes
 from src.core.llm_models import (
     LlmModelEntry,
     LlmRegistryError,
@@ -33,6 +33,7 @@ from src.core.llm_models import (
 )
 from src.core.llm_tracing import TracingEnabledError, force_tracing_off
 from src.core.product_registry import PRODUCT_REGISTRY
+from src.core.suno_scopes import SUNO_SPEND_SCOPE
 from src.core.topup_pricing import build_tiers
 
 
@@ -60,6 +61,9 @@ _MIN_JWT_SECRET_BYTES = 32
 _EXTERNAL_TOKEN_KEY_BYTES = 32
 # external_account_links.key_id is VARCHAR(32).
 _EXTERNAL_KEY_ID_MAX = 32
+_SUNO_GENERATED_DOWNLOAD_HOST = "suno-data-uploads.s3.amazonaws.com"
+"""The host a generated song's download URL came from (recorded 2026-11-29): generation cannot
+work unless ``SUNO_DOWNLOAD_HOST_SUFFIXES`` admits it, so keeping a song is checked at boot."""
 
 
 def _empty_string_to_none(value: object) -> object:
@@ -1245,6 +1249,78 @@ class Settings(BaseSettings):
     )
     external_token_active_key: str = Field(
         default="", description="The EXTERNAL_TOKEN_KEYS id new tokens are encrypted with."
+    )
+
+    # -------------------------------------------------------------------------
+    # Suno generation (songs on the user's own Suno credits) - see docs/CONFIGURATION.md
+    # -------------------------------------------------------------------------
+    suno_generation_enabled: bool = Field(
+        default=False,
+        description=(
+            "Kill switch of Suno generation (env SUNO_GENERATION_ENABLED). Only has effect "
+            "together with SUNO_LINK_ENABLED and STUDIO_ENABLED; when off, every generation "
+            "route answers 404 and the generation worker does not run."
+        ),
+    )
+    suno_generate_scopes: str = Field(
+        default=SUNO_SPEND_SCOPE,
+        description=(
+            "Scopes added to SUNO_SCOPES when a user connects with generation (they must include "
+            "credits:spend). Only such a request asks for them."
+        ),
+    )
+    suno_generations_per_user_per_hour: int = Field(
+        default=20,
+        ge=1,
+        description=(
+            "Generations one user may have accepted per rolling hour, counted in the database "
+            "from the studio usage ledger (429 suno_generation_limit)."
+        ),
+    )
+    suno_generations_active_per_user: int = Field(
+        default=3,
+        ge=1,
+        description="Queued plus submitted generations one user may have (409 suno_generation_busy).",
+    )
+    suno_generation_worker_in_process: bool = Field(
+        default=True,
+        description=(
+            "Run the generation worker in the API process. Turn off only when a standalone "
+            "worker (python -m src.workers.suno_generation) runs: nothing else submits."
+        ),
+    )
+    suno_generation_poll_interval_seconds: float = Field(
+        default=3.0,
+        gt=0,
+        description="The worker's tick, and how often a submitted generation is polled.",
+    )
+    suno_generation_batch_size: int = Field(
+        default=20,
+        ge=1,
+        description="Generations claimed per phase (submit, poll) per tick, processed together.",
+    )
+    suno_generation_submit_deadline_seconds: int = Field(
+        default=600,
+        ge=60,
+        lt=86_400,
+        description=(
+            "A submit is retried only this long after the request was accepted. It must stay "
+            "below the 24 hours Suno keeps an idempotency key, or a late retry would pay for a "
+            "second generation."
+        ),
+    )
+    suno_generation_deadline_seconds: int = Field(
+        default=900,
+        ge=120,
+        description="A submitted generation whose songs have not settled this long after the "
+        "submit fails suno_generation_timeout.",
+    )
+    suno_stream_host_suffixes: str = Field(
+        default="",
+        description=(
+            "Host suffixes a redirect of Suno's audio stream may name; it is then followed "
+            "without the user's token. Empty: a redirect is suno_unavailable."
+        ),
     )
 
     # -------------------------------------------------------------------------
@@ -2558,6 +2634,39 @@ class Settings(BaseSettings):
         return ring
 
     @model_validator(mode="after")
+    def validate_suno_generation(self) -> "Settings":
+        """Fail loud on a generation configuration that could not work.
+
+        Checked only when generation is served (``SUNO_GENERATION_ENABLED`` and the Suno link),
+        so a disabled feature never blocks boot; the link's own settings were checked first.
+        Messages name the setting and never a value.
+        """
+        if not self.suno_generation_active:
+            return self
+        if not host_matches_suffixes(
+            _SUNO_GENERATED_DOWNLOAD_HOST,
+            parse_host_suffixes(self.suno_download_host_suffixes),
+        ):
+            raise ValueError(
+                "suno_download_host_suffixes must cover "
+                f"{_SUNO_GENERATED_DOWNLOAD_HOST}, the host of a generated song's download, "
+                "when suno_generation_enabled is on"
+            )
+        if SUNO_SPEND_SCOPE not in self.suno_generate_scopes.split():
+            raise ValueError(
+                f"suno_generate_scopes must include {SUNO_SPEND_SCOPE} when "
+                "suno_generation_enabled is on"
+            )
+        if not all(
+            is_host_suffix(suffix) for suffix in parse_host_suffixes(self.suno_stream_host_suffixes)
+        ):
+            raise ValueError(
+                "suno_stream_host_suffixes must list host names of at least two labels "
+                "(no scheme, port, path or wildcard)"
+            )
+        return self
+
+    @model_validator(mode="after")
     def validate_billing_pricing_tiers(self) -> "Settings":
         """Fail loud on a malformed top-up pricing config.
 
@@ -2678,6 +2787,11 @@ class Settings(BaseSettings):
         The routes also need the product's ``studio`` feature, which the studio guard checks.
         """
         return self.studio_enabled and self.suno_link_enabled
+
+    @property
+    def suno_generation_active(self) -> bool:
+        """Whether Suno generation is served: its switch on top of the Suno link's."""
+        return self.suno_generation_enabled and self.suno_link_active
 
     @property
     def studio_chat_model_key_default(self) -> str:

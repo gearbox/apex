@@ -24,11 +24,14 @@ __all__ = [
     "SunoDownloadNotAllowed",
     "SunoDownloadRequiresCredit",
     "SunoError",
+    "SunoFeatureNotOnPlan",
+    "SunoIdempotencyConflict",
     "SunoImportLimit",
     "SunoInsufficientCredits",
     "SunoInvalidGrant",
     "SunoProcessing",
     "SunoRateLimited",
+    "SunoRequestRefused",
     "SunoSongHasNoLyrics",
     "SunoSongNotFound",
     "SunoSongNotReady",
@@ -37,6 +40,7 @@ __all__ = [
     "SunoTimingUnmatched",
     "SunoUnauthorized",
     "SunoUnavailable",
+    "SunoVoiceNotFound",
 ]
 
 PROCESSING_RETRY_AFTER_S = 10
@@ -44,6 +48,7 @@ TIMING_RETRY_AFTER_S = 30
 IMPORT_LIMIT_RETRY_AFTER_S = 3600
 DEFAULT_RATE_LIMIT_RETRY_AFTER_S = 60
 CONFIRM_CREDIT_FIELD = "confirm_download_credit"
+DOWNLOAD_CREDITS_FIELD = "download_credits_remaining"
 
 
 class SunoError(ExternalProviderError):
@@ -104,6 +109,49 @@ class SunoRateLimited(SunoError):
     message = "Suno is limiting requests; try again later."
 
 
+# --- generation --------------------------------------------------------------------------------
+#
+# Raised only by a creation, which only the generation worker makes: it stores the ``code`` as the
+# generation's ``error_code``. Two codes of ``SunoGenerationErrorCode`` have no class yet,
+# ``suno_model_not_allowed`` and ``suno_voice_not_ready``: Suno answers both with a ``400`` whose
+# machine code has not been recorded, so until a fixture shows it such an answer is
+# ``suno_request_refused``.
+
+
+class SunoFeatureNotOnPlan(SunoError):
+    code = "suno_feature_not_on_plan"
+    status_code = 403
+    message = "The Suno plan does not include a feature this request uses."
+
+
+class SunoVoiceNotFound(SunoError):
+    code = "suno_voice_not_found"
+    status_code = 404
+    message = "Suno does not know that voice."
+
+
+class SunoRequestRefused(SunoError):
+    """A refusal Apex has no more specific name for. ``detail.suno_code`` carries Suno's machine
+    code when it looks like one (the adapter checks)."""
+
+    code = "suno_request_refused"
+    status_code = 422
+    message = "Suno refused the request."
+
+    def __init__(self, suno_code: str | None = None) -> None:
+        super().__init__(detail=None if suno_code is None else {"suno_code": suno_code})
+        self.suno_code = suno_code
+
+
+class SunoIdempotencyConflict(SunoError):
+    """Suno says the idempotency key was already used with other input. The request body is frozen
+    when a generation is accepted (SG-10), so this is a bug of Apex, and is reported as one."""
+
+    code = "internal_error"
+    status_code = 500
+    message = "Suno refused a repeated request."
+
+
 # --- the import flow ---------------------------------------------------------------------------
 
 
@@ -121,14 +169,18 @@ class SunoSongHasNoLyrics(SunoError):
 
 class SunoDownloadRequiresCredit(SunoError):
     """Downloading would spend one of the user's Suno download credits: ask, then send the same
-    request again with ``detail.confirm_field`` set to ``true``."""
+    request again with ``detail.confirm_field`` set to ``true``. ``detail`` also carries
+    ``download_credits_remaining`` when Suno said how many are left."""
 
     code = "suno_download_requires_credit"
     status_code = 409
     message = "Downloading this song spends a Suno download credit; confirm to continue."
 
-    def __init__(self) -> None:
-        super().__init__(detail={"confirm_field": CONFIRM_CREDIT_FIELD})
+    def __init__(self, download_credits_remaining: int | None = None) -> None:
+        detail: dict[str, object] = {"confirm_field": CONFIRM_CREDIT_FIELD}
+        if download_credits_remaining is not None:
+            detail[DOWNLOAD_CREDITS_FIELD] = download_credits_remaining
+        super().__init__(detail=detail)
 
 
 class SunoProcessing(SunoError):

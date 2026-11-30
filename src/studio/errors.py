@@ -11,7 +11,7 @@ nothing here can leak content into logs or error bodies.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, ClassVar, Literal
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -75,6 +75,15 @@ __all__ = [
     "StudioDocumentSchemaError",
     "StudioError",
     "StudioNotFound",
+    "SunoFieldsOverLimit",
+    "SunoGenerationBusy",
+    "SunoGenerationInProgress",
+    "SunoGenerationLimit",
+    "SunoLyricsRequired",
+    "SunoSongLimitReached",
+    "SunoSongPending",
+    "SunoVocalsOnInstrumental",
+    "SunoVoiceAndVocalGender",
     "TimelineHasChildren",
     "TimelineIsCurrent",
     "TimelineLimitReached",
@@ -115,6 +124,8 @@ class StudioError(Exception):
     code: ClassVar[str] = "studio_error"
     status_code: ClassVar[int] = 400
     message: ClassVar[str] = "Studio request failed."
+    retry_after: ClassVar[int | None] = None
+    """Seconds for the ``Retry-After`` header; ``None`` sends none."""
 
     def __init__(self, detail: dict[str, object] | None = None) -> None:
         super().__init__(self.code)
@@ -741,6 +752,98 @@ class VersionIsLyricsBase(StudioError):
 
     def __init__(self, count: int) -> None:
         super().__init__({"count": count})
+
+
+# --- Suno generation (S2b) --------------------------------------------------------------------
+#
+# The request side raises these; it never imports the Suno adapter. Failures of a generation after
+# it was accepted are not errors of a request: they are the generation's ``error_code``.
+
+
+class SunoGenerationLimit(StudioError):
+    """Too many generations were accepted in the last hour (the usage ledger, so deleting
+    nothing gives the allowance back)."""
+
+    code = "suno_generation_limit"
+    status_code = 429
+    message = "Too many songs were generated recently; try again later."
+    retry_after = 3600
+
+
+class SunoGenerationBusy(StudioError):
+    code = "suno_generation_busy"
+    status_code = 409
+    message = "Wait for a generation in progress to finish first."
+
+
+class SunoSongLimitReached(StudioError):
+    """A track holds at most ``limit`` song versions (dismiss some); ``detail`` is
+    ``{"limit": n}``."""
+
+    code = "suno_song_limit_reached"
+    status_code = 409
+    message = "The track has the maximum number of generated songs; dismiss some first."
+
+    def __init__(self, limit: int) -> None:
+        super().__init__({"limit": limit})
+
+
+class SunoFieldsOverLimit(StudioError):
+    """Suno would refuse the request: ``detail.fields`` names every Suno field of the export
+    (``style``, ``exclude``, ``lyrics``) that is over its limit."""
+
+    code = "suno_fields_over_limit"
+    status_code = 422
+    message = "Some fields are longer than Suno takes."
+
+    def __init__(self, fields: list[str]) -> None:
+        super().__init__({"fields": fields})
+
+
+class SunoLyricsRequired(StudioError):
+    code = "suno_lyrics_required"
+    status_code = 422
+    message = "A song that is not instrumental needs lyrics."
+
+
+class SunoVoiceAndVocalGender(StudioError):
+    """Suno takes one of the two: send ``voice_id: null`` to use a gender with an artist that has
+    a default voice."""
+
+    code = "suno_voice_and_vocal_gender"
+    status_code = 422
+    message = "Choose a voice or a vocal gender, not both."
+
+
+class SunoVocalsOnInstrumental(StudioError):
+    """Vocals asked of an instrumental plan: a voice, which Suno sings whenever it is given one,
+    overriding ``instrumental``, or a vocal gender, whose effect on an instrumental is not
+    recorded. Either is refused rather than paid for; ``detail`` is
+    ``{"field": "voice_id" | "vocal_gender"}``."""
+
+    code = "suno_vocals_on_instrumental"
+    status_code = 422
+    message = "An instrumental song takes no vocals."
+
+    def __init__(self, field: Literal["voice_id", "vocal_gender"]) -> None:
+        super().__init__({"field": field})
+
+
+class SunoSongPending(StudioError):
+    """The song's generation is still being worked on: dismiss it when it has finished."""
+
+    code = "suno_song_pending"
+    status_code = 409
+    message = "The song is still being generated."
+
+
+class SunoGenerationInProgress(StudioError):
+    """The track has a ``queued`` or ``submitted`` generation, so it cannot be deleted: the
+    cascade would remove the songs Suno is making, or has made, on the user's credits."""
+
+    code = "suno_generation_in_progress"
+    status_code = 409
+    message = "The track has a Suno generation in progress."
 
 
 # --- 500-class (never a StudioError: must reach the global handler and be logged loudly) ------

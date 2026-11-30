@@ -1039,6 +1039,82 @@ class SunoLinkErrorCode(StrEnum):
     INTERNAL_ERROR = "internal_error"
 
 
+class SunoGenerationStatus(StrEnum):
+    """A Suno generation job (CHECK on ``studio_suno_generations.status``):
+    ``queued → submitted → succeeded | failed``, or ``queued → failed``."""
+
+    QUEUED = "queued"
+    """Accepted by Apex; not yet accepted by Suno."""
+    SUBMITTED = "submitted"
+    """Suno accepted it and made its songs; Apex polls until they settle."""
+    SUCCEEDED = "succeeded"
+    """Every song settled and at least one is complete."""
+    FAILED = "failed"
+    """It ended without a complete song; ``error_code`` says why. Songs already made stay."""
+
+    @classmethod
+    def active(cls) -> tuple[SunoGenerationStatus, ...]:
+        """Statuses the worker still acts on (the per-user active cap counts these)."""
+        return (cls.QUEUED, cls.SUBMITTED)
+
+
+class SunoSongStatus(StrEnum):
+    """One song of a generation (CHECK on ``studio_suno_songs.status``)."""
+
+    PENDING = "pending"
+    """Suno has not started producing audio (``submitted`` or ``queued`` at Suno)."""
+    STREAMING = "streaming"
+    """Suno is producing it; it can already be listened to."""
+    COMPLETE = "complete"
+    ERROR = "error"
+
+    @classmethod
+    def settled(cls) -> tuple[SunoSongStatus, ...]:
+        """Statuses a song never leaves: the worker stops polling it."""
+        return (cls.COMPLETE, cls.ERROR)
+
+    @classmethod
+    def streamable(cls) -> tuple[SunoSongStatus, ...]:
+        """Statuses in which the stream proxy serves the song."""
+        return (cls.STREAMING, cls.COMPLETE)
+
+
+class SunoVoiceSource(StrEnum):
+    """Where a generation's voice came from (CHECK on ``studio_suno_generations.voice_source``)."""
+
+    ARTIST = "artist"
+    """The project artist's default voice (the request named none)."""
+    REQUEST = "request"
+    NONE = "none"
+    """No voice was sent."""
+
+
+class SunoGenerationErrorCode(StrEnum):
+    """Every ``error_code`` the Suno generation worker writes (contract §18 lists them all).
+
+    ``suno_model_not_allowed`` and ``suno_voice_not_ready`` are reserved: Suno answers both with a
+    ``400`` whose machine code has not been recorded yet, so until a recorded fixture shows it
+    such a refusal is the honest ``suno_request_refused``.
+    """
+
+    INSUFFICIENT_CREDITS = "suno_insufficient_credits"
+    FEATURE_NOT_ON_PLAN = "suno_feature_not_on_plan"
+    MODEL_NOT_ALLOWED = "suno_model_not_allowed"
+    VOICE_NOT_FOUND = "suno_voice_not_found"
+    VOICE_NOT_READY = "suno_voice_not_ready"
+    REQUEST_REFUSED = "suno_request_refused"
+    RATE_LIMITED = "suno_rate_limited"
+    UNAVAILABLE = "suno_unavailable"
+    REAUTH_REQUIRED = "suno_reauth_required"
+    NOT_CONNECTED = "suno_not_connected"
+    SCOPE_REQUIRED = "suno_scope_required"
+    GENERATION_FAILED = "suno_generation_failed"
+    """Every song ended ``error``."""
+    GENERATION_TIMEOUT = "suno_generation_timeout"
+    """Not submitted before the submit deadline, or not settled before the generation deadline."""
+    INTERNAL_ERROR = "internal_error"
+
+
 # ---------------------------------------------------------------------------
 # Media Project Studio (src/studio) — values are wire-stable and CHECK-constrained
 # ---------------------------------------------------------------------------
@@ -1206,19 +1282,26 @@ class StudioMemoryDraftStatus(StrEnum):
 class StudioUsageKind(StrEnum):
     """What one row of the studio's usage ledger accounts for (hourly limits, S1-P2c R2).
 
-    One member per kind of accepted job that is limited per hour: the priced LLM jobs and the Suno
-    song imports (SL-8). The CHECK on ``studio_usage.kind`` is generated from this enum.
+    One member per kind of accepted job that is limited per hour: the priced LLM jobs, the Suno
+    song imports (SL-8) and the Suno generations (SG-9). The CHECK on ``studio_usage.kind`` is
+    generated from this enum.
     """
 
     CHAT_MESSAGE = "chat_message"
     MEMORY_DRAFT = "memory_draft"
     RUN = "run"
     SUNO_IMPORT = "suno_import"
+    SUNO_GENERATION = "suno_generation"
 
     @classmethod
     def suno_imports(cls) -> tuple[StudioUsageKind, ...]:
         """The kinds that count towards ``SUNO_IMPORTS_PER_USER_PER_HOUR``."""
         return (cls.SUNO_IMPORT,)
+
+    @classmethod
+    def suno_generations(cls) -> tuple[StudioUsageKind, ...]:
+        """The kinds that count towards ``SUNO_GENERATIONS_PER_USER_PER_HOUR``."""
+        return (cls.SUNO_GENERATION,)
 
     @classmethod
     def chat(cls) -> tuple[StudioUsageKind, ...]:

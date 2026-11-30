@@ -14,10 +14,19 @@ Where the shapes come from (Suno publishes none):
   has none, so it is the one optional text field;
 * aligned words: ``{word, start_s, end_s, success, p_align}``, as the locked decisions record them
   from the spike (SL-6);
-* the download's ``processing`` and ``requires_credit`` answers were never observed, so only their
-  ``status`` is read.
+* the download's ``processing`` answer was never observed, so only its ``status`` is read;
+* recorded 2026-11-29 via the tool layer (the JSON the REST API answers behind Suno's MCP tools,
+  S2b): the account usage, the voices page, the download's ``requires_credit`` (its
+  ``credits_remaining``) and ``ok`` answers, and a clip while ``streaming`` (``song_url``; no
+  ``duration`` yet);
+* **from Suno's tool definitions, proven by the paid live test**
+  (``tests/live/test_suno_generation_live.py``): the creation path ``POST /audio``, its
+  ``Idempotency-Key`` header and ``Idempotency-Replayed`` answer header, the creation answer (the
+  recorded tool answer ``{clip_ids, created_at, id, status}``), and the ``/audio/{id}/stream``
+  route.
 
-The opt-in live test (``tests/live/test_suno_live.py``) is what checks all of this against Suno.
+The opt-in live tests (``tests/live/test_suno_live.py``, ``test_suno_generation_live.py``) are what
+check all of this against Suno.
 """
 
 from __future__ import annotations
@@ -28,12 +37,18 @@ from typing import Annotated, Literal
 from msgspec import Meta, Struct
 
 __all__ = [
+    "WireAccountPlan",
+    "WireAccountUsage",
     "WireAlignment",
+    "WireCreation",
     "WireDownload",
     "WireErrorBody",
     "WireLibraryPage",
     "WireSong",
     "WireSongMetadata",
+    "WireSunoAccount",
+    "WireVoice",
+    "WireVoicePage",
     "WireWord",
 ]
 
@@ -55,6 +70,8 @@ class WireSong(Struct, frozen=True, kw_only=True):
     created_at: Timestamp
     metadata: WireSongMetadata
     cover_image_url: str | None = None
+    song_url: str | None = None
+    """The song's page on suno.com (recorded 2026-11-29 on a clip while ``streaming``)."""
 
 
 class WireLibraryPage(Struct, frozen=True, kw_only=True):
@@ -81,6 +98,56 @@ class WireDownload(Struct, frozen=True, kw_only=True):
     expires_at: Timestamp | None = None
     format: str | None = None
     """``url``, ``expires_at`` and ``format`` are required when ``status`` is ``ok``."""
+    credits_remaining: int | None = None
+    """The remaining download credits, with ``requires_credit`` (recorded 2026-11-29)."""
+
+
+class WireCreation(Struct, frozen=True, kw_only=True):
+    """``POST /audio``: the tool layer's ``{clip_ids, created_at, id, status}``; the REST path and
+    the ``Idempotency-Key`` header are from the tool definition, proven by the paid live test."""
+
+    id: Annotated[str, Meta(min_length=1)]
+    status: str
+    clip_ids: list[str] | None = None
+    """Absent: the answer is the one clip ``id``."""
+
+
+class WireAccountPlan(Struct, frozen=True, kw_only=True):
+    name: str
+
+
+class WireSunoAccount(Struct, frozen=True, kw_only=True):
+    """``suno_account`` of the account usage (recorded 2026-11-29)."""
+
+    plan: WireAccountPlan
+    credits_remaining: int
+    download_credits_remaining: int
+    monthly_limit: int
+
+
+class WireAccountUsage(Struct, frozen=True, kw_only=True):
+    """``GET /account/usage`` (recorded 2026-11-29 via the tool layer)."""
+
+    allowed_models: list[str]
+    features: list[str]
+    suno_account: WireSunoAccount
+
+
+class WireVoice(Struct, frozen=True, kw_only=True):
+    """One item of ``GET /voices`` (recorded 2026-11-29 via the tool layer)."""
+
+    id: Annotated[str, Meta(min_length=1)]
+    name: str
+    is_owned: bool
+    image_url: str | None = None
+
+
+class WireVoicePage(Struct, frozen=True, kw_only=True):
+    """``GET /voices``: the list key is ``voices`` (not ``items``), and the last page has no
+    ``next_cursor`` (recorded 2026-11-29 via the tool layer)."""
+
+    voices: list[WireVoice]
+    next_cursor: str | None = None
 
 
 class WireErrorBody(Struct, frozen=True, kw_only=True):

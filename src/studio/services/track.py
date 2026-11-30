@@ -13,6 +13,7 @@ from src.db.repositories.studio import (
     StudioRunRepository,
     StudioTrackRepository,
 )
+from src.db.repositories.studio_suno import StudioSunoRepository
 from src.db.repositories.studio_track_audio import StudioTrackAudioRepository
 from src.studio.constraints import collect_text_issues
 from src.studio.errors import (
@@ -20,6 +21,7 @@ from src.studio.errors import (
     RunInProgress,
     StudioDocumentInvalid,
     StudioNotFound,
+    SunoGenerationInProgress,
     TrackLimitReached,
     TrackOrderMismatch,
 )
@@ -73,6 +75,7 @@ class TrackService:
         self._profiles = StudioProjectRepository(session)
         self._tracks = StudioTrackRepository(session)
         self._runs = StudioRunRepository(session)
+        self._generations = StudioSunoRepository(session)
         self._audio = StudioTrackAudioRepository(session)
 
     async def create(
@@ -210,7 +213,9 @@ class TrackService:
         return track_out(updated)
 
     async def delete(self, track_id: UUID, user_id: UUID, product_id: str) -> None:
-        """Delete a track and (by cascade) all its versions, audio versions and finished runs.
+        """Delete a track and (by cascade) all its versions, audio versions, finished runs and
+        finished Suno generations with their song versions (the songs stay in the user's Suno
+        library).
 
         Positions of the others are kept. The holds the audio versions took are opaque to the
         database (no foreign key from a hold to the studio), so they are released explicitly,
@@ -220,6 +225,7 @@ class TrackService:
         Raises:
             StudioNotFound: No such track for the caller.
             RunInProgress: The track has a queued or running run.
+            SunoGenerationInProgress: The track has a queued or submitted Suno generation.
         """
         # Lock order is always profile -> track, so a delete cannot interleave with a reorder.
         track = await self._tracks.get(track_id, user_id=user_id, product_id=product_id)
@@ -233,6 +239,10 @@ class TrackService:
         # Submit needs this track's lock too, so no run can become active after this check.
         if await self._runs.has_active_for_track(track_id):
             raise RunInProgress
+        # A cascade would delete songs Suno is making, or has made, on the user's credits. A
+        # submit needs this track's lock too, and the worker only moves active rows on.
+        if await self._generations.has_active_for_track(track_id):
+            raise SunoGenerationInProgress
         # Taken under the track lock, which every attach needs too: no hold can appear after this.
         hold_ids = await self._audio.hold_ids_of_track(track_id)
         await self._tracks.delete(track_id, user_id=user_id, product_id=product_id)

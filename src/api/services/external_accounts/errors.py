@@ -15,7 +15,13 @@ from src.core.external_providers import ExternalProviderError
 if TYPE_CHECKING:
     from src.core.enums import ExternalProvider
 
-__all__ = ["ExternalAccountError", "LinkRefused", "NotConnected", "ReauthRequired"]
+__all__ = [
+    "ExternalAccountError",
+    "LinkRefused",
+    "NotConnected",
+    "ReauthRequired",
+    "ScopeRequired",
+]
 
 
 class ExternalAccountError(ExternalProviderError):
@@ -42,6 +48,18 @@ class ReauthRequired(ExternalAccountError):
 
     suffix = "reauth_required"
     message = "The connection has expired; connect the account again."
+
+
+class ScopeRequired(ExternalAccountError):
+    """The connection lacks a permission this action needs: the user connects again and grants it.
+    ``detail.scope`` names it."""
+
+    suffix = "scope_required"
+    message = "The connection does not allow this; connect the account again and allow it."
+
+    def __init__(self, provider: ExternalProvider, scope: str) -> None:
+        super().__init__(provider)
+        self.detail = {"scope": scope}
 
 
 class LinkRefused(ExternalAccountError):

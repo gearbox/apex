@@ -96,6 +96,11 @@ from src.api.services.session_termination import (
 )
 from src.api.services.sse_ticket import SSETicketService
 from src.api.services.storage import R2StorageService, R2StorageSettings, StorageError
+from src.api.services.suno_generation.keep import SunoSongKeepService
+from src.api.services.suno_generation.processor import SunoGenerationProcessor
+from src.api.services.suno_generation.queries import SunoGenerationQueries
+from src.api.services.suno_generation.stream import SunoSongStreamService
+from src.api.services.suno_generation.submit import SunoGenerationService
 from src.api.services.suno_import import SunoSongImportService
 from src.api.services.telegram.sender import HttpxTelegramSender
 from src.api.services.token_revocation import TokenRevocationService
@@ -142,6 +147,7 @@ from src.studio.services.project import StudioProjectService
 from src.studio.services.project_deletion_guard import StudioProjectDeletionGuard
 from src.studio.services.run import StudioRunService
 from src.studio.services.run_events import StudioRunEvents
+from src.studio.services.suno_generation_events import SunoGenerationEvents
 from src.studio.services.timeline import TimelineService
 from src.studio.services.track import TrackService
 from src.studio.services.track_audio import TrackAudioService
@@ -152,6 +158,7 @@ from src.workers.payment_currency_sync import PaymentCurrencySyncWorker
 from src.workers.push_dispatcher import PushDispatcher
 from src.workers.studio_chat import StudioChatSweepWorker
 from src.workers.studio_run import StudioRunWorker
+from src.workers.suno_generation import SunoGenerationWorker
 from src.workers.telegram_dispatcher import TelegramDispatcher
 from src.workers.telegram_link_poller import TelegramLinkPoller
 from src.workers.token_cleanup import TokenCleanupWorker
@@ -221,6 +228,8 @@ class ServiceContainer:
     # worker fails and refunds the ones whose task died with its process.
     studio_chat_supervisor: ChatTaskSupervisor | None = None
     studio_chat_sweep_worker: StudioChatSweepWorker | None = None
+    # Suno generation (only when generation is served, and workers run here)
+    suno_generation_worker: SunoGenerationWorker | None = None
     content_retention_worker: ContentRetentionWorker | None = None
     media_ingestor: MediaIngestService | None = None
     provider_video_ingestor: MediaIngestService | None = None
@@ -885,6 +894,40 @@ def get_suno_song_import_service(
     )
 
 
+def get_suno_generation_queries(session: AsyncSession) -> SunoGenerationQueries:
+    """Provide the Suno generation reads per-request."""
+    return SunoGenerationQueries(session)
+
+
+def get_suno_generation_service(session: AsyncSession, settings: Settings) -> SunoGenerationService:
+    """Provide the Suno generation request side per-request (commit-free; the route commits,
+    then publishes). Only reachable behind ``suno_generation_guard``, so the Suno stack exists.
+    """
+    return SunoGenerationService(
+        session,
+        accounts=suno_wiring.get_suno_stack().accounts,
+        export=get_studio_export_service(session),
+        queries=get_suno_generation_queries(session),
+        settings=settings,
+        events=SunoGenerationEvents(_services.event_bus),
+    )
+
+
+def get_suno_song_keep_service(
+    session: AsyncSession, user_content: UserContentService, settings: Settings
+) -> SunoSongKeepService:
+    """Provide keeping a generated song per-request: the Suno import, on the same session."""
+    return SunoSongKeepService(
+        session, imports=get_suno_song_import_service(session, user_content, settings)
+    )
+
+
+def get_suno_song_stream_service(session: AsyncSession) -> SunoSongStreamService:
+    """Provide the Suno song stream proxy per-request (behind ``suno_generation_guard``)."""
+    stack = suno_wiring.get_suno_stack()
+    return SunoSongStreamService(session, accounts=stack.accounts, suno=stack.client)
+
+
 def get_studio_run_service(session: AsyncSession, settings: Settings) -> StudioRunService:
     """Provide the studio StudioRunService per-request (commit-free; the route commits, then publishes).
 
@@ -1177,6 +1220,32 @@ async def _start_studio_chat_sweep_worker(
     )
     await worker.start()
     logger.info("studio_chat_sweep_worker.started")
+    return worker
+
+
+async def _start_suno_generation_worker(
+    settings: Settings, *, redis_enabled: bool
+) -> SunoGenerationWorker:
+    """Build and start the worker that submits and polls Suno generations, on the Suno stack."""
+    from src.core.redis import get_operational_redis_client
+
+    if _services.db_manager is None:
+        raise RuntimeError("the Suno generation worker needs the database")
+    stack = suno_wiring.get_suno_stack()
+    worker = SunoGenerationWorker(
+        processor=SunoGenerationProcessor(
+            sessions=_services.db_manager.session_factory,
+            accounts=stack.accounts,
+            suno=stack.client,
+            events=SunoGenerationEvents(_services.event_bus),
+            settings=settings,
+        ),
+        interval_seconds=settings.suno_generation_poll_interval_seconds,
+        redis_enabled=redis_enabled,
+        redis_client_factory=get_operational_redis_client,
+    )
+    await worker.start()
+    logger.info("suno_generation_worker.started")
     return worker
 
 
@@ -1944,6 +2013,16 @@ async def init_services(settings: Settings) -> JWTService:
                 settings, redis_enabled=redis_enabled
             )
 
+    # Suno generation: the request side only queues, so this worker is what submits to Suno.
+    if (
+        settings.suno_generation_active
+        and workers_enabled
+        and settings.suno_generation_worker_in_process
+    ):
+        _services.suno_generation_worker = await _start_suno_generation_worker(
+            settings, redis_enabled=redis_enabled
+        )
+
     # Initialize Web Push (requires VAPID keys + Redis — see Settings.push_enabled)
     if settings.push_enabled:
         if settings.vapid_private_key is None or settings.vapid_subject is None:
@@ -2137,6 +2216,7 @@ async def init_services(settings: Settings) -> JWTService:
         for w in (
             _services.token_cleanup_worker,
             _services.studio_run_worker,
+            _services.suno_generation_worker,
             _services.content_retention_worker,
             _services.aisha_job_poller,
             _services.gpu_provisioning_worker,
@@ -2210,6 +2290,10 @@ async def shutdown_services() -> None:
     # The run worker drains its in-flight runs, so it stops before the pool and its client close.
     if _services.studio_run_worker is not None:
         await _services.studio_run_worker.stop()
+
+    # Finishes its tick (or leaves its rows to their leases) before the Suno stack and pool close.
+    if _services.suno_generation_worker is not None:
+        await _services.suno_generation_worker.stop()
 
     # In-flight chat replies are failed and refunded (server_shutdown) while the pool and the HTTP
     # client are still open; then the sweep worker stops.
@@ -2384,6 +2468,12 @@ dependencies = {
         suno_wiring.get_external_account_closure, sync_to_thread=False
     ),
     "suno_link_service": Provide(suno_wiring.get_suno_link_service, sync_to_thread=False),
+    "suno_account_service": Provide(suno_wiring.get_suno_account_service, sync_to_thread=False),
+    # Suno generation: only reachable behind SUNO_GENERATION_ENABLED
+    "suno_generation_service": Provide(get_suno_generation_service, sync_to_thread=False),
+    "suno_generation_queries": Provide(get_suno_generation_queries, sync_to_thread=False),
+    "suno_song_keep_service": Provide(get_suno_song_keep_service, sync_to_thread=False),
+    "suno_song_stream_service": Provide(get_suno_song_stream_service, sync_to_thread=False),
     "suno_library_service": Provide(suno_wiring.get_suno_library_service, sync_to_thread=False),
     "suno_song_import_service": Provide(get_suno_song_import_service, sync_to_thread=False),
     # Studio artist chat: reachable only behind STUDIO_CHAT_ENABLED (the supervisor exists then)

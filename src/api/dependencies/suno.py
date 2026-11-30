@@ -20,6 +20,7 @@ from src.api.services.external_accounts import (
     TokenCipher,
 )
 from src.api.services.oauth.flow_store import RedisOAuthFlowStore
+from src.api.services.suno_account import SunoAccountService
 from src.api.services.suno_library import SunoLibraryService
 from src.api.services.suno_link import SunoLinkService
 from src.core.config import Settings  # noqa: TC001 - Litestar resolves it at runtime
@@ -29,6 +30,7 @@ from src.core.redis import get_redis_client
 from src.integrations.suno.download import SunoDownloadFetcher
 from src.integrations.suno.http_client import HttpSunoClient
 from src.integrations.suno.oauth import SunoOAuthClient
+from src.integrations.suno.stream import SunoStreamFetcher
 from src.integrations.suno.transport import build_suno_http_client
 
 if TYPE_CHECKING:
@@ -41,6 +43,7 @@ __all__ = [
     "close_suno_stack",
     "get_external_account_closure",
     "get_external_account_service",
+    "get_suno_account_service",
     "get_suno_library_service",
     "get_suno_link_service",
     "get_suno_stack",
@@ -56,8 +59,11 @@ class SunoStack:
 
     api_http: httpx.AsyncClient
     """One client for the REST API and the OAuth server; the bearer is set per request."""
+    stream_http: httpx.AsyncClient
+    """A pool of its own for the audio streams: listeners hold a connection for as long as they
+    play, and must never exhaust the one the API calls use."""
     download_http: httpx.AsyncClient
-    """A separate client with no credentials, for download URLs only."""
+    """A separate client with no credentials, for download URLs (and a stream's redirect)."""
     client: HttpSunoClient
     oauth: SunoOAuthClient
     fetcher: SunoDownloadFetcher
@@ -65,13 +71,16 @@ class SunoStack:
 
     async def aclose(self) -> None:
         await self.api_http.aclose()
+        await self.stream_http.aclose()
         await self.download_http.aclose()
 
 
 def build_suno_stack(settings: Settings, sessions: async_sessionmaker[AsyncSession]) -> SunoStack:
     """Build the stack from validated settings. Makes no network call."""
     api_http = build_suno_http_client(timeout_s=settings.suno_http_timeout_seconds)
+    stream_http = build_suno_http_client(timeout_s=settings.suno_http_timeout_seconds)
     download_http = build_suno_http_client(timeout_s=settings.suno_http_timeout_seconds)
+    stream_suffixes = parse_host_suffixes(settings.suno_stream_host_suffixes)
     oauth = SunoOAuthClient(
         api_http,
         client_id=settings.suno_client_id,
@@ -84,8 +93,18 @@ def build_suno_stack(settings: Settings, sessions: async_sessionmaker[AsyncSessi
     cipher = TokenCipher(settings.external_token_key_ring(), settings.external_token_active_key)
     return SunoStack(
         api_http=api_http,
+        stream_http=stream_http,
         download_http=download_http,
-        client=HttpSunoClient(api_http, base_url=settings.suno_api_base_url),
+        client=HttpSunoClient(
+            api_http,
+            base_url=settings.suno_api_base_url,
+            stream_http=stream_http,
+            stream_redirects=(
+                SunoStreamFetcher(download_http, host_suffixes=stream_suffixes)
+                if stream_suffixes
+                else None
+            ),
+        ),
         oauth=oauth,
         fetcher=SunoDownloadFetcher(
             download_http,
@@ -138,6 +157,11 @@ def get_external_account_closure(session: AsyncSession) -> ExternalAccountClosur
 def get_suno_library_service() -> SunoLibraryService:
     stack = get_suno_stack()
     return SunoLibraryService(accounts=stack.accounts, suno=stack.client)
+
+
+def get_suno_account_service() -> SunoAccountService:
+    stack = get_suno_stack()
+    return SunoAccountService(accounts=stack.accounts, suno=stack.client)
 
 
 def get_suno_link_service(settings: Settings) -> SunoLinkService:

@@ -93,6 +93,16 @@ CASES: list[tuple[Callable[[], Exception], int, str]] = [
     (e.TimelineIsCurrent, 409, "timeline_is_current"),
     (e.TimelineHasChildren, 409, "timeline_has_children"),
     (lambda: e.AudioHasTimelines(2), 409, "audio_has_timelines"),
+    # Suno generation (S2b)
+    (e.SunoGenerationLimit, 429, "suno_generation_limit"),
+    (e.SunoGenerationBusy, 409, "suno_generation_busy"),
+    (lambda: e.SunoSongLimitReached(100), 409, "suno_song_limit_reached"),
+    (lambda: e.SunoFieldsOverLimit(["style"]), 422, "suno_fields_over_limit"),
+    (e.SunoLyricsRequired, 422, "suno_lyrics_required"),
+    (e.SunoVoiceAndVocalGender, 422, "suno_voice_and_vocal_gender"),
+    (lambda: e.SunoVocalsOnInstrumental("voice_id"), 422, "suno_vocals_on_instrumental"),
+    (e.SunoSongPending, 409, "suno_song_pending"),
+    (e.SunoGenerationInProgress, 409, "suno_generation_in_progress"),
 ]
 
 
@@ -124,6 +134,18 @@ def test_envelope_shape_and_status(
     assert body["status_code"] == status
     assert isinstance(body["message"], str)
     assert body["message"]
+
+
+@pytest.mark.parametrize(
+    ("factory", "header"), [(e.SunoGenerationLimit, "3600"), (e.ChatFull, None)]
+)
+def test_retry_after_is_sent_only_by_the_errors_that_name_one(
+    factory: Callable[[], Exception], header: str | None
+) -> None:
+    with _client(factory) as client:
+        response = client.get("/boom")
+
+    assert response.headers.get("retry-after") == header
 
 
 def test_every_studio_error_subclass_is_covered() -> None:
@@ -162,6 +184,8 @@ def test_detail_carries_issues_and_counts() -> None:
         assert client.get("/boom").json()["detail"] == {"limit": 50}
     with _client(lambda: e.AudioHasTimelines(2)) as client:
         assert client.get("/boom").json()["detail"] == {"count": 2}
+    with _client(lambda: e.SunoVocalsOnInstrumental("vocal_gender")) as client:
+        assert client.get("/boom").json()["detail"] == {"field": "vocal_gender"}
     for factory in (e.TimelineNotFound, e.TimelineIsCurrent, e.TimelineHasChildren):
         with _client(factory) as client:
             assert client.get("/boom").json()["detail"] is None

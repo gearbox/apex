@@ -6,11 +6,14 @@ Endpoints:
   GET    /v1/integrations/suno             — the caller's connection
   DELETE /v1/integrations/suno             — disconnect (204): delete the link, revoke at Suno
   GET    /v1/integrations/suno/songs       — a page of the caller's Suno library (never stored)
+  GET    /v1/integrations/suno/account     — plan, credits and download credits (generation)
+  GET    /v1/integrations/suno/voices      — a page of the caller's Suno voices (generation)
   POST   /v1/studio/tracks/{id}/imports/suno-song        — import a song into a track
   POST   /v1/studio/audio/{id}/timelines/imports/suno    — fetch an imported song's timing later
 
 Everything answers 404 unless ``SUNO_LINK_ENABLED`` and ``STUDIO_ENABLED`` are on and the product
-has the ``studio`` feature. Connecting starts with an authenticated ``POST`` rather than a
+has the ``studio`` feature; ``/account``, ``/voices`` and ``authorize {generate: true}`` also need
+``SUNO_GENERATION_ENABLED``. Connecting starts with an authenticated ``POST`` rather than a
 redirect, because a browser navigation to the API carries no bearer token; the frontend then
 navigates to the returned URL. The callback is bound to that browser by the ``apex_oauth_tx``
 cookie, so the ``POST`` must be sent with ``credentials: 'include'`` to the host of
@@ -27,9 +30,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Annotated, Any, Final
 from uuid import UUID
 
-import structlog
 from litestar import Controller, Response, delete, get, post
 from litestar.di import Provide
+from litestar.exceptions import NotFoundException
 from litestar.openapi.datastructures import ResponseSpec
 from litestar.params import Body, Parameter
 from litestar.response import Redirect
@@ -39,16 +42,15 @@ from litestar.status_codes import (
     HTTP_204_NO_CONTENT,
     HTTP_302_FOUND,
     HTTP_400_BAD_REQUEST,
-    HTTP_422_UNPROCESSABLE_ENTITY,
-    HTTP_502_BAD_GATEWAY,
-    HTTP_503_SERVICE_UNAVAILABLE,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.dependencies.auth import get_current_user_id
 from src.api.responses import error_response
+from src.api.routes.suno_import_response import IMPORT_ERRORS, answer_song_import
 from src.api.schemas.errors import ErrorEnvelope
 from src.api.schemas.integrations import (
+    SunoAccountOut,
     SunoAuthorizeOut,
     SunoAuthorizeRequest,
     SunoConnectionOut,
@@ -57,6 +59,8 @@ from src.api.schemas.integrations import (
     SunoSongPageOut,
     SunoTimelineImportOut,
     SunoTimelineImportRequest,
+    SunoVoiceCollection,
+    SunoVoicePageOut,
 )
 from src.api.security import auth_guard
 from src.api.security.oauth_tx_cookie import (
@@ -64,28 +68,22 @@ from src.api.security.oauth_tx_cookie import (
     clear_oauth_tx_cookie,
     mint_oauth_tx_cookie,
 )
-from src.api.security.studio import studio_feature_guard, suno_link_guard
+from src.api.security.studio import studio_feature_guard, suno_generation_guard, suno_link_guard
 from src.api.services.external_accounts import ExternalAccountService
 from src.api.services.oauth.pkce import generate_opaque_token
+from src.api.services.suno_account import SunoAccountService
 from src.api.services.suno_import import SunoSongImportService
 from src.api.services.suno_library import SunoLibraryService
 from src.api.services.suno_link import SUNO_LINK_COOKIE_PATH, SunoLinkService
-from src.api.services.user_content import (
-    UserContentAudioError,
-    UserContentError,
-    UserContentStorageError,
-    UserContentUnavailableError,
-)
 from src.core.config import Settings
 from src.core.enums import ExternalProvider
 from src.core.product import ProductConfig
+from src.core.suno_scopes import SUNO_SPEND_SCOPE
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-__all__ = ["SunoImportController", "SunoIntegrationController"]
-
-logger = structlog.get_logger(__name__)
+__all__ = ["SunoAccountController", "SunoImportController", "SunoIntegrationController"]
 
 _NO_STORE: Final = {"Cache-Control": "no-store"}
 # The redirect carries the flow's outcome in its fragment.
@@ -93,6 +91,16 @@ _REDIRECT_HEADERS: Final = {"Cache-Control": "no-store", "Referrer-Policy": "no-
 
 _ERRORS = {
     400: ResponseSpec(data_container=ErrorEnvelope, description="invalid_return_to."),
+    503: ResponseSpec(data_container=ErrorEnvelope, description="suno_unavailable."),
+}
+
+_ACCOUNT_ERRORS = {
+    400: ResponseSpec(data_container=ErrorEnvelope, description="invalid_cursor."),
+    403: ResponseSpec(data_container=ErrorEnvelope, description="suno_access_not_enabled."),
+    409: ResponseSpec(
+        data_container=ErrorEnvelope, description="suno_not_connected or suno_reauth_required."
+    ),
+    429: ResponseSpec(data_container=ErrorEnvelope, description="suno_rate_limited."),
     503: ResponseSpec(data_container=ErrorEnvelope, description="suno_unavailable."),
 }
 
@@ -105,38 +113,6 @@ _SUNO_FAILURES = (
 _SONG_ERRORS = {
     400: ResponseSpec(data_container=ErrorEnvelope, description="invalid_cursor."),
     409: ResponseSpec(data_container=ErrorEnvelope, description=_SUNO_FAILURES),
-}
-_IMPORT_ERRORS = {
-    402: ResponseSpec(data_container=ErrorEnvelope, description="suno_insufficient_credits."),
-    403: ResponseSpec(
-        data_container=ErrorEnvelope,
-        description="suno_download_not_allowed or suno_access_not_enabled.",
-    ),
-    404: ResponseSpec(
-        data_container=ErrorEnvelope,
-        description="not_found (the track) or suno_song_not_found (or the link is off).",
-    ),
-    409: ResponseSpec(
-        data_container=ErrorEnvelope,
-        description=(
-            "suno_not_connected, suno_reauth_required, suno_song_not_ready, suno_processing "
-            "(Retry-After), suno_download_requires_credit or audio_version_limit_reached."
-        ),
-    ),
-    422: ResponseSpec(
-        data_container=ErrorEnvelope,
-        description=(
-            "suno_song_has_no_lyrics, import_invalid, or one of the upload's audio errors "
-            "(audio_format_not_supported, invalid_audio, audio_duration_out_of_range…)."
-        ),
-    ),
-    429: ResponseSpec(
-        data_container=ErrorEnvelope,
-        description="suno_import_limit or suno_rate_limited (Retry-After).",
-    ),
-    503: ResponseSpec(
-        data_container=ErrorEnvelope, description="suno_unavailable or service_unavailable."
-    ),
 }
 _TIMING_ERRORS = {
     404: ResponseSpec(data_container=ErrorEnvelope, description="audio_version_not_found."),
@@ -152,30 +128,6 @@ _TIMING_ERRORS = {
         description="suno_timing_unavailable or suno_timing_unmatched.",
     ),
 }
-
-
-def _upload_failure(error: UserContentError) -> Response[Any]:
-    """The upload's refusals of a downloaded file, answered as ``POST /v1/storage/upload``
-    answers them."""
-    match error:
-        case UserContentAudioError():
-            return error_response(
-                error.code, error.message, HTTP_422_UNPROCESSABLE_ENTITY, error.detail
-            )
-        case UserContentStorageError():
-            return error_response(
-                "upstream_error", "Storage backend unavailable", HTTP_502_BAD_GATEWAY
-            )
-        case UserContentUnavailableError():
-            return error_response(
-                "service_unavailable",
-                "Media processing is temporarily unavailable",
-                HTTP_503_SERVICE_UNAVAILABLE,
-            )
-        case _:
-            return error_response(
-                "validation_error", "The file could not be stored", HTTP_400_BAD_REQUEST
-            )
 
 
 class SunoIntegrationController(Controller):
@@ -196,7 +148,14 @@ class SunoIntegrationController(Controller):
         suno_link_service: SunoLinkService,
         settings: Settings,
     ) -> Response[Any]:
-        """Start connecting: store the flow, set the binding cookie, return Suno's URL."""
+        """Start connecting: store the flow, set the binding cookie, return Suno's URL.
+
+        ``generate: true`` also asks for permission to spend Suno credits (``404`` while
+        generation is off). If the user declines only that, the callback still connects and
+        adds ``suno_generate=denied`` to its fragment.
+        """
+        if data.generate and not settings.suno_generation_active:
+            raise NotFoundException()
         binding = generate_opaque_token()
         try:
             url = await suno_link_service.start(
@@ -204,6 +163,7 @@ class SunoIntegrationController(Controller):
                 product=product_config,
                 return_to=data.return_to,
                 binding=binding,
+                generate=data.generate,
             )
         except ValueError:
             return error_response(
@@ -272,6 +232,7 @@ class SunoIntegrationController(Controller):
             status=None if link is None else link.status,
             scopes=None if link is None else link.scopes,
             connected_at=None if link is None else link.connected_at,
+            can_generate=link is not None and link.has_scope(SUNO_SPEND_SCOPE),
         )
         return Response(content=out, status_code=HTTP_200_OK, headers=_NO_STORE)
 
@@ -301,6 +262,57 @@ class SunoIntegrationController(Controller):
         return Response(content=page, status_code=HTTP_200_OK, headers=_NO_STORE)
 
 
+class SunoAccountController(Controller):
+    """The caller's Suno plan, credits and voices - what generating needs to show."""
+
+    path = "/v1/integrations/suno"
+    tags: Sequence[str] | None = ("Integrations",)
+    # The switches run first: off is 404, even when unauthenticated.
+    guards = [  # noqa: RUF012
+        studio_feature_guard,
+        suno_link_guard,
+        suno_generation_guard,
+        auth_guard,
+    ]
+    dependencies = {"current_user_id": Provide(get_current_user_id)}  # noqa: RUF012
+
+    @get("/account", responses=_ACCOUNT_ERRORS)
+    async def get_account(
+        self,
+        current_user_id: UUID,
+        product_id: str,
+        suno_account_service: SunoAccountService,
+    ) -> Response[SunoAccountOut]:
+        """The plan, song and download credits, allowed models and capabilities."""
+        account = await suno_account_service.account(current_user_id, product_id)
+        return Response(content=account, status_code=HTTP_200_OK, headers=_NO_STORE)
+
+    @get("/voices", responses=_ACCOUNT_ERRORS)
+    async def list_voices(
+        self,
+        current_user_id: UUID,
+        product_id: str,
+        suno_account_service: SunoAccountService,
+        collection: SunoVoiceCollection = "own",
+        limit: Annotated[int, Parameter(ge=1, le=50)] = 20,
+        cursor: Annotated[str | None, Parameter(max_length=4096)] = None,
+        # ``query`` is a reserved Litestar argument name; the wire name stays ``query``.
+        voice_query: Annotated[
+            str | None, Parameter(query="query", min_length=1, max_length=200, required=False)
+        ] = None,
+    ) -> Response[SunoVoicePageOut]:
+        """A page of the caller's own (or loved) Suno voices; ``query`` also finds one by id."""
+        page = await suno_account_service.voices(
+            current_user_id,
+            product_id,
+            collection=collection,
+            cursor=cursor,
+            limit=limit,
+            query=voice_query,
+        )
+        return Response(content=page, status_code=HTTP_200_OK, headers=_NO_STORE)
+
+
 class SunoImportController(Controller):
     """Importing a Suno song into the studio."""
 
@@ -313,7 +325,7 @@ class SunoImportController(Controller):
     @post(
         "/tracks/{track_id:uuid}/imports/suno-song",
         status_code=HTTP_201_CREATED,
-        responses=_IMPORT_ERRORS,
+        responses=IMPORT_ERRORS,
     )
     async def import_song(
         self,
@@ -331,20 +343,9 @@ class SunoImportController(Controller):
         ``suno_download_requires_credit``, send the same body again (the latter with
         ``confirm_download_credit: true``, once the user agrees to spend the credit).
         """
-        try:
-            async with suno_song_import_service.importing(
-                track_id, current_user_id, product_id, data
-            ) as result:
-                # Inside the block: a failed commit deletes what was uploaded.
-                await session.commit()
-        except UserContentError as exc:
-            # The upload refused the file; nothing may be committed.
-            await session.rollback()
-            logger.warning("suno_import.upload_refused", error=type(exc).__name__)
-            return _upload_failure(exc)
-        return Response(
-            content=result.out,
-            status_code=HTTP_201_CREATED if result.created else HTTP_200_OK,
+        return await answer_song_import(
+            suno_song_import_service.importing(track_id, current_user_id, product_id, data),
+            session,
         )
 
     @post(

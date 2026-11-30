@@ -35,6 +35,7 @@ STUDIO_FILES = sorted(
         SRC / "db/repositories/studio_cast.py",
         SRC / "db/repositories/studio_track_audio.py",
         SRC / "db/repositories/studio_timeline.py",
+        SRC / "db/repositories/studio_suno.py",
         *SRC.glob("api/routes/studio_*.py"),
         SRC / "api/schemas/studio.py",
         SRC / "api/schemas/studio_runs.py",
@@ -178,7 +179,11 @@ def test_the_studio_repository_never_flushes_or_commits() -> None:
 
 @pytest.mark.parametrize(
     "path",
-    [SRC / "db/repositories/studio_timeline.py", SRC / "studio/services/timeline.py"],
+    [
+        SRC / "db/repositories/studio_timeline.py",
+        SRC / "studio/services/timeline.py",
+        SRC / "db/repositories/studio_suno.py",
+    ],
     ids=lambda p: str(p.relative_to(SRC)),
 )
 def test_the_timeline_code_never_flushes_or_commits(path: Path) -> None:
@@ -251,13 +256,17 @@ def test_versions_are_numbered_from_counters_not_max() -> None:
 
 def test_every_studio_controller_runs_the_feature_guard_first() -> None:
     controllers = sorted(SRC.glob("api/routes/studio_*.py"))
-    assert len(controllers) == 9
+    assert len(controllers) == 10
     for path in controllers:
         text = path.read_text()
         if path.name == "studio_runs.py":  # the run switch sits between the feature guard and auth
             assert "guards = [studio_feature_guard, studio_runs_guard, auth_guard]" in text, path
         elif path.name == "studio_chat.py":  # likewise the chat switch
             assert "guards = [studio_feature_guard, studio_chat_guard, auth_guard]" in text, path
+        elif path.name == "studio_suno_generations.py":  # and the generation switch
+            assert "guards = [studio_feature_guard, suno_generation_guard, auth_guard]" in text, (
+                path
+            )
         else:
             assert "guards = [studio_feature_guard, auth_guard]" in text, path
         assert "guards = [auth_guard" not in text, path

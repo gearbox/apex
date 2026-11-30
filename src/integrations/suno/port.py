@@ -2,9 +2,9 @@
 
 The values are ours, not Suno's: the REST adapter converts the wire Structs (``wire.py``) into
 them, so no caller depends on Suno's response layout. Text a user wrote or Suno generated from it
-(titles, lyrics, style, sung words) and the download URL are kept out of every ``repr``.
+(titles, lyrics, style, sung words, voice names) and every URL are kept out of every ``repr``.
 
-Generation arrives with S2b and analysis with S4; neither has a method yet.
+Analysis arrives with S4 and has no method yet.
 """
 
 from __future__ import annotations
@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal, Protocol
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+    from contextlib import AbstractAsyncContextManager
     from datetime import datetime
 
 __all__ = [
@@ -20,17 +22,27 @@ __all__ = [
     "DownloadFormat",
     "DownloadStatus",
     "SongPage",
+    "SunoAccount",
     "SunoAlignment",
     "SunoClientPort",
+    "SunoCreateBody",
+    "SunoCreation",
     "SunoDownload",
     "SunoDownloadFetcherPort",
     "SunoSong",
+    "SunoStream",
+    "SunoVoice",
     "SunoWord",
+    "VocalGender",
+    "VoiceCollection",
+    "VoicePage",
 ]
 
 type AlignmentStatus = Literal["complete", "processing", "unavailable"]
 type DownloadStatus = Literal["ok", "processing", "requires_credit"]
 type DownloadFormat = Literal["mp3", "wav"]
+type VocalGender = Literal["male", "female"]
+type VoiceCollection = Literal["own", "loved"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +61,8 @@ class SunoSong:
     style: str | None = field(repr=False)
     negative_style: str | None = field(repr=False)
     """The styles Suno was told to avoid; absent from clips that have none."""
+    song_url: str | None = field(default=None, repr=False)
+    """The song's page on suno.com (``https`` only); absent from some clips."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,6 +97,83 @@ class SunoDownload:
     """Set when ``status`` is ``ok``. It expires: fetch it at once, never store or log it."""
     expires_at: datetime | None
     format: str | None
+    credits_remaining: int | None = None
+    """The account's remaining **download** credits, sent with ``requires_credit``."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SunoCreateBody:
+    """A custom-mode generation request. A ``None`` field is **not sent**: Suno treats a present
+    field as set."""
+
+    instrumental: bool
+    title: str | None = field(default=None, repr=False)
+    style: str | None = field(default=None, repr=False)
+    negative_style: str | None = field(default=None, repr=False)
+    """Valid only with ``style``."""
+    lyrics: str | None = field(default=None, repr=False)
+    model: str | None = None
+    vocal_gender: VocalGender | None = None
+    voice_id: str | None = None
+    """Not with ``vocal_gender``. A voice always sings, so it overrides ``instrumental``."""
+
+
+@dataclass(frozen=True, slots=True)
+class SunoCreation:
+    """What Suno answered to a creation."""
+
+    id: str
+    clip_ids: tuple[str, ...]
+    """The songs the request made, in Suno's order; never empty, no duplicates."""
+    status: str
+    """Suno's state at the answer; a replay reads it live."""
+    replayed: bool
+    """Suno recognised the idempotency key: nothing new was made (or charged)."""
+
+
+@dataclass(frozen=True, slots=True)
+class SunoAccount:
+    """The parts of the account's usage Apex shows."""
+
+    plan_name: str
+    credits_remaining: int
+    download_credits_remaining: int
+    monthly_limit: int
+    allowed_models: tuple[str, ...]
+    features: frozenset[str]
+
+
+@dataclass(frozen=True, slots=True)
+class SunoVoice:
+    id: str
+    name: str = field(repr=False)
+    image_url: str | None = field(repr=False)
+    is_owned: bool
+
+
+@dataclass(frozen=True, slots=True)
+class VoicePage:
+    items: tuple[SunoVoice, ...]
+    next_cursor: str | None = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class SunoStream:
+    """An open audio stream of one song: its answer's headers and its bytes."""
+
+    status_code: int
+    """``200``, or ``206`` for a byte range."""
+    content_type: str
+    """An ``audio/*`` media type."""
+    content_length: int | None
+    content_range: str | None
+    accept_ranges: str | None
+    body: AsyncIterator[bytes] = field(repr=False)
+    """Read at most once, while the stream is open.
+
+    Raises (while iterating):
+        SunoUnavailable: The transfer broke off.
+    """
 
 
 class SunoClientPort(Protocol):
@@ -102,6 +193,41 @@ class SunoClientPort(Protocol):
         self, token: str, song_id: str, *, fmt: DownloadFormat, confirm: bool
     ) -> SunoDownload:
         """Ask for a download URL. ``confirm`` approves spending a download credit."""
+        ...
+
+    async def create_song(
+        self, token: str, body: SunoCreateBody, *, idempotency_key: str
+    ) -> SunoCreation:
+        """Generate songs on the user's credits (needs ``credits:spend``).
+
+        The same key with the same body returns the original songs (Suno keeps a key at least
+        24 hours); the same key with another body is refused (:class:`SunoIdempotencyConflict`).
+        """
+        ...
+
+    async def get_account(self, token: str) -> SunoAccount: ...
+
+    async def list_voices(
+        self,
+        token: str,
+        *,
+        collection: VoiceCollection,
+        cursor: str | None,
+        limit: int,
+        query: str | None,
+    ) -> VoicePage:
+        """The user's Suno voices; ``query`` matches a name, or a voice's id."""
+        ...
+
+    def open_stream(
+        self, token: str, song_id: str, *, range_header: str | None
+    ) -> AbstractAsyncContextManager[SunoStream]:
+        """The song's audio, playable once Suno is producing it. The token goes to Suno's API
+        only: it never follows a redirect.
+
+        Raises (on entering):
+            SunoError: As every other method; the stream is open only once this succeeds.
+        """
         ...
 
 

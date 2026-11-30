@@ -11,6 +11,7 @@ from src.api.services.external_accounts.errors import (
     LinkRefused,
     NotConnected,
     ReauthRequired,
+    ScopeRequired,
 )
 from src.api.services.external_accounts.service import (
     REFRESH_SKEW_S,
@@ -19,6 +20,7 @@ from src.api.services.external_accounts.service import (
     ExternalAccountService,
     ExternalOAuthClient,
     LinkStatus,
+    granted_scopes,
 )
 
 __all__ = [
@@ -32,7 +34,9 @@ __all__ = [
     "LinkStatus",
     "NotConnected",
     "ReauthRequired",
+    "ScopeRequired",
     "TokenCipher",
     "TokenCipherError",
+    "granted_scopes",
     "token_aad",
 ]

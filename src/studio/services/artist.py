@@ -166,6 +166,7 @@ class ArtistService:
                     style_tags=style.style_tags,
                     global_avoid=style.global_avoid,
                     performer_cast_member_id=data.performer_cast_member_id,
+                    suno_voice_id=data.suno_voice_id,
                 )
         except IntegrityError as exc:
             raise _artist_write_error(exc) from exc
@@ -207,6 +208,8 @@ class ArtistService:
             changes["voice_notes"] = normalize_block(data.voice_notes)
         if data.default_language is not msgspec.UNSET:
             changes["default_language"] = data.default_language
+        if data.suno_voice_id is not msgspec.UNSET:
+            changes["suno_voice_id"] = data.suno_voice_id
         sent = dict(changes)  # what the client set, normalized: the RD6 length re-check input
         performer = data.performer_cast_member_id
         if performer is not msgspec.UNSET:

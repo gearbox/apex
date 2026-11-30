@@ -51,9 +51,13 @@ def _run(connection: Connection, action: str) -> None:
 
 def _run_next(connection: Connection, action: str) -> None:
     """The later revisions on 062's tables: 063 (timelines) references the audio versions and widens
-    the profiles, 064 (Suno link) widens the audio versions. Newest first on the way down, oldest
-    first on the way up."""
-    later = [(_NEXT, "revision_063"), (_NEXT.with_name("064_suno_link.py"), "revision_064")]
+    the profiles, 064 (Suno link) widens the audio versions, 065 (Suno generation) references 062's
+    unique key on the tracks. Newest first on the way down, oldest first on the way up."""
+    later = [
+        (_NEXT, "revision_063"),
+        (_NEXT.with_name("064_suno_link.py"), "revision_064"),
+        (_NEXT.with_name("065_suno_generation.py"), "revision_065"),
+    ]
     if action == "downgrade":
         later.reverse()
     for path, name in later:

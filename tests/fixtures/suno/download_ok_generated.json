@@ -1,0 +1,6 @@
+{
+  "status": "ok",
+  "format": "mp3",
+  "url": "https://suno-data-uploads.s3.amazonaws.com/a1b2c3d4.mp3?X-Amz-Expires=600&X-Amz-Signature=fixture-signature-DO-NOT-LOG",
+  "expires_at": "2026-11-29T14:05:00Z"
+}

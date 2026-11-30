@@ -36,6 +36,7 @@ if TYPE_CHECKING:
 
 _PATH = Path(__file__).resolve().parents[2] / "alembic" / "versions" / "060_studio_artist_chat.py"
 _RENAMING = _PATH.with_name("064_suno_link.py")
+_WIDENING = _PATH.with_name("065_suno_generation.py")
 _TABLES = (
     "studio_artist_chats",
     "studio_artist_chat_messages",
@@ -106,15 +107,18 @@ def _load(path: Path = _PATH, name: str = "revision_060") -> ModuleType:
 
 
 def _run(connection: Connection, action: str) -> None:
-    """060's ``upgrade`` / ``downgrade``, with 064 undone first and redone last: 064 renames the
-    usage ledger 060 created."""
+    """060's ``upgrade`` / ``downgrade``, with 064 and 065 undone first and redone last: 064
+    renames the usage ledger 060 created, and 065 widens its CHECK."""
     with Operations.context(MigrationContext.configure(connection)):
-        later = _load(_RENAMING, "revision_064")
+        renaming = _load(_RENAMING, "revision_064")
+        widening = _load(_WIDENING, "revision_065")
         if action == "downgrade":
-            later.downgrade()
+            widening.downgrade()
+            renaming.downgrade()
         getattr(_load(), action)()
         if action == "upgrade":
-            later.upgrade()
+            renaming.upgrade()
+            widening.upgrade()
 
 
 async def _exists(connection: AsyncConnection, table: str) -> bool:
