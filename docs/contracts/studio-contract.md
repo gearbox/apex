@@ -1995,7 +1995,21 @@ Its timeline is the resolved run input. Its parent is the current storyboard at 
 or it is a root if none is selected. If that parent is deleted during the run, the result
 uses the current storyboard at save time and reports `parent_version_replaced`. The user reviews
 the result, then explicitly makes it current. `Run.cast_member_ids_used` lists the members
-included in the prompt, in order. Other warnings are `cast_member_unavailable` (count of selected
-members gone by claim) and `cut_menu_thinned` (count of removed downbeat-only points).
+included in the prompt, in order.
+
+Cast stays editable and deletable while the director works, and a deletion never discards its
+result. The other run warnings are:
+
+| Code | `count` |
+|---|---|
+| `cast_member_unavailable` | Selected cast members that were deleted before the result was saved. One deleted before the run started is not in the prompt. One deleted while the director worked is removed from the shots that name it. One warning counts both |
+| `cast_look_unavailable` | Looks deleted before the result was saved. The shots keep the member, with `look_id: null` |
+| `cut_menu_thinned` | Downbeat-only cut points left out of the menu |
+
+A shot left with no cast is valid, and the result still covers the whole audio. Because
+`cast_member_ids_used` records the prompt, it can name a member that was removed from the result.
+Only the director's result is treated this way: a version you create must name existing cast and
+looks (`422 document_invalid`).
+
 `storyboard_invalid`, `content_policy_refused` and `storyboard_limit_reached` are refunded run
 failures. The default price is one token.

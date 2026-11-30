@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from uuid import uuid4
+from uuid import UUID, uuid4
 
+import pytest
 from msgspec.structs import replace
 
 from src.core.audio_analysis import AudioAnalysis, AudioAnalysisSection, AudioBeat
@@ -18,6 +19,7 @@ from src.studio.storyboard import (
     is_complete,
     normalize_storyboard,
     validate_storyboard,
+    without_missing_cast,
 )
 from src.studio.timeline import LineSpan, SectionSpan, TimelineDocument
 
@@ -114,6 +116,105 @@ def test_storyboard_count_and_byte_limits() -> None:
         board, duration_ms=151_000, plan=PlanDocument(title="Song"), cast_lookup={}
     )
     assert {issue.code for issue in issues} == {"too_many_shots", "document_too_large"}
+
+
+_ANA, _BEN, _COAT, _HAT = (UUID(int=n) for n in range(1, 5))
+_LOOKUP = {_ANA: {_COAT}, _BEN: {_HAT}}
+
+
+def _cast(*items: tuple[UUID, UUID | None]) -> tuple[ShotCast, ...]:
+    return tuple(ShotCast(cast_member_id=member, look_id=look) for member, look in items)
+
+
+def _board_with(*casts: tuple[ShotCast, ...]) -> StoryboardDocument:
+    """One scene per two shots, one shot per cast, covering ``len(casts)`` seconds."""
+    shots = [_shot(i * 1_000, (i + 1) * 1_000, cast=cast) for i, cast in enumerate(casts)]
+    return StoryboardDocument(
+        aspect_ratio="16:9",
+        style="Grain",
+        scenes=tuple(_scene(*shots[i : i + 2]) for i in range(0, len(shots), 2)),
+    )
+
+
+def _casts(board: StoryboardDocument) -> list[tuple[ShotCast, ...]]:
+    return [shot.cast for scene in board.scenes for shot in scene.shots]
+
+
+def _stripped_of_cast(board: StoryboardDocument) -> StoryboardDocument:
+    return replace(
+        board,
+        scenes=tuple(
+            replace(scene, shots=tuple(replace(shot, cast=()) for shot in scene.shots))
+            for scene in board.scenes
+        ),
+    )
+
+
+_GONE, _GONE_TOO, _OLD_LOOK, _OLDER_LOOK = (UUID(int=n) for n in range(11, 15))
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "members_removed", "looks_cleared"),
+    [
+        pytest.param([()], [()], 0, 0, id="no-cast"),
+        pytest.param(
+            [_cast((_ANA, _COAT), (_BEN, None))],
+            [_cast((_ANA, _COAT), (_BEN, None))],
+            0,
+            0,
+            id="all-known",
+        ),
+        pytest.param([_cast((_GONE, None))], [()], 1, 0, id="shot-left-without-cast"),
+        pytest.param(
+            [_cast((_ANA, None), (_GONE, None), (_BEN, _HAT))],
+            [_cast((_ANA, None), (_BEN, _HAT))],
+            1,
+            0,
+            id="others-keep-their-order",
+        ),
+        pytest.param(
+            [_cast((_GONE, None)), _cast((_GONE, None), (_ANA, None)), _cast((_GONE_TOO, None))],
+            [(), _cast((_ANA, None)), ()],
+            2,
+            0,
+            id="members-counted-once-each-across-scenes",
+        ),
+        pytest.param(
+            [_cast((_ANA, _OLD_LOOK))], [_cast((_ANA, None))], 0, 1, id="look-gone-member-kept"
+        ),
+        pytest.param([_cast((_ANA, _HAT))], [_cast((_ANA, None))], 0, 1, id="another-members-look"),
+        pytest.param(
+            [_cast((_ANA, _OLD_LOOK)), _cast((_ANA, _OLD_LOOK)), _cast((_BEN, _OLDER_LOOK))],
+            [_cast((_ANA, None)), _cast((_ANA, None)), _cast((_BEN, None))],
+            0,
+            2,
+            id="looks-counted-once-each",
+        ),
+        pytest.param(
+            [_cast((_GONE, _OLD_LOOK))], [()], 1, 0, id="a-removed-members-look-is-not-counted"
+        ),
+    ],
+)
+def test_missing_cast_is_taken_out_and_counted(
+    before: list[tuple[ShotCast, ...]],
+    after: list[tuple[ShotCast, ...]],
+    members_removed: int,
+    looks_cleared: int,
+) -> None:
+    board = _board_with(*before)
+    result, members, looks = without_missing_cast(board, _LOOKUP)
+    assert (_casts(result), members, looks) == (after, members_removed, looks_cleared)
+    assert _stripped_of_cast(result) == _stripped_of_cast(board)
+    assert without_missing_cast(result, _LOOKUP) == (result, 0, 0)
+
+
+def test_a_clean_document_comes_back_unchanged_and_valid() -> None:
+    board = _board_with(_cast((_ANA, _COAT)), _cast((_BEN, None)))
+    result, members, looks = without_missing_cast(board, _LOOKUP)
+    assert (result, members, looks) == (board, 0, 0)
+    assert not validate_storyboard(
+        result, duration_ms=2_000, plan=PlanDocument(title="Song"), cast_lookup=_LOOKUP
+    )
 
 
 def _analysis(*beats: AudioBeat, sections: tuple[AudioAnalysisSection, ...] = ()) -> AudioAnalysis:

@@ -52,7 +52,7 @@ from src.studio.services.run_kinds.base import require_inputs
 from src.studio.services.storyboard import StoryboardService
 from src.studio.services.timeline import TimelineService
 from src.studio.services.track_audio import AudioSource
-from src.studio.storyboard import Scene, Shot, StoryboardDocument, is_complete
+from src.studio.storyboard import Scene, Shot, ShotCast, StoryboardDocument, is_complete
 from tests.library_holds_support import bearer, build_app
 from tests.llm_support import FakeLlm
 from tests.studio_runs_support import PRODUCT
@@ -68,6 +68,7 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
     from src.api.schemas.studio import TimelineOut
+    from src.api.schemas.studio_storyboards import StoryboardOut
     from tests.library_holds_support import HoldWorld
     from tests.studio_runs_support import Actor, RunWorld
     from tests.timeline_support import Song
@@ -189,13 +190,13 @@ async def test_limit_and_fk_backstop(
     monkeypatch.setattr("src.studio.services.storyboard.MAX_STORYBOARDS_PER_AUDIO", 1)
     async with hold_world.factory() as session, session.begin():
         service = StoryboardService(session)
-        first, _ = await service.create(
+        first = await service.create(
             song.audio_id, song.user.id, PRODUCT, data, origin=StudioStoryboardOrigin.USER
         )
-        replay, created = await service.create(
+        replay = await service.create(
             song.audio_id, song.user.id, PRODUCT, data, origin=StudioStoryboardOrigin.USER
         )
-        assert not created and replay.id == first.id
+        assert not replay.created and replay.out.id == first.out.id
         with pytest.raises(StoryboardLimitReached):
             await service.create(
                 song.audio_id,
@@ -508,13 +509,14 @@ async def test_director_save_revision_cast_context_and_privacy(
 ) -> None:
     actor, song, timeline = director_inputs
     async with run_world.factory() as session, session.begin():
-        parent, _ = await StoryboardService(session).create(
+        saved = await StoryboardService(session).create(
             song.audio_id,
             actor.user_id,
             PRODUCT,
             StoryboardCreate(content=_board(), timeline_id=timeline.id, make_current=True),
             origin=StudioStoryboardOrigin.USER,
         )
+        parent = saved.out
         member = await StudioCastMemberRepository(session).insert(
             user_id=actor.user_id,
             product_id=PRODUCT,
@@ -673,6 +675,204 @@ async def test_director_deletion_guards_and_cast_removed_before_claim(
         assert result.parent_id is None and result.is_complete
 
 
+async def _cast_member(
+    world: RunWorld, actor: Actor, name: str, *, looks: tuple[str, ...] = ()
+) -> tuple[UUID, list[UUID]]:
+    owner = {"user_id": actor.user_id, "product_id": PRODUCT}
+    async with world.factory() as session, session.begin():
+        member = await StudioCastMemberRepository(session).insert(
+            name=name, description=None, appearance=None, **owner
+        )
+        look_ids = [
+            (
+                await StudioCastLookRepository(session).insert(
+                    member_id=member.id, name=look, **owner
+                )
+            ).id
+            for look in looks
+        ]
+    return member.id, look_ids
+
+
+async def _delete_member(world: RunWorld, actor: Actor, member_id: UUID) -> None:
+    async with world.factory() as session, session.begin():
+        assert await StudioCastMemberRepository(session).delete(
+            member_id, user_id=actor.user_id, product_id=PRODUCT
+        )
+
+
+def _director_request(
+    song: Song, timeline: TimelineOut, cast: tuple[UUID, ...]
+) -> StoryboardRunRequest:
+    return StoryboardRunRequest(
+        brief="Storyboard",
+        audio_version_id=song.audio_id,
+        timeline_id=timeline.id,
+        cast_member_ids=cast,
+    )
+
+
+async def _finished_storyboard(
+    world: RunWorld, actor: Actor, run_id: UUID
+) -> tuple[StudioRun, StoryboardOut]:
+    finished = await world.run(run_id)
+    assert finished.status == "succeeded", (finished.error_code, finished.error_detail)
+    assert finished.result_storyboard_id is not None
+    async with world.factory() as session:
+        out = await StoryboardService(session).get(
+            finished.result_storyboard_id, actor.user_id, PRODUCT
+        )
+    assert out.is_complete and is_complete(out.content, duration_ms=DURATION_MS)
+    return finished, out
+
+
+def _saved_cast(out: StoryboardOut) -> list[tuple[ShotCast, ...]]:
+    return [shot.cast for scene in out.content.scenes for shot in scene.shots]
+
+
+async def test_director_keeps_its_result_when_a_member_is_deleted_during_the_call(
+    run_world: RunWorld,
+    director_inputs: tuple[Actor, Song, TimelineOut],
+) -> None:
+    actor, song, timeline = director_inputs
+    member, _ = await _cast_member(run_world, actor, "Performer")
+    job = await run_world.submit(
+        actor, song.track_id, request=_director_request(song, timeline, (member,))
+    )
+    llm = FakeLlm(
+        _draft("c3", "c6", "c7", cast=(CastDraft(member="m1", look=None),)),
+        before_call=lambda: _delete_member(run_world, actor, member),
+    )
+    await run_world.drive(llm)
+
+    finished, out = await _finished_storyboard(run_world, actor, job.run.id)
+    assert finished.warnings == [{"code": "cast_member_unavailable", "count": 1}]
+    assert _saved_cast(out) == [(), (), ()]
+    assert (out.origin, llm.call_count) == (StudioStoryboardOrigin.DIRECTOR, 1)
+    # The member was in the prompt, and the paid result is kept, not refunded.
+    assert run_out(finished).cast_member_ids_used == [member]
+    assert await run_world.balance(actor) == 9
+
+
+async def test_director_keeps_a_member_whose_look_is_deleted_during_the_call(
+    run_world: RunWorld,
+    director_inputs: tuple[Actor, Song, TimelineOut],
+) -> None:
+    actor, song, timeline = director_inputs
+    member, (look,) = await _cast_member(run_world, actor, "Performer", looks=("Rain coat",))
+    job = await run_world.submit(
+        actor, song.track_id, request=_director_request(song, timeline, (member,))
+    )
+
+    async def delete_look() -> None:
+        async with run_world.factory() as session, session.begin():
+            assert await StudioCastLookRepository(session).delete(
+                look, member, user_id=actor.user_id, product_id=PRODUCT
+            )
+
+    await run_world.drive(
+        FakeLlm(
+            _draft("c3", "c6", "c7", cast=(CastDraft(member="m1", look="m1.l1"),)),
+            before_call=delete_look,
+        )
+    )
+
+    finished, out = await _finished_storyboard(run_world, actor, job.run.id)
+    # One look, however many shots wore it.
+    assert finished.warnings == [{"code": "cast_look_unavailable", "count": 1}]
+    assert _saved_cast(out) == [(ShotCast(cast_member_id=member, look_id=None),)] * 3
+
+
+async def test_director_counts_cast_lost_before_and_during_the_run_in_one_warning(
+    run_world: RunWorld,
+    director_inputs: tuple[Actor, Song, TimelineOut],
+) -> None:
+    actor, song, timeline = director_inputs
+    early, _ = await _cast_member(run_world, actor, "Gone early")
+    late, _ = await _cast_member(run_world, actor, "Gone late")
+    stays, _ = await _cast_member(run_world, actor, "Stays")
+    job = await run_world.submit(
+        actor, song.track_id, request=_director_request(song, timeline, (early, late, stays))
+    )
+    await _delete_member(run_world, actor, early)
+    both = (CastDraft(member="m1", look=None), CastDraft(member="m2", look=None))
+
+    await run_world.drive(
+        FakeLlm(
+            _draft("c3", "c6", "c7", cast=both),
+            before_call=lambda: _delete_member(run_world, actor, late),
+        )
+    )
+
+    finished, out = await _finished_storyboard(run_world, actor, job.run.id)
+    assert finished.warnings == [{"code": "cast_member_unavailable", "count": 2}]
+    assert _saved_cast(out) == [(ShotCast(cast_member_id=stays),)] * 3
+
+
+async def test_a_users_storyboard_still_refuses_a_deleted_member(
+    hold_world: HoldWorld,
+    song: Song,
+    client: AsyncTestClient[Litestar],
+) -> None:
+    timeline, _ = await create_timeline(hold_world, song, song.complete())
+    owner = {"user_id": song.user.id, "product_id": PRODUCT}
+    async with hold_world.factory() as session, session.begin():
+        members = StudioCastMemberRepository(session)
+        member = await members.insert(name="Performer", description=None, appearance=None, **owner)
+        assert await members.delete(member.id, **owner)
+    plain = _board()
+    first_scene = plain.scenes[0]
+    with_gone = replace(
+        plain,
+        scenes=(
+            replace(
+                first_scene,
+                shots=tuple(
+                    replace(shot, cast=(ShotCast(cast_member_id=member.id),))
+                    for shot in first_scene.shots
+                ),
+            ),
+        ),
+    )
+
+    refused = await client.post(
+        f"/v1/studio/audio/{song.audio_id}/storyboards",
+        headers=bearer(song.user.id),
+        json={"content": to_json(with_gone), "timeline_id": str(timeline.id)},
+    )
+    assert (refused.status_code, refused.json()["error"]) == (422, "document_invalid")
+    assert refused.json()["detail"]["issues"] == [
+        {
+            "path": f"scenes[0].shots[{index}].cast[0].cast_member_id",
+            "code": "cast_member_not_found",
+        }
+        for index in range(2)
+    ]
+
+    # What the director may do instead: the document that is left is the one hashed, so it is
+    # the same version as an identical one saved without the cast.
+    async with hold_world.factory() as session, session.begin():
+        service = StoryboardService(session)
+        kept = await service.create(
+            song.audio_id,
+            song.user.id,
+            PRODUCT,
+            StoryboardCreate(content=plain, timeline_id=timeline.id),
+            origin=StudioStoryboardOrigin.USER,
+        )
+        replayed = await service.create(
+            song.audio_id,
+            song.user.id,
+            PRODUCT,
+            StoryboardCreate(content=with_gone, timeline_id=timeline.id),
+            origin=StudioStoryboardOrigin.DIRECTOR,
+            drop_missing_cast=True,
+        )
+    assert (kept.created, kept.cast_removed, kept.looks_cleared) == (True, 0, 0)
+    assert (replayed.created, replayed.cast_removed, replayed.looks_cleared) == (False, 1, 0)
+    assert replayed.out.id == kept.out.id
+
+
 async def test_director_intake_refuses_bad_inputs_before_reserving(
     run_world: RunWorld,
     director_inputs: tuple[Actor, Song, TimelineOut],
@@ -750,14 +950,14 @@ async def test_concurrent_storyboard_creates_use_distinct_numbers(
     timeline, _ = await create_timeline(hold_world, song, song.complete())
 
     async def create(session: AsyncSession) -> int:
-        board, _ = await StoryboardService(session).create(
+        saved = await StoryboardService(session).create(
             song.audio_id,
             song.user.id,
             PRODUCT,
             StoryboardCreate(content=_board(), timeline_id=timeline.id),
             origin=StudioStoryboardOrigin.USER,
         )
-        return board.version_number
+        return saved.out.version_number
 
     racer = Racer(hold_world, create)
     async with hold_world.factory() as session, session.begin():

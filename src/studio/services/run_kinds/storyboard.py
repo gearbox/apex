@@ -55,7 +55,7 @@ from src.studio.services.storyboard import StoryboardService, require_complete_t
 from src.studio.timeline import decode_stored_timeline
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterator, Mapping
     from uuid import UUID
 
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -67,9 +67,13 @@ if TYPE_CHECKING:
     from src.studio.planner.outcome import RunOutcome
     from src.studio.run_requests import RunRequest
     from src.studio.services.run_kinds.base import ClaimedRun, StageCallback
+    from src.studio.services.storyboard import CreatedStoryboard
     from src.studio.timeline import TimelineDocument
 
 CAST_MEMBER_UNAVAILABLE: Final = "cast_member_unavailable"
+"""Run warning: chosen cast members were deleted before the result was saved."""
+CAST_LOOK_UNAVAILABLE: Final = "cast_look_unavailable"
+"""Run warning: looks the director used were deleted before the result was saved."""
 CUT_MENU_THINNED: Final = "cut_menu_thinned"
 
 
@@ -165,6 +169,14 @@ def _lyrics_snapshot(
         )
         for span in timeline.lines
     )
+
+
+def _cast_warnings(saved: CreatedStoryboard) -> Iterator[RunWarning]:
+    """What the save left out. The executor adds the members to those already gone at claim."""
+    if saved.cast_removed:
+        yield RunWarning(CAST_MEMBER_UNAVAILABLE, count=saved.cast_removed)
+    if saved.looks_cleared:
+        yield RunWarning(CAST_LOOK_UNAVAILABLE, count=saved.looks_cleared)
 
 
 class StoryboardHandler:
@@ -270,8 +282,8 @@ class StoryboardHandler:
             raise PlannerStateError("the director was asked to save another kind's outcome")
         service = StoryboardService(session)
 
-        async def save_under(parent: UUID | None) -> UUID:
-            saved, _ = await service.create(
+        async def save_under(parent: UUID | None) -> CreatedStoryboard:
+            return await service.create(
                 inputs.audio_version_id,
                 claimed.user_id,
                 claimed.product_id,
@@ -282,11 +294,12 @@ class StoryboardHandler:
                     make_current=False,
                 ),
                 origin=StudioStoryboardOrigin.DIRECTOR,
+                drop_missing_cast=True,
             )
-            return saved.id
 
+        lineage: tuple[RunWarning, ...] = ()
         try:
-            return SavedRun(result_storyboard_id=await save_under(director.parent_id))
+            saved = await save_under(director.parent_id)
         except StoryboardNotFound:
             # The claim holds no document lock. Match the existing run lineage fallback if the
             # old current version was switched out and deleted before this result could save.
@@ -298,7 +311,8 @@ class StoryboardHandler:
             )
             if audio is None:
                 raise PlannerStateError("the director audio input vanished") from None
-            return SavedRun(
-                result_storyboard_id=await save_under(audio.current_storyboard_id),
-                warnings=(RunWarning(WARNING_PARENT_VERSION_REPLACED),),
-            )
+            saved = await save_under(audio.current_storyboard_id)
+            lineage = (RunWarning(WARNING_PARENT_VERSION_REPLACED),)
+        return SavedRun(
+            result_storyboard_id=saved.out.id, warnings=(*lineage, *_cast_warnings(saved))
+        )

@@ -31,7 +31,12 @@ from src.core.enums import StudioRunKind, StudioRunStage
 from src.db.repositories.studio import StudioRunRepository
 from src.llm.port import LlmReplyError
 from src.studio.errors import StudioError
-from src.studio.planner.outcome import PINNED_MEMORY_UNAVAILABLE, RunWarning, lead_with
+from src.studio.planner.outcome import (
+    PINNED_MEMORY_UNAVAILABLE,
+    RunWarning,
+    join_warnings,
+    lead_with,
+)
 from src.studio.run_failures import (
     ERR_INTERNAL,
     ERR_TIMEOUT,
@@ -298,7 +303,7 @@ class StudioRunExecutor:
         """
         async with self._db.session() as session:
             saved = await handler.save(session, claimed, outcome)
-            warnings = [*claimed.claim_warnings, *saved.warnings]
+            warnings = join_warnings(claimed.claim_warnings, saved.warnings)
             if claimed.context.unavailable_memory_ids:
                 # Generic, for every kind: pins that were gone by the time the run started.
                 warnings = lead_with(

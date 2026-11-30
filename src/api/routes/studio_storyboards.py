@@ -50,10 +50,12 @@ class StudioStoryboardController(Controller):
         data: StoryboardCreate,
         studio_storyboard_service: StoryboardService,
     ) -> Response[StoryboardOut]:
-        out, created = await studio_storyboard_service.create(
+        saved = await studio_storyboard_service.create(
             audio_id, current_user_id, product_id, data, origin=StudioStoryboardOrigin.USER
         )
-        return Response(content=out, status_code=HTTP_201_CREATED if created else HTTP_200_OK)
+        return Response(
+            content=saved.out, status_code=HTTP_201_CREATED if saved.created else HTTP_200_OK
+        )
 
     @get("/audio/{audio_id:uuid}/storyboards")
     async def list_storyboards(

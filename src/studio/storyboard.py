@@ -119,6 +119,42 @@ def _cast_issues(shot: Shot, path: str, cast_lookup: CastLookup) -> Iterator[Doc
             yield DocumentIssue(f"{member_path}.look_id", CastLookNotFound.code)
 
 
+def without_missing_cast(
+    document: StoryboardDocument, cast_lookup: CastLookup
+) -> tuple[StoryboardDocument, int, int]:
+    """``document`` without its references to cast that no longer exists.
+
+    A shot loses a member that is not in ``cast_lookup``. It keeps a member whose look is no longer
+    theirs, without the look. Nothing else changes, so the shots cover what they covered.
+
+    Returns:
+        The document, how many distinct members were removed, and how many distinct looks were
+        cleared. A removed member's looks are not counted.
+    """
+    removed_members: set[UUID] = set()
+    cleared_looks: set[UUID] = set()
+
+    def kept(cast: tuple[ShotCast, ...]) -> Iterator[ShotCast]:
+        for item in cast:
+            looks = cast_lookup.get(item.cast_member_id)
+            if looks is None:
+                removed_members.add(item.cast_member_id)
+            elif item.look_id is not None and item.look_id not in looks:
+                cleared_looks.add(item.look_id)
+                yield replace(item, look_id=None)
+            else:
+                yield item
+
+    scenes = tuple(
+        replace(
+            scene,
+            shots=tuple(replace(shot, cast=tuple(kept(shot.cast))) for shot in scene.shots),
+        )
+        for scene in document.scenes
+    )
+    return replace(document, scenes=scenes), len(removed_members), len(cleared_looks)
+
+
 def shot_duration_issue(length_ms: int) -> str | None:
     if length_ms < STORYBOARD_SHOT_MIN_MS:
         return "shot_too_short"

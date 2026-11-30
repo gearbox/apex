@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import msgspec
@@ -42,6 +43,7 @@ from src.studio.storyboard import (
     normalize_storyboard,
     storyboard_hash,
     validate_storyboard,
+    without_missing_cast,
 )
 
 if TYPE_CHECKING:
@@ -54,7 +56,7 @@ if TYPE_CHECKING:
     from src.db.models.studio import StudioStoryboard
     from src.db.repositories.studio_storyboard import StoryboardSummary
     from src.db.repositories.studio_timeline import TimelineRow
-    from src.studio.storyboard import StoryboardDocument
+    from src.studio.storyboard import CastLookup, StoryboardDocument
 
 
 def _out(row: StudioStoryboard, duration_ms: int) -> StoryboardOut:
@@ -102,6 +104,19 @@ async def require_complete_timeline(
     return row
 
 
+@dataclass(frozen=True, slots=True)
+class CreatedStoryboard:
+    """The version :meth:`StoryboardService.create` saved, or found."""
+
+    out: StoryboardOut
+    created: bool
+    """``False``: an identical sibling already existed, and this is it."""
+    cast_removed: int = 0
+    """Distinct cast members left out because they no longer exist (``drop_missing_cast``)."""
+    looks_cleared: int = 0
+    """Distinct looks left out because they are no longer their member's (``drop_missing_cast``)."""
+
+
 class StoryboardService:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
@@ -147,7 +162,30 @@ class StoryboardService:
         data: StoryboardCreate,
         *,
         origin: StudioStoryboardOrigin,
-    ) -> tuple[StoryboardOut, bool]:
+        drop_missing_cast: bool = False,
+    ) -> CreatedStoryboard:
+        """Save ``data`` as a version of the audio's storyboard, or find the identical sibling.
+
+        Args:
+            audio_id: The audio version the storyboard belongs to.
+            user_id: Its owner.
+            product_id: The owner's product.
+            data: The document, the timeline it was cut to, its parent and whether to select it.
+            origin: Who wrote it. Chosen by the server.
+            drop_missing_cast: What a reference to cast that does not exist means. ``False`` (a
+                user's own document) refuses it. ``True`` is for the director alone: cast stays
+                editable while a run works, so a member or look deleted meanwhile is taken out of
+                the document (:func:`~src.studio.storyboard.without_missing_cast`) and a paid
+                result is kept. The removal and the validation see the same read of the cast.
+
+        Raises:
+            StudioDocumentInvalid: With every issue found in the document.
+            AudioVersionNotFound: The audio version is not the caller's.
+            TimelineNotFound: The timeline is not one of this audio's.
+            TimelineIncomplete: The timeline is not complete.
+            StoryboardNotFound: The parent is not one of this audio's storyboards.
+            StoryboardLimitReached: The audio already holds the most versions it may.
+        """
         document = normalize_storyboard(data.content)
         audio = await lock_owned_audio(self._session, audio_id, user_id, product_id)
         await require_complete_timeline(
@@ -156,11 +194,19 @@ class StoryboardService:
         if data.parent_id is not None:
             await self._get(data.parent_id, user_id, product_id, audio_id=audio_id)
 
+        cast_lookup: CastLookup | None = None
+        cast_removed = looks_cleared = 0
+        if drop_missing_cast:
+            # Before the hash: the sibling and the new row are the document that is kept.
+            cast_lookup = await self._cast_lookup(document, user_id, product_id)
+            document, cast_removed, looks_cleared = without_missing_cast(document, cast_lookup)
         digest = storyboard_hash(document, data.timeline_id)
         sibling = await self._storyboards.find_sibling(audio_id, data.parent_id, digest)
         if sibling is not None:
             await self._select_if_requested(audio_id, sibling, data, audio.current_storyboard_id)
-            return await self.get(sibling, user_id, product_id), False
+            return CreatedStoryboard(
+                await self.get(sibling, user_id, product_id), False, cast_removed, looks_cleared
+            )
 
         if audio.plan_version_id is None:
             raise RuntimeError("a storyboard timeline has no linked plan")
@@ -169,11 +215,13 @@ class StoryboardService:
         )
         if plan_row is None or plan_row.kind != StudioDocumentKind.PLAN.value:
             raise RuntimeError("a storyboard timeline's linked plan is missing")
+        if cast_lookup is None:
+            cast_lookup = await self._cast_lookup(document, user_id, product_id)
         issues = validate_storyboard(
             document,
             duration_ms=audio.duration_ms,
             plan=decode_plan(plan_row),
-            cast_lookup=await self._cast_lookup(document, user_id, product_id),
+            cast_lookup=cast_lookup,
         )
         if issues:
             raise StudioDocumentInvalid(tuple(issues))
@@ -198,7 +246,7 @@ class StoryboardService:
                 is_complete=is_complete(document, duration_ms=audio.duration_ms),
             )
         await self._select_if_requested(audio_id, row.id, data, audio.current_storyboard_id)
-        return _out(row, audio.duration_ms), True
+        return CreatedStoryboard(_out(row, audio.duration_ms), True, cast_removed, looks_cleared)
 
     async def _cast_lookup(
         self, document: StoryboardDocument, user_id: UUID, product_id: str

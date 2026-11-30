@@ -43,6 +43,7 @@ __all__ = [
     "RunWarning",
     "StoryboardReady",
     "cap_warnings",
+    "join_warnings",
     "kept_after_failed_round",
     "lead_with",
     "refused",
@@ -86,6 +87,28 @@ def cap_warnings(warnings: Sequence[RunWarning], *, limit: int = MAX_WARNINGS) -
     if len(warnings) <= limit:
         return list(warnings)
     return [*warnings[: limit - 1], RunWarning(WARNINGS_TRUNCATED)]
+
+
+def join_warnings(claimed: Sequence[RunWarning], saved: Sequence[RunWarning]) -> list[RunWarning]:
+    """The warnings from the claim, then those from the save, naming each counted fact once.
+
+    A save-time warning that counts what a claim-time one counts (the same code, both with a
+    ``count``, neither tied to a ``path``) is added to that count instead of listed a second time.
+    """
+    joined = list(claimed)
+    counted = {
+        warning.code: index
+        for index, warning in enumerate(joined)
+        if warning.path is None and warning.count is not None
+    }
+    for warning in saved:
+        index = counted.get(warning.code)
+        if index is None or warning.path is not None or warning.count is None:
+            joined.append(warning)
+            continue
+        earlier = joined[index]
+        joined[index] = RunWarning(earlier.code, count=(earlier.count or 0) + warning.count)
+    return joined
 
 
 def lead_with(warning: RunWarning, warnings: Sequence[RunWarning]) -> list[RunWarning]:
