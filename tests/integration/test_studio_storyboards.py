@@ -814,6 +814,48 @@ async def test_director_counts_cast_lost_before_and_during_the_run_in_one_warnin
     assert _saved_cast(out) == [(ShotCast(cast_member_id=stays),)] * 3
 
 
+async def test_director_reports_a_replaced_parent_with_the_cast_lost_during_the_call(
+    run_world: RunWorld,
+    director_inputs: tuple[Actor, Song, TimelineOut],
+) -> None:
+    actor, song, timeline = director_inputs
+    member, _ = await _cast_member(run_world, actor, "Performer")
+    async with run_world.factory() as session, session.begin():
+        parent = await StoryboardService(session).create(
+            song.audio_id,
+            actor.user_id,
+            PRODUCT,
+            StoryboardCreate(content=_board(), timeline_id=timeline.id, make_current=True),
+            origin=StudioStoryboardOrigin.USER,
+        )
+    job = await run_world.submit(
+        actor, song.track_id, request=_director_request(song, timeline, (member,))
+    )
+
+    async def delete_parent_and_member() -> None:
+        async with run_world.factory() as session, session.begin():
+            service = StoryboardService(session)
+            await service.set_current(song.audio_id, actor.user_id, PRODUCT, None)
+            await service.delete(parent.out.id, actor.user_id, PRODUCT)
+        await _delete_member(run_world, actor, member)
+
+    (claimed,) = await run_world.drive(
+        FakeLlm(
+            _draft("c3", "c6", "c7", cast=(CastDraft(member="m1", look=None),)),
+            before_call=delete_parent_and_member,
+        )
+    )
+
+    assert claimed.context.director is not None
+    assert claimed.context.director.parent_id == parent.out.id
+    finished, out = await _finished_storyboard(run_world, actor, job.run.id)
+    assert finished.warnings == [
+        {"code": "parent_version_replaced"},
+        {"code": "cast_member_unavailable", "count": 1},
+    ]
+    assert (out.parent_id, _saved_cast(out)) == (None, [(), (), ()])
+
+
 async def test_a_users_storyboard_still_refuses_a_deleted_member(
     hold_world: HoldWorld,
     song: Song,
