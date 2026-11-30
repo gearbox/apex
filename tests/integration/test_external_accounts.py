@@ -705,7 +705,7 @@ async def test_a_callback_that_loses_to_a_closure_revokes_its_new_grant(
     )
 
     assert outcome == LinkRedirect(
-        url="https://synthara.test/studio/integrations#suno_error=account_inactive",
+        url="https://synthara.test/app/studio/integrations#suno_error=account_inactive",
         connected=False,
     )
     assert oauth.revoked == ["refresh-new"]

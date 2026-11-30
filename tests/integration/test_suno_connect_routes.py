@@ -26,7 +26,7 @@ from src.api.middleware.product import ProductMiddleware
 from src.api.routes.integrations_suno import SunoIntegrationController
 from src.api.security.jwt import JWTConfig, JWTService
 from src.api.services.external_accounts import ExternalAccountService  # noqa: TC001
-from src.api.services.suno_link import SunoLinkService
+from src.api.services.suno_link import SUNO_LINK_RETURN_PATH, SunoLinkService
 from src.api.services.token_revocation import TokenRevocationService
 from src.core.external_providers import ExternalProviderError
 from src.db.models.external_account import ExternalAccountLink
@@ -234,7 +234,7 @@ async def test_the_callback_connects_the_account_and_clears_the_binding(
         verifier = harness.store.flows[state].code_verifier
         response = await _return(client, code=_CODE, state=state)
 
-    assert response.headers["location"] == f"{_APP_URL}/studio/integrations#suno=connected"
+    assert response.headers["location"] == f"{_APP_URL}{SUNO_LINK_RETURN_PATH}#suno=connected"
     assert response.headers["cache-control"] == "no-store"
     assert response.headers["referrer-policy"] == "no-referrer"
     (cookie,) = response.headers.get_list("set-cookie")
@@ -353,7 +353,7 @@ async def test_the_flow_finishes_only_in_the_browser_that_started_it(
 
     assert _fragment(response) == {"suno_error": "binding_mismatch"}
     # The flow's return_to belongs to the browser that did not come back.
-    assert urlsplit(response.headers["location"]).path == "/studio/integrations"
+    assert urlsplit(response.headers["location"]).path == SUNO_LINK_RETURN_PATH
     assert harness.oauth.exchanges == []
     assert await harness.row(user) is None
 
@@ -368,7 +368,7 @@ async def test_a_flow_of_another_product_is_refused(harness: _Harness, user: Use
         answered = await _return(other, code=_CODE, state=state)
 
     assert _fragment(answered) == {"suno_error": "invalid_state"}
-    assert answered.headers["location"].startswith("https://vex.pics/studio/integrations#")
+    assert answered.headers["location"].startswith(f"https://vex.pics{SUNO_LINK_RETURN_PATH}#")
     assert await harness.row(user) is None
 
 

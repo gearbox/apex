@@ -44,7 +44,7 @@ class SunoAuthorizeRequest(msgspec.Struct, kw_only=True, forbid_unknown_fields=T
     """Start connecting a Suno account."""
 
     return_to: Annotated[str, msgspec.Meta(max_length=512)] | None = None
-    """A same-origin path of the app to come back to; ``/studio/integrations`` when omitted."""
+    """A same-origin path of the app to come back to; ``/app/studio/integrations`` when omitted."""
     generate: bool = False
     """Also ask for permission to spend Suno credits (``credits:spend``), so songs can be
     generated. ``404`` while generation is off."""
