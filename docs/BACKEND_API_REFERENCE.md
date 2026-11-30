@@ -1,6 +1,10 @@
 # Backend API Reference — Apex REST API
 
-> _Last updated: 2026-11-29 — **Suno generation (additive, off by default; §2d).** A user who
+> _Last updated: 2026-11-30 — **Studio Storyboards (migration 066).** Save timed shot lists,
+> import Suno beat and section analysis, or queue a director run for a complete timeline.
+> See the Studio Storyboards section below._
+>
+> _Prior (2026-11-29) — **Suno generation (additive, off by default; §2d).** A user who
 > allows spending (`authorize {generate: true}`) generates songs from a track's plan and lyrics on
 > their own Suno credits, listens to them through Apex and keeps the ones they like. New event
 > `studio.suno_generation.updated`. Additive fields: `SunoConnection.can_generate`,
@@ -674,6 +678,26 @@ Limits: `SUNO_GENERATIONS_PER_USER_PER_HOUR` (20) and
 `SUNO_GENERATIONS_ACTIVE_PER_USER` (3).
 
 ---
+
+
+### Studio Storyboards
+
+See [Studio contract §19](contracts/studio-contract.md#19-storyboards) for request and response
+types, validation and deletion rules. The routes require Studio and authentication. Suno analysis
+import also requires the Suno link feature. Director runs use the Studio runs feature.
+
+| Method | Path | Result |
+|---|---|---|
+| GET | `/v1/studio/audio/{id}/analysis` | Cached analysis, `no-store` |
+| POST | `/v1/studio/audio/{id}/analysis/imports/suno` | `201` first import, `200` refresh or replay, `202` partial, `409` with `Retry-After` while empty |
+| GET / POST | `/v1/studio/audio/{id}/storyboards` | Paginated history or a saved storyboard |
+| PUT | `/v1/studio/audio/{id}/storyboards/current` | Updated audio; body `{storyboard_id}` |
+| GET / DELETE | `/v1/studio/storyboards/{id}` | Detail or `204` |
+| POST | `/v1/studio/tracks/{id}/runs` | Queue `{kind: "storyboard", brief, ...}` with `Idempotency-Key` |
+
+`TrackAudio` adds `current_storyboard_id` and `storyboard_count`. `Run` adds
+`result_storyboard_id` and `cast_member_ids_used`. After a director run succeeds, read and
+review its storyboard, then explicitly make it current.
 
 ## 3. User Profile
 
