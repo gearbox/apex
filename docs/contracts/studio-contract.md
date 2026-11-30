@@ -1869,9 +1869,14 @@ interface AudioAnalysis {
 
 Times are rounded to milliseconds. Beats must increase strictly. Beats outside the audio and
 sections with out-of-range or empty spans are dropped and counted. Section labels are limited to
-40 characters. A downbeat has `bar == 1`, regardless of meter. When Suno is processing but
-supplies beats or sections and a matching duration, the import stores the available parts and
-returns `partial: true`. A subsequent import can replace them with the completed analysis.
+40 characters. A downbeat has `bar == 1`, regardless of meter.
+
+Suno computes the beats (with the tempo, meter and key) and the sections (with the song's
+duration) separately, and serves each as soon as it is ready. When Suno is still processing but
+supplies beats or sections, the import stores the available parts and returns `partial: true`.
+A partial import may have beats and no sections, and a later import completes it. When Suno
+cannot compute the sections, the completed analysis has beats and no sections, and is stored
+with `partial: false`.
 
 | Error | Status | Condition |
 |---|---|---|
@@ -1880,7 +1885,7 @@ returns `partial: true`. A subsequent import can replace them with the completed
 | `audio_not_from_suno` | 409 | The audio version has no Suno source |
 | `suno_analysis_processing` | 409 | Suno has neither part ready yet. Retry after 30 seconds |
 | `suno_analysis_unavailable` | 422 | Suno has no analysis for this song |
-| `suno_analysis_mismatch` | 422 | Suno did not supply a duration within 1,000 ms of the stored file |
+| `suno_analysis_mismatch` | 422 | Suno reports a duration more than 1 s from the file's. Nothing is stored |
 
 Shared Suno errors and retry headers are as in §17.
 

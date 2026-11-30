@@ -38,11 +38,18 @@ if TYPE_CHECKING:
     from src.integrations.suno.port import SunoAnalysis, SunoClientPort
 
 _MAX_PART_BYTES = 262144
+_DURATION_TOLERANCE_MS = 1_000
 
 
 def _to_ms(seconds: float) -> int | None:
     milliseconds = seconds * 1000
     return round(milliseconds) if math.isfinite(milliseconds) else None
+
+
+def _contradicts_file(reported_s: float, duration_ms: int) -> bool:
+    """Whether a duration Suno reported is not the stored file's."""
+    reported = _to_ms(reported_s)
+    return reported is None or abs(reported - duration_ms) > _DURATION_TOLERANCE_MS
 
 
 def normalize_analysis(analysis: SunoAnalysis, duration_ms: int) -> AudioAnalysis:
@@ -121,6 +128,26 @@ class SunoAnalysisImportService:
     async def import_for_audio(
         self, audio_id: UUID, user_id: UUID, product_id: str
     ) -> tuple[AudioAnalysisOut, bool]:
+        """Fetch the analysis of the audio version's Suno song and cache it for its library asset.
+
+        Suno computes the analysis in separate runs and serves each part as soon as its run
+        completes. The beats arrive with the tempo, meter and key, and ``duration_s`` arrives
+        with the **sections**. So there is no duration while the sections are still being
+        computed (a partial import with beats only), nor in a completed analysis whose sections
+        run failed. Both are stored. The duration is therefore compared with the file's only when
+        Suno gave one. That check is defensive (the song id is the audio version's own), and
+        :func:`normalize_analysis` drops every beat and section past the file's end either way.
+
+        Returns:
+            The stored analysis, and whether it is a new row.
+
+        Raises:
+            AudioVersionNotFound: The audio version is not the caller's, or was deleted meanwhile.
+            AudioNotFromSuno: The audio version has no Suno song.
+            SunoAnalysisProcessing: Neither beats nor sections are ready yet.
+            SunoAnalysisUnavailable: Suno has no analysis for the song.
+            SunoAnalysisMismatch: Suno's duration is more than 1 s from the file's.
+        """
         audio = await self._audio.get(audio_id, user_id=user_id, product_id=product_id)
         if audio is None:
             raise AudioVersionNotFound
@@ -140,8 +167,9 @@ class SunoAnalysisImportService:
             raise SunoAnalysisProcessing
         if analysis.status == "unavailable":
             raise SunoAnalysisUnavailable
-        duration = _to_ms(analysis.duration_s) if analysis.duration_s is not None else None
-        if duration is None or abs(duration - audio.duration_ms) > 1_000:
+        if analysis.duration_s is not None and _contradicts_file(
+            analysis.duration_s, audio.duration_ms
+        ):
             raise SunoAnalysisMismatch
 
         content = normalize_analysis(analysis, audio.duration_ms)

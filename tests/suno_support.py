@@ -30,8 +30,10 @@ from src.integrations.suno.port import (
     SunoAccount,
     SunoAlignment,
     SunoAnalysis,
+    SunoBeat,
     SunoCreation,
     SunoDownload,
+    SunoSection,
     SunoSong,
     SunoStream,
     SunoWord,
@@ -69,6 +71,7 @@ __all__ = [
     "InMemorySunoLinkStore",
     "download_url",
     "fixture_alignment",
+    "fixture_analysis",
     "link",
     "make_account",
     "make_accounts",
@@ -237,6 +240,23 @@ def make_account(**fields: object) -> SunoAccount:
     }
     values.update(fields)
     return SunoAccount(**values)  # type: ignore[arg-type]
+
+
+def fixture_analysis(name: str) -> SunoAnalysis:
+    """``tests/fixtures/suno/{name}.json`` as the adapter returns it."""
+    body = json.loads((_FIXTURES / f"{name}.json").read_text())
+    return SunoAnalysis(
+        status=body["status"],
+        bpm=body["bpm"],
+        time_signature=body["time_signature"],
+        key=body["key"],
+        duration_s=body["duration_s"],
+        beats=tuple(SunoBeat(beat["time_s"], beat["bar_position"]) for beat in body["beats"]),
+        sections=tuple(
+            SunoSection(section["start_s"], section["end_s"], section["label"])
+            for section in body["sections"]
+        ),
+    )
 
 
 def fixture_alignment() -> SunoAlignment:

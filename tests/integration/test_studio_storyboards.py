@@ -19,6 +19,7 @@ from src.api.routes.studio_storyboards import (
     SunoAnalysisImportController,
 )
 from src.api.schemas.studio_storyboards import StoryboardCreate
+from src.api.services.suno_analysis import SunoAnalysisImportService
 from src.core.enums import StudioStoryboardOrigin
 from src.db.models.library import LibraryAudioAnalysis
 from src.db.models.studio import (
@@ -56,7 +57,7 @@ from tests.library_holds_support import bearer, build_app
 from tests.llm_support import FakeLlm
 from tests.studio_runs_support import PRODUCT
 from tests.studio_support import to_json
-from tests.suno_support import FakeSunoClient
+from tests.suno_support import FakeSunoClient, fixture_analysis
 from tests.timeline_support import DURATION_MS, committed_song, create_timeline
 from tests.track_audio_support import Racer, attach_body, audio_service, committed_track
 
@@ -228,11 +229,22 @@ class _Accounts:
         return await call("example-token")
 
 
+@pytest.fixture
+def suno_fake(monkeypatch: pytest.MonkeyPatch) -> FakeSunoClient:
+    """The Suno adapter behind the analysis import route."""
+    fake = FakeSunoClient()
+    monkeypatch.setattr(
+        "src.api.dependencies.suno.get_suno_stack",
+        lambda: SimpleNamespace(accounts=_Accounts(), client=fake),
+    )
+    return fake
+
+
 async def test_analysis_routes_share_one_asset_cache(
     hold_world: HoldWorld,
     song: Song,
     client: AsyncTestClient[Litestar],
-    monkeypatch: pytest.MonkeyPatch,
+    suno_fake: FakeSunoClient,
 ) -> None:
     owner = song.user
     asset = await hold_world.audio(owner, duration_ms=DURATION_MS)
@@ -248,11 +260,6 @@ async def test_analysis_routes_share_one_asset_cache(
             )
             for track in tracks
         ]
-    fake = FakeSunoClient()
-    monkeypatch.setattr(
-        "src.api.dependencies.suno.get_suno_stack",
-        lambda: SimpleNamespace(accounts=_Accounts(), client=fake),
-    )
     path = f"/v1/studio/audio/{audios[0].id}/analysis"
     headers = bearer(owner.id)
     post = path + "/imports/suno"
@@ -262,23 +269,23 @@ async def test_analysis_routes_share_one_asset_cache(
         f"/v1/studio/audio/{song.audio_id}/analysis/imports/suno", headers=headers
     )
     assert (wrong_origin.status_code, wrong_origin.json()["error"]) == (409, "audio_not_from_suno")
-    assert not fake.calls
+    assert not suno_fake.calls
 
-    fake.analysis = SunoAnalysis(status="processing")
+    suno_fake.analysis = SunoAnalysis(status="processing")
     pending = await client.post(post, headers=headers)
     assert (pending.status_code, pending.json()["error"], pending.headers["Retry-After"]) == (
         409,
         "suno_analysis_processing",
         "30",
     )
-    fake.analysis = SunoAnalysis(status="unavailable")
+    suno_fake.analysis = SunoAnalysis(status="unavailable")
     unavailable = await client.post(post, headers=headers)
     assert (unavailable.status_code, unavailable.json()["error"]) == (
         422,
         "suno_analysis_unavailable",
     )
 
-    fake.analysis = SunoAnalysis(status="complete", duration_s=62)
+    suno_fake.analysis = SunoAnalysis(status="complete", duration_s=62)
     wrong = await client.post(post, headers=headers)
     assert (wrong.status_code, wrong.json()["error"]) == (422, "suno_analysis_mismatch")
     assert (await client.get(path, headers=headers)).status_code == 404
@@ -295,7 +302,7 @@ async def test_analysis_routes_share_one_asset_cache(
             SunoSection(3, 61, "Over"),
         ),
     )
-    fake.analysis = complete
+    suno_fake.analysis = complete
     created = await client.post(post, headers=headers)
     assert created.status_code == 201, created.text
     assert created.headers["Cache-Control"] == "no-store"
@@ -327,14 +334,14 @@ async def test_analysis_routes_share_one_asset_cache(
             ).one()
         )
 
-    fake.analysis = replace_dataclass(complete, status="processing", sections=())
+    suno_fake.analysis = replace_dataclass(complete, status="processing", sections=())
     partial = await client.post(post, headers=headers)
     assert (partial.status_code, partial.json()["partial"], partial.json()["sections"]) == (
         202,
         True,
         [],
     )
-    fake.analysis = complete
+    suno_fake.analysis = complete
     replaced = await client.post(post, headers=headers)
     assert (replaced.status_code, replaced.json()) == (200, body)
     async with hold_world.factory() as session:
@@ -346,12 +353,84 @@ async def test_analysis_routes_share_one_asset_cache(
         )
 
 
+async def _suno_audio(world: HoldWorld, user: User) -> UUID:
+    """A new track's audio version of a Suno song, on a 60 s file of its own."""
+    asset = await world.audio(user, duration_ms=DURATION_MS)
+    track_id = await committed_track(world, user)
+    async with world.factory() as session, session.begin():
+        audio = await audio_service(session).create(
+            track_id, user.id, PRODUCT, attach_body(asset), source=AudioSource.suno("clip-example")
+        )
+    return audio.id
+
+
+_BEAT_TIMES_MS = [100, 981, 1862, 2743, 3624, 4505, 5386, 6267]
+
+
+async def test_analysis_is_imported_before_suno_knows_the_duration_then_completed(
+    hold_world: HoldWorld,
+    song: Song,
+    client: AsyncTestClient[Litestar],
+    suno_fake: FakeSunoClient,
+) -> None:
+    path = f"/v1/studio/audio/{await _suno_audio(hold_world, song.user)}/analysis"
+    headers = bearer(song.user.id)
+    beats_only = replace_dataclass(fixture_analysis("analysis_beats_only"), key="A minor")
+    assert (beats_only.status, beats_only.duration_s, beats_only.sections) == (
+        "processing",
+        None,
+        (),
+    )
+
+    suno_fake.analysis = beats_only
+    partial = await client.post(f"{path}/imports/suno", headers=headers)
+    assert partial.status_code == 202, partial.text
+    stored = partial.json()
+    assert (stored["partial"], stored["sections"]) == (True, [])
+    assert (stored["bpm"], stored["time_signature"], stored["key"]) == (68.1, 4, "A minor")
+    assert [beat["t_ms"] for beat in stored["beats"]] == _BEAT_TIMES_MS
+    assert (await client.get(path, headers=headers)).json() == stored
+
+    suno_fake.analysis = replace_dataclass(
+        beats_only,
+        status="complete",
+        duration_s=60.0,
+        sections=(SunoSection(0.0, 3.624, "Intro"), SunoSection(3.624, 60.0, "Verse")),
+    )
+    completed = await client.post(f"{path}/imports/suno", headers=headers)
+    assert completed.status_code == 200, completed.text
+    assert (completed.json()["partial"], completed.json()["beats"]) == (False, stored["beats"])
+    assert completed.json()["sections"] == [
+        {"start_ms": 0, "end_ms": 3624, "label": "Intro"},
+        {"start_ms": 3624, "end_ms": 60_000, "label": "Verse"},
+    ]
+    assert (await client.get(path, headers=headers)).json() == completed.json()
+
+
+async def test_analysis_whose_sections_run_failed_is_stored_with_its_beats(
+    hold_world: HoldWorld,
+    song: Song,
+    client: AsyncTestClient[Litestar],
+    suno_fake: FakeSunoClient,
+) -> None:
+    path = f"/v1/studio/audio/{await _suno_audio(hold_world, song.user)}/analysis"
+    headers = bearer(song.user.id)
+    suno_fake.analysis = replace_dataclass(
+        fixture_analysis("analysis_beats_only"), status="complete"
+    )
+
+    created = await client.post(f"{path}/imports/suno", headers=headers)
+    assert created.status_code == 201, created.text
+    stored = created.json()
+    assert (stored["partial"], stored["sections"], stored["dropped_beats"]) == (False, [], 0)
+    assert [beat["t_ms"] for beat in stored["beats"]] == _BEAT_TIMES_MS
+    assert (await client.get(path, headers=headers)).json() == stored
+
+
 async def test_analysis_network_call_has_no_request_transaction(
     hold_world: HoldWorld,
     song: Song,
 ) -> None:
-    from src.api.services.suno_analysis import SunoAnalysisImportService
-
     asset = await hold_world.audio(song.user, duration_ms=DURATION_MS)
     async with hold_world.factory() as session, session.begin():
         audio = await audio_service(session).create(
@@ -749,3 +828,59 @@ async def test_director_uses_asset_analysis_and_the_default_performer(
     finished = await run_world.run(job.run.id)
     assert finished.status == "succeeded"
     assert run_out(finished).cast_member_ids_used == [member.id]
+
+
+async def test_director_cuts_on_the_downbeats_of_a_beats_only_import(
+    run_world: RunWorld,
+    hold_world: HoldWorld,
+    director_inputs: tuple[Actor, Song, TimelineOut],
+) -> None:
+    from src.core.library_ref import AssetRef
+    from src.db.repositories.studio_track_audio import StudioTrackAudioRepository
+
+    actor, song, timeline = director_inputs
+    async with run_world.factory() as session:
+        user = await session.get(User, actor.user_id)
+        row = await StudioTrackAudioRepository(session).get(
+            song.audio_id, user_id=actor.user_id, product_id=PRODUCT
+        )
+    assert user is not None and row is not None
+    # The analysis is a fact of the file: import it through a Suno version of the same asset.
+    other_track = await committed_track(hold_world, user)
+    async with run_world.factory() as session, session.begin():
+        suno_audio = await audio_service(session).create(
+            other_track,
+            actor.user_id,
+            PRODUCT,
+            attach_body(AssetRef(row.source, row.asset_id)),
+            source=AudioSource.suno("clip-example"),
+        )
+    fake = FakeSunoClient(analysis=fixture_analysis("analysis_beats_only"))
+    async with run_world.factory() as session:
+        imported, _ = await SunoAnalysisImportService(
+            session, accounts=_Accounts(), suno=fake
+        ).import_for_audio(suno_audio.id, actor.user_id, PRODUCT)
+        await session.commit()
+    assert (imported.partial, imported.sections) == (True, ())
+
+    job = await run_world.submit(
+        actor,
+        song.track_id,
+        request=StoryboardRunRequest(
+            brief="Storyboard",
+            audio_version_id=song.audio_id,
+            timeline_id=timeline.id,
+            cast_member_ids=(),
+        ),
+    )
+    llm = FakeLlm(_draft("c4", "c7", "c8"))
+    (claimed,) = await run_world.drive(llm)
+
+    # The downbeat at 100 ms merges into the first section's start; the next stands alone.
+    downbeats = [cut.t_ms for cut in claimed.context.cuts if "downbeat" in cut.reasons]
+    assert downbeats == [0, 3624]
+    assert claimed.context.analysis is not None
+    assert (claimed.context.analysis.bpm, claimed.context.analysis.downbeat_count) == (68.1, 2)
+    assert "No audio analysis or downbeat grid" not in llm.calls[0][1].content
+    finished = await run_world.run(job.run.id)
+    assert finished.status == "succeeded", (finished.error_code, finished.error_detail)
