@@ -41,6 +41,9 @@ _PRIVACY_PINS = {
     (Product.SYNTHARA, date(2026, 12, 3)): (
         "371de2311878f93a6cc47bda018a094bfcc847ffe72ed56ec5c46be71e451ef3"
     ),
+    (Product.SYNTHARA, date(2026, 12, 4)): (
+        "92626e5120ed660d36041328b822ec0772aa4f0611708f502b3b5e52d920225f"
+    ),
 }
 
 
@@ -57,6 +60,7 @@ def test_published_documents_load_on_every_version_date() -> None:
         date(2026, 12, 1),
         date(2026, 12, 2),
         date(2026, 12, 3),
+        date(2026, 12, 4),
     ):
         assert _load(today) is not None
 
@@ -321,3 +325,13 @@ def test_the_generation_version_changes_only_the_documented_lines() -> None:
     # placeholders stay for the operator (production startup refuses them, as before)
     assert "DRAFTING NOTE" not in current.content_md
     assert [line for line in added[1:] if "[" in line] == []
+
+
+def test_synthara_privacy_discloses_director_cast_text_from_2026_12_04() -> None:
+    effective = date(2026, 12, 4)
+    policy = _load(effective).current(Product.SYNTHARA, LegalDocumentType.PRIVACY, today=effective)
+
+    assert policy.version == effective
+    assert "cast names, descriptions, appearance notes" in policy.content_md
+    assert "The storyboard director receives cast text only." in policy.content_md
+    assert policy.requires_reacceptance is False

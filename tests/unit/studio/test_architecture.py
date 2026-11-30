@@ -895,10 +895,12 @@ def test_the_prompt_versions_are_v2() -> None:
     for name, version in expected.items():
         text = (PLANNER / "prompts" / name).read_text()
         assert f'PROMPT_VERSION: Final = "{version}"' in text, name
+    director = (SRC / "studio/director/prompts/storyboard_v1.py").read_text()
+    assert 'PROMPT_VERSION: Final = "storyboard-v1"' in director
     for path in (SRC / "studio/services/run_kinds").glob("*.py"):
-        assert not re.search(r"prompts\.\w+_v1\b", path.read_text()), path
+        assert not re.search(r"prompts\.(?:plan|lyrics|revise_lyrics)_v1\b", path.read_text()), path
     for path in (PLANNER / "graphs").glob("*.py"):
-        assert not re.search(r"prompts\.\w+_v1\b", path.read_text()), path
+        assert not re.search(r"prompts\.(?:plan|lyrics|revise_lyrics)_v1\b", path.read_text()), path
 
 
 def test_the_memory_lock_order_is_documented_where_the_locks_are_taken() -> None:
