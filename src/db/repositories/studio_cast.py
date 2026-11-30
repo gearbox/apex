@@ -143,6 +143,22 @@ class StudioCastMemberRepository:
         )
         return result.scalar_one_or_none()
 
+    async def get_many(
+        self, member_ids: Collection[UUID], *, user_id: UUID, product_id: str
+    ) -> Sequence[StudioCastMember]:
+        if not member_ids:
+            return []
+        result = await self._session.execute(
+            select(StudioCastMember)
+            .where(
+                StudioCastMember.id.in_(member_ids),
+                StudioCastMember.user_id == user_id,
+                StudioCastMember.product_id == product_id,
+            )
+            .execution_options(**_FRESH)
+        )
+        return result.scalars().all()
+
     async def lock(
         self, member_id: UUID, *, user_id: UUID, product_id: str
     ) -> StudioCastMember | None:

@@ -23,7 +23,7 @@ from src.studio.planner.graphs.lyrics import (
 )
 from src.studio.planner.outcome import LyricsReady, cap_warnings
 from src.studio.planner.prompts.lyrics_v2 import PROMPT_VERSION
-from src.studio.run_requests import LyricsRunRequest, RunRequest
+from src.studio.run_requests import LyricsRunRequest, RunInputs, RunRequest
 from src.studio.services.mappers import decode_plan
 from src.studio.services.run_kinds.base import (
     LoadedRun,
@@ -70,6 +70,8 @@ class LyricsHandler:
     ) -> LoadedRun:
         """Load the input plan named in the run's inputs (never the track's current plan)."""
         inputs = require_inputs(run)
+        if not isinstance(inputs, RunInputs):
+            raise PlannerStateError("expected lyrics run inputs")
         plan_row = await load_input_version(
             session, run, inputs.plan_version_id, StudioDocumentKind.PLAN
         )
@@ -86,7 +88,11 @@ class LyricsHandler:
     ) -> RunOutcome:
         request = claimed.request
         plan = claimed.documents.plan
-        if not isinstance(request, LyricsRunRequest) or plan is None or claimed.inputs is None:
+        if (
+            not isinstance(request, LyricsRunRequest)
+            or plan is None
+            or not isinstance(claimed.inputs, RunInputs)
+        ):
             raise PlannerStateError("the lyrics handler was given a run it cannot work on")
         state = initial_state(
             claimed.context,
@@ -102,7 +108,7 @@ class LyricsHandler:
         self, session: AsyncSession, claimed: ClaimedRun, outcome: RunOutcome
     ) -> SavedRun:
         """Save the lyrics based on the input plan, as a child of the lyrics current at claim."""
-        if not isinstance(outcome, LyricsReady) or claimed.inputs is None:
+        if not isinstance(outcome, LyricsReady) or not isinstance(claimed.inputs, RunInputs):
             raise PlannerStateError("the lyrics handler was asked to save something else")
         lyrics = outcome.lyrics
         plan_version_id = claimed.inputs.plan_version_id

@@ -1165,6 +1165,18 @@ class StudioTimelineOrigin(StrEnum):
     ALIGNER = "aligner"
 
 
+class AudioAnalysisSource(StrEnum):
+    """Who analyzed a library audio asset."""
+
+    SUNO = "suno"
+    APEX = "apex"
+
+
+class StudioStoryboardOrigin(StrEnum):
+    USER = "user"
+    DIRECTOR = "director"
+
+
 class StudioTimedLyricsFormat(StrEnum):
     """A lyric file a realized timeline can be exported as."""
 
@@ -1218,11 +1230,12 @@ class StudioMemoryOrigin(StrEnum):
 
 
 class StudioRunKind(StrEnum):
-    """What a planner run produces. Declared in full so the CHECK needs no later migration."""
+    """What a Studio run produces."""
 
     PLAN = "plan"
     LYRICS = "lyrics"
     REVISE_LYRICS = "revise_lyrics"
+    STORYBOARD = "storyboard"
 
 
 class StudioRunStatus(StrEnum):

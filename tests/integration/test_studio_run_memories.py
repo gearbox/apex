@@ -333,7 +333,7 @@ class TestSelectionAtClaim:
         run = await run_world.run(run_id)
         assert run.prompt_version == "plan-v2"
         assert run.context_snapshot is not None
-        assert run.context_snapshot["snapshot_version"] == 3
+        assert run.context_snapshot["snapshot_version"] == 4
 
     async def test_a_lyrics_run_uses_memories_too(self, run_world: RunWorld) -> None:
         actor = await run_world.add_actor(artist=True)

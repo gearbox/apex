@@ -42,6 +42,7 @@ from src.core.enums import (
     StudioDocumentKind,
     StudioMemoryOrigin,
     StudioMemoryStatus,
+    StudioRunKind,
     StudioRunStage,
     StudioRunStatus,
     StudioUsageKind,
@@ -1333,6 +1334,25 @@ class StudioRunRepository:
         )
         return result.first() is not None
 
+    async def active_run_uses_audio(self, track_id: UUID, audio_id: UUID) -> bool:
+        return await self._active_storyboard_input(track_id, "audio_version_id", audio_id)
+
+    async def active_run_uses_timeline(self, track_id: UUID, timeline_id: UUID) -> bool:
+        return await self._active_storyboard_input(track_id, "timeline_id", timeline_id)
+
+    async def _active_storyboard_input(self, track_id: UUID, key: str, value: UUID) -> bool:
+        return (
+            await self._session.scalar(
+                select(StudioRun.id).where(
+                    StudioRun.track_id == track_id,
+                    StudioRun.kind == StudioRunKind.STORYBOARD.value,
+                    StudioRun.status.in_([status.value for status in StudioRunStatus.active()]),
+                    StudioRun.inputs[key].astext == str(value),
+                )
+            )
+            is not None
+        )
+
     # -- transitions (all guarded; ``None`` = the run was no longer in the expected state) ---
 
     async def cancel_queued(
@@ -1376,6 +1396,7 @@ class StudioRunRepository:
         model_id: str,
         prompt_version: str,
         context_snapshot: Mapping[str, object],
+        warnings: list[dict[str, object]] | None = None,
     ) -> StudioRun | None:
         """``queued → running`` (stage ``context``), stamping the lease and the snapshot."""
         result = await self._session.execute(
@@ -1389,6 +1410,7 @@ class StudioRunRepository:
                 model_id=model_id,
                 prompt_version=prompt_version,
                 context_snapshot=dict(context_snapshot),
+                warnings=warnings if warnings is not None else StudioRun.warnings,
                 revision=StudioRun.revision + 1,
             )
             .returning(StudioRun)
@@ -1417,6 +1439,7 @@ class StudioRunRepository:
         prompt_tokens: int,
         completion_tokens: int,
         result_lyrics_version_id: UUID | None,
+        result_storyboard_id: UUID | None = None,
     ) -> StudioRun | None:
         """``running → succeeded``; a plan run sets the plan result, the others the lyrics one.
 
@@ -1431,6 +1454,7 @@ class StudioRunRepository:
                 stage=None,
                 result_plan_version_id=result_plan_version_id,
                 result_lyrics_version_id=result_lyrics_version_id,
+                result_storyboard_id=result_storyboard_id,
                 warnings=[dict(w) for w in warnings],
                 llm_calls=llm_calls,
                 prompt_tokens=prompt_tokens,

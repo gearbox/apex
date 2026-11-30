@@ -21,6 +21,8 @@ from uuid import UUID
 from msgspec import Struct
 
 from src.core.enums import StudioSectionKind
+from src.studio.director.context import AnalysisSummary, CastSnapshot, DirectorSnapshot
+from src.studio.director.cuts import CutPoint
 
 __all__ = [
     "ArtistContext",
@@ -93,7 +95,7 @@ class RunContextSnapshot(Struct, frozen=True, kw_only=True):
     are enough for the record.
     """
 
-    snapshot_version: Literal[3] = 3
+    snapshot_version: Literal[3, 4] = 4
     track_title: str
     artist: ArtistSnapshot | None
     concept: str | None
@@ -113,6 +115,10 @@ class RunContextSnapshot(Struct, frozen=True, kw_only=True):
     input_lyrics_version_id: UUID | None = None
     input_lyrics_content_hash: str | None = None
     language: str | None = None
+    cast: tuple[CastSnapshot, ...] = ()
+    analysis: AnalysisSummary | None = None
+    cuts: tuple[CutPoint, ...] = ()
+    director: DirectorSnapshot | None = None
 
 
 @dataclass(frozen=True, slots=True)

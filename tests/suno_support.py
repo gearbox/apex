@@ -29,6 +29,7 @@ from src.integrations.suno.port import (
     SongPage,
     SunoAccount,
     SunoAlignment,
+    SunoAnalysis,
     SunoCreation,
     SunoDownload,
     SunoSong,
@@ -275,6 +276,7 @@ class FakeSunoClient:
 
     songs: dict[str, SunoSong] = field(default_factory=dict)
     alignment: SunoAlignment = field(default_factory=fixture_alignment)
+    analysis: SunoAnalysis = field(default_factory=lambda: SunoAnalysis(status="unavailable"))
     download_status: DownloadStatus = "ok"
     needs_credit: bool = False
     """``requires_credit`` until a request comes with ``confirm``."""
@@ -420,6 +422,10 @@ class FakeSunoClient:
         if song_id not in self.songs:
             raise SunoSongNotFound
         return self.songs[song_id]
+
+    async def get_analysis(self, token: str, song_id: str) -> SunoAnalysis:
+        await self._enter("get_analysis", token=token, song_id=song_id)
+        return self.analysis
 
     async def get_lyrics_alignment(self, token: str, song_id: str) -> SunoAlignment:
         await self._enter("get_lyrics_alignment", token=token, song_id=song_id)

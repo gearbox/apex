@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from src.studio.documents import LyricsDocument, PlanDocument
     from src.studio.errors import DocumentIssue
     from src.studio.planner.context import MemorySnapshot
+    from src.studio.storyboard import StoryboardDocument
 
 __all__ = [
     "MAX_WARNINGS",
@@ -40,6 +41,7 @@ __all__ = [
     "RunRefused",
     "RunRejected",
     "RunWarning",
+    "StoryboardReady",
     "cap_warnings",
     "kept_after_failed_round",
     "lead_with",
@@ -180,7 +182,14 @@ def kept_after_failed_round(lyrics: LyricsDocument, warnings: Sequence[RunWarnin
 
 type PlanOutcome = PlanReady | RunRefused | RunRejected
 type LyricsOutcome = LyricsReady | RunRefused | RunRejected
-type RunOutcome = PlanReady | LyricsReady | RunRefused | RunRejected
+
+
+@dataclass(frozen=True, slots=True)
+class StoryboardReady:
+    storyboard: StoryboardDocument
+
+
+type RunOutcome = PlanReady | LyricsReady | StoryboardReady | RunRefused | RunRejected
 
 
 @dataclass(frozen=True, slots=True)

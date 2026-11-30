@@ -28,7 +28,12 @@ from sqlalchemy.orm import aliased
 
 from src.core.library_ref import LibraryAssetSource
 from src.db.models.library import LibraryAssetHold
-from src.db.models.studio import StudioAudioTimeline, StudioTrack, StudioTrackAudio
+from src.db.models.studio import (
+    StudioAudioTimeline,
+    StudioStoryboard,
+    StudioTrack,
+    StudioTrackAudio,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -59,6 +64,8 @@ class TrackAudioRow:
     is_current: bool
     """Whether the track's current-audio pointer names this version (read in the same statement)."""
     current_timeline_id: UUID | None
+    current_storyboard_id: UUID | None
+    storyboard_count: int
     timeline_count: int
     timeline_complete: bool | None
     """``is_complete`` of the current timeline; ``None`` when there is no current timeline."""
@@ -86,6 +93,8 @@ def _row(row: object) -> TrackAudioRow:
         updated_at=row.updated_at,  # type: ignore[attr-defined]
         is_current=bool(row.is_current),  # type: ignore[attr-defined]
         current_timeline_id=row.current_timeline_id,  # type: ignore[attr-defined]
+        current_storyboard_id=row.current_storyboard_id,  # type: ignore[attr-defined]
+        storyboard_count=row.storyboard_count,  # type: ignore[attr-defined]
         timeline_count=row.timeline_count,  # type: ignore[attr-defined]
         timeline_complete=row.timeline_complete,  # type: ignore[attr-defined]
         external_provider=row.external_provider,  # type: ignore[attr-defined]
@@ -118,6 +127,13 @@ _TIMELINE_COUNT = (
     .scalar_subquery()
 )
 
+_STORYBOARD_COUNT = (
+    select(func.count())
+    .where(StudioStoryboard.audio_version_id == StudioTrackAudio.id)
+    .correlate(StudioTrackAudio)
+    .scalar_subquery()
+)
+
 _COLUMNS = (
     StudioTrackAudio.id,
     StudioTrackAudio.track_id,
@@ -135,6 +151,8 @@ _COLUMNS = (
         "is_current"
     ),
     StudioTrackAudio.current_timeline_id,
+    StudioTrackAudio.current_storyboard_id,
+    _STORYBOARD_COUNT.label("storyboard_count"),
     _TIMELINE_COUNT.label("timeline_count"),
     _CURRENT_TIMELINE.is_complete.label("timeline_complete"),
     StudioTrackAudio.external_provider,

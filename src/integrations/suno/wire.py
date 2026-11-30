@@ -40,6 +40,7 @@ __all__ = [
     "WireAccountPlan",
     "WireAccountUsage",
     "WireAlignment",
+    "WireAnalysis",
     "WireCreation",
     "WireDownload",
     "WireErrorBody",
@@ -90,6 +91,27 @@ class WireWord(Struct, frozen=True, kw_only=True):
 class WireAlignment(Struct, frozen=True, kw_only=True):
     status: Literal["complete", "processing", "unavailable"]
     words: list[WireWord]
+
+
+class _WireBeat(Struct, frozen=True, kw_only=True):
+    time_s: float
+    bar_position: Annotated[int, Meta(ge=1)]
+
+
+class _WireSection(Struct, frozen=True, kw_only=True):
+    start_s: float
+    end_s: float
+    label: str
+
+
+class WireAnalysis(Struct, frozen=True, kw_only=True):
+    status: Literal["complete", "processing", "unavailable"]
+    bpm: float | None = None
+    time_signature: Annotated[int, Meta(ge=1, le=16)] | None = None
+    key: str | None = None
+    duration_s: float | None = None
+    beats: tuple[_WireBeat, ...] | None = None
+    sections: tuple[_WireSection, ...] | None = None
 
 
 class WireDownload(Struct, frozen=True, kw_only=True):

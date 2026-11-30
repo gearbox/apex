@@ -256,7 +256,7 @@ def test_versions_are_numbered_from_counters_not_max() -> None:
 
 def test_every_studio_controller_runs_the_feature_guard_first() -> None:
     controllers = sorted(SRC.glob("api/routes/studio_*.py"))
-    assert len(controllers) == 10
+    assert len(controllers) == 11
     for path in controllers:
         text = path.read_text()
         if path.name == "studio_runs.py":  # the run switch sits between the feature guard and auth
@@ -267,6 +267,9 @@ def test_every_studio_controller_runs_the_feature_guard_first() -> None:
             assert "guards = [studio_feature_guard, suno_generation_guard, auth_guard]" in text, (
                 path
             )
+        elif path.name == "studio_storyboards.py":
+            assert "guards = [studio_feature_guard, auth_guard]" in text, path
+            assert "guards = [studio_feature_guard, suno_link_guard, auth_guard]" in text, path
         else:
             assert "guards = [studio_feature_guard, auth_guard]" in text, path
         assert "guards = [auth_guard" not in text, path
@@ -758,7 +761,12 @@ def test_the_request_side_never_loads_a_graph() -> None:
         for module in _imported_modules(path):
             assert "planner.graphs" not in module, (path.name, module)
             assert module.split(".")[0] != "langgraph", (path.name, module)
-            for handler in ("run_kinds.plan", "run_kinds.lyrics", "run_kinds.revise_lyrics"):
+            for handler in (
+                "run_kinds.plan",
+                "run_kinds.lyrics",
+                "run_kinds.revise_lyrics",
+                "run_kinds.storyboard",
+            ):
                 assert not module.endswith(handler), (path.name, module)
             assert "run_kinds.registry" not in module, (path.name, module)
 
@@ -787,8 +795,8 @@ def test_the_migration_is_058_after_057() -> None:
     assert re.search(r'down_revision: str \| Sequence\[str\] \| None = "057"', text)
 
 
-def test_the_snapshot_is_version_3() -> None:
-    assert re.search(r"snapshot_version: Literal\[3\]", (PLANNER / "context.py").read_text())
+def test_the_snapshot_supports_versions_3_and_4() -> None:
+    assert re.search(r"snapshot_version: Literal\[3, 4\] = 4", (PLANNER / "context.py").read_text())
 
 
 def test_the_syllable_counters_have_one_home() -> None:

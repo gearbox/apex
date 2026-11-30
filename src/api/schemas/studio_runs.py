@@ -22,6 +22,7 @@ from src.studio.run_requests import (
     PlanRunRequest,
     ReviseLyricsRunRequest,
     RunRequest,
+    StoryboardRunRequest,
 )
 
 __all__ = [
@@ -31,6 +32,7 @@ __all__ = [
     "RunOut",
     "RunRequest",
     "RunWarningOut",
+    "StoryboardRunRequest",
 ]
 
 
@@ -57,6 +59,8 @@ class RunOut(msgspec.Struct, kw_only=True):
     model_key: str
     result_plan_version_id: UUID | None
     result_lyrics_version_id: UUID | None
+    result_storyboard_id: UUID | None
+    cast_member_ids_used: list[UUID]
     warnings: list[RunWarningOut]
     memory_ids_used: list[UUID]
     """Artist memories the run used, in prompt order: ids only, never their text. Empty until the

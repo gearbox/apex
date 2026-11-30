@@ -3,8 +3,6 @@
 The values are ours, not Suno's: the REST adapter converts the wire Structs (``wire.py``) into
 them, so no caller depends on Suno's response layout. Text a user wrote or Suno generated from it
 (titles, lyrics, style, sung words, voice names) and every URL are kept out of every ``repr``.
-
-Analysis arrives with S4 and has no method yet.
 """
 
 from __future__ import annotations
@@ -24,11 +22,14 @@ __all__ = [
     "SongPage",
     "SunoAccount",
     "SunoAlignment",
+    "SunoAnalysis",
+    "SunoBeat",
     "SunoClientPort",
     "SunoCreateBody",
     "SunoCreation",
     "SunoDownload",
     "SunoDownloadFetcherPort",
+    "SunoSection",
     "SunoSong",
     "SunoStream",
     "SunoVoice",
@@ -88,6 +89,30 @@ class SunoAlignment:
     status: AlignmentStatus
     words: tuple[SunoWord, ...]
     """Empty unless ``complete`` (and legitimately empty for an instrumental)."""
+
+
+@dataclass(frozen=True, slots=True)
+class SunoBeat:
+    time_s: float
+    bar_position: int
+
+
+@dataclass(frozen=True, slots=True)
+class SunoSection:
+    start_s: float
+    end_s: float
+    label: str = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class SunoAnalysis:
+    status: AlignmentStatus
+    bpm: float | None = None
+    time_signature: int | None = None
+    key: str | None = field(default=None, repr=False)
+    duration_s: float | None = None
+    beats: tuple[SunoBeat, ...] = ()
+    sections: tuple[SunoSection, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,6 +213,8 @@ class SunoClientPort(Protocol):
     async def get_song(self, token: str, song_id: str) -> SunoSong: ...
 
     async def get_lyrics_alignment(self, token: str, song_id: str) -> SunoAlignment: ...
+
+    async def get_analysis(self, token: str, song_id: str) -> SunoAnalysis: ...
 
     async def request_download(
         self, token: str, song_id: str, *, fmt: DownloadFormat, confirm: bool

@@ -189,6 +189,7 @@ class StudioRunExecutor:
             model_id=entry.model,
             prompt_version=handler.prompt_version,
             context_snapshot=msgspec.to_builtins(loaded.context),
+            warnings=[warning.to_json() for warning in loaded.warnings] or None,
         )
         if started is None:  # pragma: no cover - the row is locked by this transaction
             raise RuntimeError("claimed run was not queued")
@@ -205,6 +206,7 @@ class StudioRunExecutor:
                 price_tokens=row.price_tokens,
                 inputs=loaded.inputs,
                 documents=loaded.documents,
+                claim_warnings=loaded.warnings,
             ),
             started,
         )
@@ -296,7 +298,7 @@ class StudioRunExecutor:
         """
         async with self._db.session() as session:
             saved = await handler.save(session, claimed, outcome)
-            warnings = list(saved.warnings)
+            warnings = [*claimed.claim_warnings, *saved.warnings]
             if claimed.context.unavailable_memory_ids:
                 # Generic, for every kind: pins that were gone by the time the run started.
                 warnings = lead_with(
@@ -309,6 +311,7 @@ class StudioRunExecutor:
                 claimed.run_id,
                 result_plan_version_id=saved.result_plan_version_id,
                 result_lyrics_version_id=saved.result_lyrics_version_id,
+                result_storyboard_id=saved.result_storyboard_id,
                 warnings=[warning.to_json() for warning in warnings],
                 llm_calls=meter.calls,
                 prompt_tokens=meter.prompt_tokens,

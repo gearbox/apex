@@ -47,8 +47,11 @@ from src.integrations.suno.port import (
     SongPage,
     SunoAccount,
     SunoAlignment,
+    SunoAnalysis,
+    SunoBeat,
     SunoCreation,
     SunoDownload,
+    SunoSection,
     SunoSong,
     SunoStream,
     SunoVoice,
@@ -58,6 +61,7 @@ from src.integrations.suno.port import (
 from src.integrations.suno.wire import (
     WireAccountUsage,
     WireAlignment,
+    WireAnalysis,
     WireCreation,
     WireDownload,
     WireErrorBody,
@@ -100,6 +104,7 @@ class _Operation(StrEnum):
     LIBRARY = "library"
     SONG = "song"
     ALIGNMENT = "alignment"
+    ANALYSIS = "analysis"
     DOWNLOAD = "download"
     CREATE = "create"
     ACCOUNT = "account"
@@ -111,6 +116,7 @@ _TEMPLATES: Final[Mapping[_Operation, str]] = {
     _Operation.LIBRARY: "/library",
     _Operation.SONG: "/audio/{id}",
     _Operation.ALIGNMENT: "/audio/{id}/lyrics-alignment",
+    _Operation.ANALYSIS: "/audio/{id}/analysis",
     _Operation.DOWNLOAD: "/audio/{id}/download",
     _Operation.CREATE: "/audio",
     _Operation.ACCOUNT: "/account/usage",
@@ -173,6 +179,21 @@ class HttpSunoClient:
                     p_align=word.p_align,
                 )
                 for word in wire.words
+            ),
+        )
+
+    async def get_analysis(self, token: str, song_id: str) -> SunoAnalysis:
+        wire = await self._call(token, _Operation.ANALYSIS, WireAnalysis, song_id=song_id)
+        return SunoAnalysis(
+            status=wire.status,
+            bpm=wire.bpm,
+            time_signature=wire.time_signature,
+            key=wire.key,
+            duration_s=wire.duration_s,
+            beats=tuple(SunoBeat(beat.time_s, beat.bar_position) for beat in wire.beats or ()),
+            sections=tuple(
+                SunoSection(section.start_s, section.end_s, section.label)
+                for section in wire.sections or ()
             ),
         )
 

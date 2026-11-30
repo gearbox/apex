@@ -140,3 +140,46 @@ async def test_every_port_method_decodes_sunos_own_answers() -> None:
         f"alignment={alignment.status} words={len(alignment.words)} "
         f"download={download.status}"
     )
+
+
+async def test_analysis_shape_for_a_complete_song() -> None:
+    tokens_path, identity, refresh_token = _inputs()
+    settings = hermetic_settings()
+    last_body: list[Any] = []
+
+    async def keep_analysis_shape(response: httpx.Response) -> None:
+        if response.request.url.path.endswith("/analysis"):
+            await response.aread()
+            try:
+                last_body[:] = [_shape(response.json())]
+            except ValueError:
+                last_body[:] = ["<not json>"]
+
+    async with build_suno_http_client(timeout_s=60) as http:
+        oauth = SunoOAuthClient(
+            http,
+            client_id=identity["client_id"],
+            client_secret=identity["client_secret"],
+            redirect_uri=identity["redirect_uri"],
+            metadata_url=settings.suno_auth_server_metadata_url,
+            resource=settings.suno_resource,
+            scopes=settings.suno_scopes,
+        )
+        tokens = await oauth.refresh(refresh_token)
+        _write_tokens(tokens_path, tokens)
+        http.event_hooks["response"].append(keep_analysis_shape)
+        client = HttpSunoClient(http, base_url=settings.suno_api_base_url)
+        page = await client.list_songs(tokens.access, cursor=None, limit=50)
+        chosen = next((song for song in page.items if song.status == "complete"), None)
+        assert chosen is not None, "the account has no complete song on the first page"
+        try:
+            analysis = await client.get_analysis(tokens.access, chosen.id)
+        finally:
+            if last_body:
+                (_FIXTURES / "analysis_live.redacted.json").write_text(
+                    json.dumps(last_body[0], indent=2) + "\n"
+                )
+        assert analysis.status in {"processing", "complete", "unavailable"}
+        print(  # noqa: T201
+            f"analysis={analysis.status} beats={len(analysis.beats)} sections={len(analysis.sections)}"
+        )

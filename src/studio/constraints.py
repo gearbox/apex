@@ -54,6 +54,7 @@ __all__ = [
     "MAX_CAST_REFERENCES",
     "MAX_CHATS_PER_ARTIST",
     "MAX_MESSAGES_PER_CHAT",
+    "MAX_STORYBOARDS_PER_AUDIO",
     "MAX_SUNO_SONGS_PER_TRACK",
     "MAX_TIMELINES_PER_AUDIO",
     "MEMORY_BODY_MAX",
@@ -64,6 +65,10 @@ __all__ = [
     "MEMORY_THEME_MAX",
     "MEMORY_TITLE_MAX",
     "OUT_OF_RANGE",
+    "STORYBOARD_MAX_BYTES",
+    "STORYBOARD_MAX_SHOTS",
+    "STORYBOARD_SHOT_MAX_MS",
+    "STORYBOARD_SHOT_MIN_MS",
     "SUNO_CLIP_TITLE_MAX",
     "SUNO_SONGS_PER_GENERATION",
     "TOO_LONG",
@@ -286,3 +291,12 @@ def _branch_for(value: object, branches: Iterable[mi.Type]) -> mi.Type | None:
             case _:
                 continue
     return None
+
+
+# -- storyboards (S4a) -----------------------------------------------------------------------
+
+STORYBOARD_SHOT_MIN_MS: Final = 500
+STORYBOARD_SHOT_MAX_MS: Final = 30_000
+STORYBOARD_MAX_SHOTS: Final = 300
+STORYBOARD_MAX_BYTES: Final = 256 * 1024
+MAX_STORYBOARDS_PER_AUDIO: Final = 50

@@ -183,6 +183,8 @@ class TestSubmit:
             "model_key",
             "result_plan_version_id",
             "result_lyrics_version_id",
+            "result_storyboard_id",
+            "cast_member_ids_used",
             "warnings",
             "memory_ids_used",
             "error_code",
