@@ -336,6 +336,8 @@ Version numbers are never reused: after deleting #3, the next version is #4.
 
 Every error is the unified envelope `{error, message, status_code, detail}`. `message` is static English text — use `error` for logic.
 
+When a wait is named, `Retry-After` (seconds) is sent; it and `X-RateLimit-*` are readable by the app's JavaScript cross-origin (`Access-Control-Expose-Headers`).
+
 | Status | `error` | When |
 |---|---|---|
 | 400 | `invalid_cursor` | malformed `cursor` |

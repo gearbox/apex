@@ -28,6 +28,7 @@ from litestar.status_codes import (
 )
 from litestar.testing import TestClient
 
+from src.api.cors import build_cors_config
 from src.api.security.jwt import JWTConfig, JWTService
 from src.core.product_registry import VEX_CONFIG
 from tests.integration.test_content_range_streaming import (
@@ -41,7 +42,6 @@ from tests.integration.test_content_range_streaming import (
     _StubContentProxy,
     _StubR2,
 )
-from tests.integration.test_cors import _build_cors_config
 
 if TYPE_CHECKING:
     from litestar import Litestar
@@ -70,7 +70,7 @@ def _app(jwt_service: JWTService, *, found: bool = True) -> Litestar:
         _StubContentProxy() if found else _NotFoundContentProxy(),
         _StubR2(),
         jwt_service,
-        cors_config=_build_cors_config(),
+        cors_config=build_cors_config(debug=False),
     )
 
 
