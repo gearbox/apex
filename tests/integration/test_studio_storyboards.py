@@ -58,18 +58,25 @@ from tests.library_holds_support import bearer, build_app
 from tests.llm_support import FakeLlm
 from tests.studio_runs_support import PRODUCT
 from tests.studio_support import to_json
-from tests.suno_support import FakeSunoClient, fixture_analysis
+from tests.suno_support import (
+    FakeSunoClient,
+    FakeSunoOAuth,
+    fixture_analysis,
+    link,
+    make_accounts,
+)
 from tests.timeline_support import DURATION_MS, committed_song, create_timeline
 from tests.track_audio_support import Racer, attach_body, audio_service, committed_track
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable
+    from collections.abc import AsyncIterator
 
     from litestar import Litestar
-    from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+    from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
     from src.api.schemas.studio import TimelineOut
     from src.api.schemas.studio_storyboards import StoryboardOut
+    from src.api.services.external_accounts.service import ExternalAccountService
     from tests.library_holds_support import HoldWorld
     from tests.studio_runs_support import Actor, RunWorld
     from tests.timeline_support import Song
@@ -224,20 +231,25 @@ async def test_limit_and_fk_backstop(
         assert error.value.detail == {"count": 1}
 
 
-class _Accounts:
-    async def call_with_token[T](
-        self, _user: UUID, _product: str, _provider: object, call: Callable[[str], Awaitable[T]]
-    ) -> T:
-        return await call("example-token")
+async def _connected_accounts(
+    sessions: async_sessionmaker[AsyncSession], user_id: UUID
+) -> ExternalAccountService:
+    """The real account service over a fake authorization server, with the user connected."""
+    accounts = make_accounts(sessions, FakeSunoOAuth())
+    await link(accounts, user_id, PRODUCT)
+    return accounts
 
 
 @pytest.fixture
-def suno_fake(monkeypatch: pytest.MonkeyPatch) -> FakeSunoClient:
-    """The Suno adapter behind the analysis import route."""
+async def suno_fake(
+    hold_world: HoldWorld, song: Song, monkeypatch: pytest.MonkeyPatch
+) -> FakeSunoClient:
+    """The Suno adapter behind the analysis import route, for the song's connected owner."""
     fake = FakeSunoClient()
+    accounts = await _connected_accounts(hold_world.factory, song.user.id)
     monkeypatch.setattr(
         "src.api.dependencies.suno.get_suno_stack",
-        lambda: SimpleNamespace(accounts=_Accounts(), client=fake),
+        lambda: SimpleNamespace(accounts=accounts, client=fake),
     )
     return fake
 
@@ -445,6 +457,7 @@ async def test_analysis_network_call_has_no_request_transaction(
             attach_body(asset),
             source=AudioSource.suno("clip-other"),
         )
+    accounts = await _connected_accounts(hold_world.factory, song.user.id)
     async with hold_world.factory() as session:
 
         async def verify(_method: str) -> None:
@@ -454,7 +467,7 @@ async def test_analysis_network_call_has_no_request_transaction(
             on_call=verify,
             analysis=replace_dataclass(fixture_analysis("analysis_complete"), duration_s=60.0),
         )
-        service = SunoAnalysisImportService(session, accounts=_Accounts(), suno=fake)
+        service = SunoAnalysisImportService(session, accounts=accounts, suno=fake)
         result, created = await service.import_for_audio(audio.id, song.user.id, PRODUCT)
         assert created and result.source == "suno"
         await session.rollback()
@@ -1130,9 +1143,10 @@ async def test_director_cuts_on_the_downbeats_of_a_beats_only_import(
             source=AudioSource.suno("clip-example"),
         )
     fake = FakeSunoClient(analysis=fixture_analysis("analysis_beats_only"))
+    accounts = await _connected_accounts(run_world.factory, actor.user_id)
     async with run_world.factory() as session:
         imported, _ = await SunoAnalysisImportService(
-            session, accounts=_Accounts(), suno=fake
+            session, accounts=accounts, suno=fake
         ).import_for_audio(suno_audio.id, actor.user_id, PRODUCT)
         await session.commit()
     assert (imported.partial, imported.sections) == (True, ())
