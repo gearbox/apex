@@ -81,6 +81,7 @@ from src.db.repositories.studio import (
     StudioRunRepository,
     StudioTrackRepository,
 )
+from src.db.repositories.studio_takes import StudioShotPickRepository, StudioTakeRepository
 from src.db.repositories.studio_timeline import StudioAudioTimelineRepository
 from src.db.repositories.studio_track_audio import StudioTrackAudioRepository, TrackAudioRow
 from src.db.repositories.user_image import UserImageRepository
@@ -99,6 +100,7 @@ from src.studio.errors import (
     RealizedPlanRequired,
     StudioDocumentInvalid,
     StudioNotFound,
+    TakesInProgress,
     VersionKindMismatch,
     VersionNotFound,
 )
@@ -497,6 +499,7 @@ class TrackAudioService:
         Raises:
             AudioVersionNotFound: No such audio version for the caller.
             AudioVersionIsCurrent: It is the track's current audio.
+            TakesInProgress: A take of it is queued or still rendering.
         """
         row = await self._audio.get(audio_id, user_id=user_id, product_id=product_id)
         if row is None:
@@ -507,13 +510,20 @@ class TrackAudioService:
             raise AudioVersionNotFound
         if await StudioRunRepository(self._session).active_run_uses_audio(track.id, audio_id):
             raise AudioInUseByRun
+        # The cascade would remove takes that are queued or still rendering: paid work (S4b-13).
+        # A render takes this track's lock too, so none can be queued after this check.
+        if await StudioTakeRepository(self._session).has_in_flight_for_audio(audio_id):
+            raise TakesInProgress
         if track.current_audio_version_id == audio_id:
             raise AudioVersionIsCurrent
+        # The shot picks hold their takes' files; the cascade removes the picks and runs no
+        # Python, so their holds are released here, in this transaction, after the rows are gone.
+        pick_hold_ids = await StudioShotPickRepository(self._session).hold_ids_of_audio(audio_id)
         try:
             async with self._session.begin_nested():
                 await self._audio.delete(audio_id, user_id=user_id, product_id=product_id)
                 # The row went first: it is what kept its hold from being deleted.
-                await self._holds.release([locked.hold_id])
+                await self._holds.release([locked.hold_id, *pick_hold_ids])
         except IntegrityError as exc:
             # The track's pointer is changed only under the track lock this request holds, so the
             # NO ACTION foreign key cannot fire here; if it does, say what it means.

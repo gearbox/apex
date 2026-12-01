@@ -96,6 +96,8 @@ from src.api.services.session_termination import (
 )
 from src.api.services.sse_ticket import SSETicketService
 from src.api.services.storage import R2StorageService, R2StorageSettings, StorageError
+from src.api.services.studio_takes.events import StudioTakeEvents
+from src.api.services.studio_takes.request import StudioTakeService
 from src.api.services.suno_analysis import SunoAnalysisImportService
 from src.api.services.suno_generation.keep import SunoSongKeepService
 from src.api.services.suno_generation.processor import SunoGenerationProcessor
@@ -856,6 +858,30 @@ def get_studio_track_audio_service(session: AsyncSession, settings: Settings) ->
 
 def get_studio_storyboard_service(session: AsyncSession) -> StoryboardService:
     return StoryboardService(session)
+
+
+def get_studio_take_service(
+    session: AsyncSession,
+    settings: Settings,
+    pricing_service: PricingService,
+    library_service: LibraryService,
+    content_proxy: ContentProxyService,
+) -> StudioTakeService:
+    """Provide the shot take request side per-request (it queues; it never calls the provider).
+
+    The hold service, the library's delete and the request share the one session, so a pick and
+    its hold are written in one transaction.
+    """
+    return StudioTakeService(
+        session,
+        pricing=pricing_service,
+        billing=get_billing_service(),
+        holds=AssetHoldService(session, retention_days=settings.retention_days),
+        library=library_service,
+        content_proxy=content_proxy,
+        settings=settings,
+        events=StudioTakeEvents(_services.event_bus),
+    )
 
 
 def get_suno_analysis_import_service(session: AsyncSession) -> SunoAnalysisImportService:
@@ -2463,6 +2489,7 @@ dependencies = {
     "studio_cast_service": Provide(get_studio_cast_service, sync_to_thread=False),
     "studio_track_audio_service": Provide(get_studio_track_audio_service, sync_to_thread=False),
     "studio_storyboard_service": Provide(get_studio_storyboard_service, sync_to_thread=False),
+    "studio_take_service": Provide(get_studio_take_service, sync_to_thread=False),
     "suno_analysis_import_service": Provide(get_suno_analysis_import_service, sync_to_thread=False),
     "studio_timeline_service": Provide(get_studio_timeline_service, sync_to_thread=False),
     "studio_memory_service": Provide(get_studio_memory_service, sync_to_thread=False),

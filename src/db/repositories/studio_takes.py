@@ -200,6 +200,9 @@ class StudioTakeRepository:
                 quoted_tokens=quoted_tokens,
                 idempotency_key=idempotency_key,
                 request_hash=request_hash,
+                # The wall clock, not the transaction's: the takes of one request keep the order
+                # they were inserted in, and the submitter sends them oldest first.
+                created_at=func.clock_timestamp(),
             )
             .returning(StudioShotTake)
             .execution_options(**_FRESH)
