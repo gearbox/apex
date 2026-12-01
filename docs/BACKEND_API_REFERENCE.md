@@ -2,7 +2,7 @@
 
 > _Last updated: 2026-12-01 — **CORS exposes `Retry-After` and `X-RateLimit-*`.**_ Browsers can read
 > these headers cross-origin. No status, body, or header value changed; the frontend's `429`
-> handling and Suno waits now use the server's values from now on.
+> handling and Suno waits use the server's values from now on.
 
 > _Prior (2026-12-01) — **OpenAPI documents every success.**_ Suno authorize, import and keep
 > responses now have named schemas (`SunoAuthorizeOut`, `SunoSongImportOut`); the Suno timing

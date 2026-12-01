@@ -209,10 +209,10 @@ class TestRedactedUrl:
         # Mocks the module logger directly rather than structlog.testing.capture_logs():
         # capture_logs() patches the *global* processors list, which is fragile across
         # this test session (cache_logger_on_first_use permanently binds module-level
-        # loggers to whatever list is live on their first real call — see
-        # see `_suppress_configure_logging` in `tests/unit/conftest.py` for the full story.
-        # Asserting on the mock's call
-        # args is deterministic regardless of what else in the suite touches structlog.
+        # loggers to whatever list is live on their first real call; see
+        # `_suppress_configure_logging` in `tests/unit/conftest.py` for the full story).
+        # Asserting on the mock's call args is deterministic regardless of what else in the
+        # suite touches structlog.
         with (
             patch("src.core.redis.aioredis.ConnectionPool.from_url"),
             patch("src.core.redis.logger") as mock_logger,
