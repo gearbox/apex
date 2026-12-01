@@ -43,8 +43,13 @@ from src.api.schemas.studio import (
 )
 from src.core.enums import StudioTimedLyricsFormat, StudioTimelineOrigin
 from src.db.integrity import violated_constraint
-from src.db.models.studio import TIMELINE_PARENT_FK, TRACK_AUDIO_CURRENT_TIMELINE_FK
-from src.db.repositories.studio import StudioDocumentVersionRepository, StudioTrackRepository
+from src.db.models.studio import (
+    STORYBOARD_TIMELINE_FK,
+    TIMELINE_PARENT_FK,
+    TRACK_AUDIO_CURRENT_TIMELINE_FK,
+)
+from src.db.repositories.studio import StudioDocumentVersionRepository, StudioRunRepository
+from src.db.repositories.studio_storyboard import StudioStoryboardRepository
 from src.db.repositories.studio_timeline import StudioAudioTimelineRepository
 from src.db.repositories.studio_track_audio import StudioTrackAudioRepository
 from src.studio.constraints import MAX_TIMELINES_PER_AUDIO
@@ -55,6 +60,8 @@ from src.studio.errors import (
     StudioDocumentInvalid,
     StudioNotFound,
     TimelineHasChildren,
+    TimelineHasStoryboards,
+    TimelineInUseByRun,
     TimelineIsCurrent,
     TimelineLimitReached,
     TimelineNotFound,
@@ -62,7 +69,7 @@ from src.studio.errors import (
 )
 from src.studio.renderers.timed_lyrics import TIMED_LYRICS_RENDERERS, project_timed_lyrics
 from src.studio.services.mappers import decode_lyrics, decode_plan
-from src.studio.services.track_audio import build_audio_outs
+from src.studio.services.track_audio import build_audio_outs, lock_owned_audio
 from src.studio.timeline import (
     TIMELINE_SCHEMA_VERSION,
     TimelineDocument,
@@ -125,7 +132,6 @@ class TimelineService:
 
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
-        self._tracks = StudioTrackRepository(session)
         self._audio = StudioTrackAudioRepository(session)
         self._versions = StudioDocumentVersionRepository(session)
         self._timelines = StudioAudioTimelineRepository(session)
@@ -394,6 +400,13 @@ class TimelineService:
         # The timeline may have been deleted while this request waited for the locks.
         if await self._timelines.get(timeline_id, user_id=user_id, product_id=product_id) is None:
             raise TimelineNotFound
+        if await StudioRunRepository(self._session).active_run_uses_timeline(
+            found.track_id, timeline_id
+        ):
+            raise TimelineInUseByRun
+        storyboards = StudioStoryboardRepository(self._session)
+        if count := await storyboards.count_for_timeline(timeline_id):
+            raise TimelineHasStoryboards(count)
         if audio.current_timeline_id == timeline_id:
             raise TimelineIsCurrent
         if await self._timelines.has_children(
@@ -410,10 +423,17 @@ class TimelineService:
             # Both pointers change only under the locks this request holds, so these NO ACTION
             # keys cannot fire here; if one does, say what it means.
             violated = violated_constraint(
-                exc, frozenset({TRACK_AUDIO_CURRENT_TIMELINE_FK, TIMELINE_PARENT_FK})
+                exc,
+                frozenset(
+                    {TRACK_AUDIO_CURRENT_TIMELINE_FK, TIMELINE_PARENT_FK, STORYBOARD_TIMELINE_FK}
+                ),
             )
             if violated == TRACK_AUDIO_CURRENT_TIMELINE_FK:
                 raise TimelineIsCurrent from exc
+            if violated == STORYBOARD_TIMELINE_FK:
+                raise TimelineHasStoryboards(
+                    await storyboards.count_for_timeline(timeline_id)
+                ) from exc
             if violated == TIMELINE_PARENT_FK:
                 raise TimelineHasChildren from exc
             raise
@@ -429,25 +449,7 @@ class TimelineService:
     # ----------------------------------------------------------------------------------------
 
     async def _lock_audio(self, audio_id: UUID, user_id: UUID, product_id: str) -> StudioTrackAudio:
-        """Resolve the audio version, lock its track, then lock it (track → audio version).
-
-        The version may be deleted (alone or with its track) while this request waits for the
-        track, so it is read again, under its own lock, once the track is held. The returned row's
-        links and current pointer are therefore the committed ones.
-
-        Raises:
-            AudioVersionNotFound: No such audio version for the caller (any more).
-        """
-        found = await self._audio.get(audio_id, user_id=user_id, product_id=product_id)
-        if found is None:
-            raise AudioVersionNotFound
-        track = await self._tracks.lock(found.track_id, user_id=user_id, product_id=product_id)
-        if track is None:
-            raise AudioVersionNotFound
-        locked = await self._audio.lock(audio_id, user_id=user_id, product_id=product_id)
-        if locked is None:
-            raise AudioVersionNotFound
-        return locked
+        return await lock_owned_audio(self._session, audio_id, user_id, product_id)
 
     async def _timeline_of(
         self, timeline_id: UUID, audio_id: UUID, user_id: UUID, product_id: str

@@ -20,6 +20,7 @@ from msgspec import Meta, Struct
 from src.studio.constraints import collect_text_issues
 from src.studio.documents import LanguageTag, SyllableRange
 from src.studio.errors import DocumentIssue, StudioDocumentInvalid
+from src.studio.storyboard import AspectRatio
 from src.studio.validation import normalize_block, normalize_tokens
 
 __all__ = [
@@ -27,10 +28,13 @@ __all__ = [
     "LineTarget",
     "LyricsRunRequest",
     "PlanRunRequest",
+    "ResolvedRunInputs",
     "ReviseLyricsRunRequest",
     "ReviseTargets",
     "RunInputs",
     "RunRequest",
+    "StoryboardRunInputs",
+    "StoryboardRunRequest",
     "normalize_run_request",
 ]
 
@@ -107,7 +111,19 @@ class ReviseLyricsRunRequest(
     auto_fill: bool = True
 
 
-RunRequest = PlanRunRequest | LyricsRunRequest | ReviseLyricsRunRequest
+class StoryboardRunRequest(
+    Struct, forbid_unknown_fields=True, kw_only=True, tag="storyboard", tag_field="kind"
+):
+    brief: Annotated[str, Meta(min_length=1, max_length=4000)]
+    aspect_ratio: AspectRatio = "16:9"
+    audio_version_id: UUID | None = None
+    timeline_id: UUID | None = None
+    cast_member_ids: Annotated[tuple[UUID, ...], Meta(max_length=6)] | None = None
+    memory_ids: _MEMORY_IDS = ()
+    auto_fill: bool = True
+
+
+RunRequest = PlanRunRequest | LyricsRunRequest | ReviseLyricsRunRequest | StoryboardRunRequest
 """Tagged union decoded from the ``kind`` discriminant."""
 
 
@@ -123,10 +139,24 @@ class RunInputs(Struct, frozen=True, kw_only=True):
     lyrics_version_id: UUID | None = None
 
 
+class StoryboardRunInputs(Struct, frozen=True, kw_only=True):
+    audio_version_id: UUID
+    timeline_id: UUID
+    plan_version_id: UUID
+    lyrics_version_id: UUID | None
+    cast_member_ids: tuple[UUID, ...]
+    aspect_ratio: AspectRatio
+
+
+type ResolvedRunInputs = RunInputs | StoryboardRunInputs
+
+
 # -- normalization -----------------------------------------------------------------------------
 
 
-def _normalized_brief(request: PlanRunRequest, issues: list[DocumentIssue]) -> PlanRunRequest:
+def _normalized_brief[R: PlanRunRequest | StoryboardRunRequest](
+    request: R, issues: list[DocumentIssue]
+) -> R:
     brief = normalize_block(request.brief)
     if brief is None:
         issues.append(DocumentIssue("brief", "empty_after_normalization"))
@@ -201,7 +231,7 @@ def normalize_run_request[R: RunRequest](request: R) -> R:
     """
     issues: list[DocumentIssue] = []
     normalized: RunRequest
-    if isinstance(request, PlanRunRequest):
+    if isinstance(request, (PlanRunRequest, StoryboardRunRequest)):
         normalized = _normalized_brief(request, issues)
     elif isinstance(request, LyricsRunRequest):
         normalized = _normalized_lyrics(request, issues)

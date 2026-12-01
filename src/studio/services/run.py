@@ -54,7 +54,7 @@ if TYPE_CHECKING:
     from src.core.config import Settings
     from src.core.enums import StudioRunKind
     from src.db.models.studio import StudioRun
-    from src.studio.run_requests import RunInputs, RunRequest
+    from src.studio.run_requests import ResolvedRunInputs, RunRequest
     from src.studio.services.run_events import StudioRunEvents
 
 __all__ = ["RunWrite", "StudioRunService", "model_key_for"]
@@ -242,7 +242,7 @@ class StudioRunService:
         key: str,
         request_hash: str,
         request: RunRequest,
-        inputs: RunInputs | None,
+        inputs: ResolvedRunInputs | None,
         model_key: str,
         price: int,
         user_id: UUID,

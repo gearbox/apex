@@ -72,6 +72,10 @@ from src.api.routes.studio_chat import StudioChatController
 from src.api.routes.studio_memories import StudioMemoryController
 from src.api.routes.studio_projects import StudioProjectController
 from src.api.routes.studio_runs import StudioRunController
+from src.api.routes.studio_storyboards import (
+    StudioStoryboardController,
+    SunoAnalysisImportController,
+)
 from src.api.routes.studio_suno_generations import StudioSunoGenerationController
 from src.api.routes.studio_timelines import StudioTimelineController
 from src.api.routes.studio_track_audio import StudioTrackAudioController
@@ -670,6 +674,8 @@ def create_app() -> Litestar:
             StudioRunController,
             StudioSunoGenerationController,
             StudioTimelineController,
+            StudioStoryboardController,
+            SunoAnalysisImportController,
             StudioTrackAudioController,
             StudioTrackController,
             # Suno link (404 unless SUNO_LINK_ENABLED, STUDIO_ENABLED and the product has "studio")

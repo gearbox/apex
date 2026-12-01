@@ -76,6 +76,7 @@ from src.core.enums import (
     StudioRunKind,
     StudioRunStage,
     StudioRunStatus,
+    StudioStoryboardOrigin,
     StudioTimelineOrigin,
     StudioTrackAudioOrigin,
     StudioUsageKind,
@@ -97,9 +98,12 @@ __all__ = [
     "CAST_PERFORMER_FK",
     "RUN_ONE_ACTIVE_PER_TRACK",
     "RUN_USER_IDEMPOTENCY",
+    "STORYBOARD_PARENT_FK",
+    "STORYBOARD_TIMELINE_FK",
     "SUNO_GENERATION_USER_IDEMPOTENCY",
     "SUNO_SONG_EXTERNAL_REF",
     "TIMELINE_PARENT_FK",
+    "TRACK_AUDIO_CURRENT_STORYBOARD_FK",
     "TRACK_AUDIO_CURRENT_TIMELINE_FK",
     "TRACK_AUDIO_HOLDER_KIND",
     "TRACK_AUDIO_HOLD_FK",
@@ -111,6 +115,7 @@ __all__ = [
     "StudioDocumentVersion",
     "StudioProjectProfile",
     "StudioRun",
+    "StudioStoryboard",
     "StudioSunoGeneration",
     "StudioSunoSong",
     "StudioTrack",
@@ -134,6 +139,9 @@ TRACK_AUDIO_CURRENT_TIMELINE_FK = "fk_studio_track_audio_current_timeline"
 timeline, or by pointing at a timeline of another audio version (or one that is gone)."""
 TIMELINE_PARENT_FK = "fk_studio_audio_timelines_parent"
 """A timeline's parent (``NO ACTION``): violated by deleting a timeline that has children."""
+STORYBOARD_PARENT_FK = "fk_studio_storyboards_parent"
+STORYBOARD_TIMELINE_FK = "fk_studio_storyboards_timeline"
+TRACK_AUDIO_CURRENT_STORYBOARD_FK = "fk_studio_track_audio_current_storyboard"
 RUN_ONE_ACTIVE_PER_TRACK = "uq_studio_runs_one_active_per_track"
 """Partial unique index: at most one queued/running run per track. The authority for 409."""
 RUN_USER_IDEMPOTENCY = "uq_studio_runs_user_idempotency"
@@ -522,6 +530,10 @@ class StudioTrackAudio(Base):
     current_timeline_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
     """The current timeline: a composite ``(current_timeline_id, id)`` FK, so it can only name a
     timeline of **this** audio version."""
+    next_storyboard_number: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("1")
+    )
+    current_storyboard_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
 
     created_at: Mapped[datetime] = _created_at()
     updated_at: Mapped[datetime] = _updated_at()
@@ -582,6 +594,12 @@ class StudioTrackAudio(Base):
             ["current_timeline_id", "id"],
             ["studio_audio_timelines.id", "studio_audio_timelines.audio_version_id"],
             name=TRACK_AUDIO_CURRENT_TIMELINE_FK,
+            use_alter=True,
+        ),
+        ForeignKeyConstraint(
+            ["current_storyboard_id", "id"],
+            ["studio_storyboards.id", "studio_storyboards.audio_version_id"],
+            name=TRACK_AUDIO_CURRENT_STORYBOARD_FK,
             use_alter=True,
         ),
     )
@@ -677,6 +695,87 @@ class StudioAudioTimeline(Base):
         return (
             f"<StudioAudioTimeline {self.id} audio={self.audio_version_id} v{self.version_number}>"
         )
+
+
+class StudioStoryboard(Base):
+    """An immutable shot list for an audio version and one of its complete timelines."""
+
+    __tablename__ = "studio_storyboards"
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=new_id)
+    product_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    # Indexed: the users ON DELETE CASCADE finds this table's rows by user_id.
+    user_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    # Indexed: the studio_tracks cascade of the composite owner FK finds rows by track_id.
+    track_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False, index=True)
+    """The FKs are composite (see ``__table_args__``)."""
+    audio_version_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    timeline_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    parent_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
+    origin: Mapped[str] = mapped_column(String(10), nullable=False)
+    schema_version: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    content: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    is_complete: Mapped[bool] = mapped_column(Boolean, nullable=False)
+
+    created_at: Mapped[datetime] = _created_at()
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["track_id", "user_id", "product_id"],
+            ["studio_tracks.id", "studio_tracks.user_id", "studio_tracks.product_id"],
+            name="fk_studio_storyboards_track_owner",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["audio_version_id", "track_id"],
+            ["studio_track_audio.id", "studio_track_audio.track_id"],
+            name="fk_studio_storyboards_audio",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["timeline_id", "audio_version_id"],
+            ["studio_audio_timelines.id", "studio_audio_timelines.audio_version_id"],
+            name=STORYBOARD_TIMELINE_FK,
+            ondelete="NO ACTION",
+        ),
+        Index("ix_studio_storyboards_timeline", "timeline_id"),
+        # The target of the parent FK and of the audio version's current pointer.
+        UniqueConstraint("id", "audio_version_id", name="uq_studio_storyboards_id_audio"),
+        ForeignKeyConstraint(
+            ["parent_id", "audio_version_id"],
+            ["studio_storyboards.id", "studio_storyboards.audio_version_id"],
+            name=STORYBOARD_PARENT_FK,
+        ),
+        UniqueConstraint("audio_version_id", "version_number", name="uq_studio_storyboards_number"),
+        # Natural idempotency: an identical sibling is the same version. NULLS NOT DISTINCT makes
+        # root versions (parent NULL) collide too.
+        UniqueConstraint(
+            "audio_version_id",
+            "parent_id",
+            "content_hash",
+            name="uq_studio_storyboards_content",
+            postgresql_nulls_not_distinct=True,
+        ),
+        CheckConstraint("version_number >= 1", name="ck_studio_storyboards_number"),
+        CheckConstraint(
+            _in_list("origin", StudioStoryboardOrigin), name="ck_studio_storyboards_origin"
+        ),
+        Index(
+            "ix_studio_storyboards_list",
+            "audio_version_id",
+            text("version_number DESC"),
+        ),
+    )
+
+    def __repr__(self) -> str:
+        return f"<StudioStoryboard {self.id} audio={self.audio_version_id} v{self.version_number}>"
 
 
 class StudioDocumentVersion(Base):
@@ -822,6 +921,12 @@ class StudioRun(Base):
         ForeignKey("studio_document_versions.id", ondelete="SET NULL"),
         nullable=True,
     )
+    result_storyboard_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(
+            "studio_storyboards.id", name="fk_studio_runs_result_storyboard_id", ondelete="SET NULL"
+        ),
+    )
     warnings: Mapped[list[dict[str, Any]]] = mapped_column(
         JSONB, nullable=False, server_default=text("'[]'::jsonb")
     )
@@ -865,7 +970,8 @@ class StudioRun(Base):
         CheckConstraint("(kind = 'plan') = (inputs IS NULL)", name="ck_studio_runs_inputs_by_kind"),
         CheckConstraint(
             "(kind = 'plan' OR result_plan_version_id IS NULL)"
-            " AND (kind <> 'plan' OR result_lyrics_version_id IS NULL)",
+            " AND (kind IN ('lyrics', 'revise_lyrics') OR result_lyrics_version_id IS NULL)"
+            " AND (kind = 'storyboard' OR result_storyboard_id IS NULL)",
             name="ck_studio_runs_result_by_kind",
         ),
         Index(

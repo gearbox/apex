@@ -555,17 +555,18 @@ Other statuses: `404` (not your track, any product mismatch, studio off), `400` 
 
 ## 11. Planner runs
 
-A **run** is an asynchronous LLM job on a track. There are three kinds, one wire union on `kind`:
+A **run** is an asynchronous LLM job on a track. There are four kinds in the wire union on `kind`:
 
 | `kind` | What it does | Result |
 |---|---|---|
 | `plan` | the user writes a short *brief*; the model proposes a song structure | a new **plan** version |
 | `lyrics` | the model writes lyrics for a plan version | a new **lyrics** version |
 | `revise_lyrics` | the model rewrites whole sections and/or single lines of existing lyrics, following an instruction | a new **lyrics** version |
+| `storyboard` | the director cuts a music video to an audio version and complete timeline (§19) | a new **storyboard** version |
 
 In every case the server validates what the model returns **exactly as it would validate a document typed by the user**, and saves it as an **ordinary version** (`origin: "llm"`, never made current).
 
-> **Privacy — tell the user.** What a run sends to the **configured LLM provider**: the track title, the project concept, the artist (name, persona, voice notes, style tags, things to avoid, aesthetic references) and the **artist memories the run uses** (title, date, salience, themes, imagery and body: §12); for `plan` the brief and a short summary of the track's current plan; for `lyrics` the **whole plan** (title, idea, tempo, tags, every section with its delivery, tags and notes), the optional brief and the avoid words; for `revise_lyrics` the plan, the **current lyrics**, the targets, the instruction and the avoid words. Nothing else leaves the server; a run is never traced to any third-party observability service. The server never logs any of it.
+> **Privacy — tell the user.** What a run sends to the **configured LLM provider**: the track title, the project concept, the artist (name, persona, voice notes, style tags, things to avoid, aesthetic references) and the **artist memories the run uses** (title, date, salience, themes, imagery and body: §12); for `plan` the brief and a short summary of the track's current plan; for `lyrics` the **whole plan** (title, idea, tempo, tags, every section with its delivery, tags and notes), the optional brief and the avoid words; for `revise_lyrics` the plan, the **current lyrics**, the targets, the instruction and the avoid words. A `storyboard` run also sends audio timing and analysis summaries, the requested aspect ratio, and the selected cast's text fields (§19). Nothing else leaves the server; a run is never traced to any third-party observability service. The server never logs any of it.
 
 ### Gating
 
@@ -598,7 +599,7 @@ Content-Type: application/json
 
 - `brief`: 1–4000 characters. It is NFC-normalized like every studio string, and the 4000 limit is re-checked **after** normalization (`422 document_invalid`, issue `brief` `too_long_after_normalization`; a blank brief is `empty_after_normalization`).
 - `memory_ids` (≤ 50) and `auto_fill` exist on **every** kind and mean the same everywhere; see "Artist memories in a run" below and §12.
-- Unknown fields are refused (`400`) in every kind. `kind` is the discriminant: `plan`, `lyrics` or `revise_lyrics`.
+- Unknown fields are refused (`400`) in every kind. `kind` is the discriminant: `plan`, `lyrics`, `revise_lyrics` or `storyboard` (§19).
 - The response is a **`RunOut`** (below) with `status: "queued"`, `revision: 1`. `202` means "accepted"; the work happens in the background.
 
 #### `kind: "lyrics"` — write lyrics for a plan
@@ -710,6 +711,8 @@ The same `Idempotency-Key` with the same body returns the **same run** with `200
   "price_tokens": 1, "model_key": "grok",   // the operator's `LLM_MODELS` key, informational
   "result_plan_version_id": null,     // set when a plan run succeeded
   "result_lyrics_version_id": null,   // set when a lyrics / revise_lyrics run succeeded
+  "result_storyboard_id": null,       // set when a storyboard run succeeded
+  "cast_member_ids_used": [],         // set from the director's cast snapshot at claim
   "warnings": [],                     // [{ "code", "path", "count" }] (path / count null when they do not apply)
   "memory_ids_used": [],              // artist memories the model was given, in prompt order — ids only
   "error_code": null,                 // set when failed (table below)
@@ -1033,7 +1036,7 @@ A reply you stopped *listening* to is **not** a failure: it completes and is cha
 
 ## 14. Cast
 
-A **cast member** is a person, character or performer you keep reference images for. Each member has an optional `description` and a short `appearance` descriptor, up to **12 references** — labelled images from your library — and up to **12 looks**: named subsets of its references ("stage", "1980s", "bald"). Nothing here costs tokens, and **no LLM sees the cast yet** (the planner, chat and runs ignore it; a later phase will use it for video shots).
+A **cast member** is a person, character or performer you keep reference images for. Each member has an optional `description` and a short `appearance` descriptor, up to **12 references** — labelled images from your library — and up to **12 looks**: named subsets of its references ("stage", "1980s", "bald"). Cast management is free. The storyboard director uses the selected cast's text at claim (§19).
 
 ### What a reference does to its asset (read this before building the UI)
 
@@ -1396,7 +1399,7 @@ An audio version or timeline of another user or product, and an unknown one, are
 
 ### Deleting
 
-- A **timeline**: refused while it is current (`409 timeline_is_current`: switch or clear the pointer first) or while other timelines name it as their parent (`409 timeline_has_children`: delete the leaves first). Version numbers are never reused.
+- A **timeline**: refused while it is current (`409 timeline_is_current`: switch or clear the pointer first) or while other timelines name it as their parent (`409 timeline_has_children`: delete the leaves first). Version numbers are never reused. Storyboard citations and active director runs also block deletion (§19).
 - An **audio version** (§15) takes **all** its timelines with it, current one included; so does deleting its track. Warn using `timeline_count`.
 - A plan or lyrics version cannot be deleted while an audio version links it (`409 version_has_audio`), so a timeline never loses its documents.
 - The audio version's **plan / lyrics links are frozen** while it has any timeline (`409 audio_has_timelines`, §15). Delete every timeline to change them, or attach the file again.
@@ -1826,3 +1829,198 @@ Also from the pair: `404 not_found`, `409 plan_required`, `409 lyrics_incompatib
 - Offer `model` from `allowed_models`, and the vocal gender only when `can.advanced_controls`. With a voice chosen (or an artist's default), disable the gender or send `voice_id: null`. For an instrumental plan, offer neither a voice nor a gender.
 - After `documents_missing: true`, say that the plan or lyrics the song was made from were deleted.
 - While a track has a queued or submitted generation, say that it cannot be deleted until the songs arrive; before deleting a track with finished ones, say that songs not kept disappear from Apex and stay in the Suno library.
+
+---
+
+## 19. Storyboards
+
+A storyboard is an immutable shot list for one audio version and one of that audio version's
+complete timelines. The timeline defines the plan and lyrics used to cut the shots. An audio
+version's response includes `current_storyboard_id` and `storyboard_count`, including in
+`TrackDetail.current_audio`.
+
+### Audio analysis
+
+| Method | Path | Success |
+|---|---|---|
+| GET | `/v1/studio/audio/{audio_id}/analysis` | `200` with the stored analysis |
+| POST | `/v1/studio/audio/{audio_id}/analysis/imports/suno` | `201` insert, `200` replacement or replay, `202` partial |
+
+Both routes require Studio and authentication and send `Cache-Control: no-store` on success. The
+import also requires the Suno link feature and the user's connected account. The request has no
+body. Analysis is fetched only on this explicit request, at no token cost. Audio versions sharing
+the same library asset share its cached analysis. Re-import replaces the analysis in place when
+its normalized contents change.
+
+```ts
+interface AudioAnalysis {
+  source: "suno" | "apex";  // S4-BT will add Apex as a writer
+  bpm: number | null;
+  time_signature: number | null;  // beats per bar
+  key: string | null;
+  beats: { t_ms: number; bar: number }[];
+  sections: { start_ms: number; end_ms: number; label: string }[];
+  dropped_beats: number;
+  dropped_sections: number;
+  partial: boolean;
+  created_at: ISODateTime;
+}
+```
+
+Times are rounded to milliseconds. Beats must increase strictly. Beats outside the audio and
+sections with out-of-range or empty spans are dropped and counted. Section labels are limited to
+40 characters. A downbeat has `bar == 1`, regardless of meter.
+
+Suno computes the beats (with the tempo, meter and key) and the sections (with the song's
+duration) separately, and serves each as soon as it is ready. When Suno is still processing but
+supplies beats or sections, the import stores the available parts and returns `partial: true`.
+A partial import may have beats and no sections, and a later import completes it. When Suno
+cannot compute the sections, the completed analysis has beats and no sections, and is stored
+with `partial: false`.
+
+| Error | Status | Condition |
+|---|---|---|
+| `audio_version_not_found` | 404 | The audio is missing or outside the caller's scope |
+| `analysis_not_found` | 404 | No cached analysis for this audio |
+| `audio_not_from_suno` | 409 | The audio version has no Suno source |
+| `suno_analysis_processing` | 409 | Suno has neither part ready yet. Retry after 30 seconds |
+| `suno_analysis_unavailable` | 422 | Suno has no analysis, or it finished without usable beats or sections |
+| `suno_analysis_mismatch` | 422 | Suno reports a duration more than 1 s from the file's. Nothing is stored |
+
+Shared Suno errors and retry headers are as in §17.
+
+### The document
+
+```ts
+interface StoryboardDocument {
+  aspect_ratio: "16:9" | "9:16" | "1:1";
+  style?: string | null;                       // 600 characters
+  scenes: {                                   // 1–48
+    id: UUID;
+    title: string;                            // 1–120 characters
+    setting?: string | null;                   // 600 characters
+    section_id?: UUID | null;                   // a section of the timeline's plan
+    shots: {                                  // 1–40 per scene, 300 total
+      id: UUID;
+      start_ms: number;
+      end_ms: number;
+      description: string;                    // 1–1,500 characters
+      camera?: string | null;                  // 200 characters
+      cast?: { cast_member_id: UUID; look_id?: UUID | null }[]; // at most three
+      render?: "references";                  // default
+    }[];
+  }[];
+}
+```
+
+IDs are unique across scenes and shots. A shot lasts 500–30,000 ms and stays within the
+audio duration. Shots are ordered and may touch across scene boundaries. `is_complete` means
+they cover the whole audio exactly. Gaps are permitted on a version created by the user.
+Cast references are checked when writing a new version. A look must belong to its referenced
+member. Cast members and looks can still be edited or removed afterwards.
+
+The API reports all semantic validation issues in `422 document_invalid`, each with a path and
+code. Timing and identity codes are `duplicate_id`, `shot_out_of_range`, `shot_too_short`,
+`shot_too_long`, `shot_order`, `shot_overlap` and `unknown_section`. Cast codes are
+`cast_member_not_found`, `cast_look_not_found` and `duplicate_cast`. The document limit is
+256 KiB of normalized JSON (`document_too_large`). The total shot limit reports
+`too_many_shots`. Text is normalized before storing and rechecked for
+`empty_after_normalization`, `too_long_after_normalization` and `invalid_character`.
+
+### Versions and routes
+
+| Method | Path | Success |
+|---|---|---|
+| GET | `/v1/studio/audio/{audio_id}/storyboards` | `200` paginated summaries, newest version number first |
+| POST | `/v1/studio/audio/{audio_id}/storyboards` | `201` new version, `200` identical sibling |
+| PUT | `/v1/studio/audio/{audio_id}/storyboards/current` | `200` updated `TrackAudio` |
+| GET | `/v1/studio/storyboards/{storyboard_id}` | `200` full storyboard |
+| DELETE | `/v1/studio/storyboards/{storyboard_id}` | `204` |
+
+List parameters are `limit` (1–50, default 30) and an opaque `cursor`. Create takes
+`{content, timeline_id, parent_id?, make_current?}`. The timeline and parent must belong
+to this audio. `make_current` defaults to false and is honored on replay. The current route
+takes `{storyboard_id}`, with `null` clearing selection. A summary has `id`, `audio_version_id`,
+`timeline_id`, `version_number`, `parent_id`, `origin` (`user` or `director`), `is_complete`,
+`shot_count`, `duration_ms` and `created_at`. Detail also includes `content`.
+
+| Error | Status | Condition |
+|---|---|---|
+| `storyboard_not_found` | 404 | Missing or out-of-scope storyboard or parent |
+| `timeline_not_found` | 404 | Missing or out-of-scope timeline |
+| `timeline_incomplete` | 409 | The cited timeline is incomplete |
+| `storyboard_limit_reached` | 409 | This audio already has 50 storyboard versions. `detail.limit` is 50 |
+| `storyboard_is_current` | 409 | Clear or change the current storyboard before deleting it |
+| `storyboard_has_children` | 409 | Delete descendants first |
+| `timeline_has_storyboards` | 409 | The timeline is cited by storyboard versions. `detail.count` is their number |
+| `audio_in_use_by_run` / `timeline_in_use_by_run` | 409 | An active director run uses that audio or timeline |
+
+Deleting the audio version removes its timelines and storyboards together. Users edit shot
+timings directly in milliseconds.
+
+### Director run
+
+Submit through `POST /v1/studio/tracks/{track_id}/runs` with an `Idempotency-Key` and the §11
+run guards, quotas, billing, status and SSE behavior.
+
+```ts
+interface StoryboardRunRequest {
+  kind: "storyboard";
+  brief: string;                              // 1–4,000 characters
+  aspect_ratio?: "16:9" | "9:16" | "1:1";       // 16:9 by default
+  audio_version_id?: UUID | null;             // defaults to the track's current audio
+  timeline_id?: UUID | null;                   // defaults to the audio's current timeline
+  cast_member_ids?: UUID[] | null;             // up to six distinct owned members
+  memory_ids?: UUID[];
+  auto_fill?: boolean;                        // true by default
+}
+```
+
+Omitting `cast_member_ids` or passing `null` selects the artist's linked performer, when available.
+An empty array selects no cast. A listed id that is not one of your cast members is
+`422 document_invalid` (`cast_member_ids[i]`, `cast_member_not_found`), and a member named a
+second time is `duplicate_cast` at that position. Intake checks the audio, complete timeline, linked plan and
+optional lyrics, cast and memory pins before reserving a token. Missing default audio or timeline
+returns `409 track_has_no_audio` or `409 audio_has_no_timeline`. Audio shorter than 500 ms returns
+`409 audio_too_short_for_storyboard` with `detail.min_ms: 500`, before a run row or reservation is
+created.
+
+| Error | Status | Condition |
+|---|---|---|
+| `audio_too_short_for_storyboard` | 409 | Audio is shorter than the 500 ms minimum shot. `detail.min_ms` is 500 |
+
+The director sees the song plan, timed lyrics, available audio analysis, artist, concept,
+selected memories and cast text (names, descriptions, appearance notes, look names and reference
+labels), and the brief. It selects from server-provided cuts made from section and lyric-line
+starts, analysis section starts, downbeats, and the audio endpoints. Nearby points merge with
+their reasons, preserving reviewed section boundaries. A `fill` reason marks an even, server-owned
+time point added where music offers no cut for a while. The director's cut notes include each
+point's reasons; the model chooses from the menu and cannot invent a time. Downbeat-only points are
+thinned toward a 400-point target. Then fill points split any remaining gap over 8 seconds, aiming
+for 4-second spacing. All other points are retained, so a timeline with more than 400 required
+points can exceed the target.
+
+The run has a 180-second default deadline and a three-call cap. On success,
+`Run.result_storyboard_id` points to a complete storyboard with `origin: "director"`.
+Its timeline is the resolved run input. Its parent is the current storyboard at claim,
+or it is a root if none is selected. If that parent is deleted during the run, the result
+uses the current storyboard at save time and reports `parent_version_replaced`. The user reviews
+the result, then explicitly makes it current. `Run.cast_member_ids_used` lists the members
+included in the prompt, in order.
+
+Cast stays editable and deletable while the director works, and a deletion never discards its
+result. The other run warnings are:
+
+| Code | `count` |
+|---|---|
+| `cast_member_unavailable` | Selected cast members that were deleted before the result was saved. One deleted before the run started is not in the prompt. One deleted while the director worked is removed from the shots that name it. One warning counts both |
+| `cast_look_unavailable` | Looks deleted before the result was saved. The shots keep the member, with `look_id: null` |
+| `cut_menu_thinned` | Downbeat-only cut points left out of the menu |
+
+A shot left with no cast is valid, and the result still covers the whole audio. Because
+`cast_member_ids_used` records the prompt, it can name a member that was removed from the result.
+Only the director's result is treated this way: a version you create must name existing cast and
+looks (`422 document_invalid`).
+
+`storyboard_invalid`, `content_policy_refused` and `storyboard_limit_reached` are refunded run
+failures. The default price is one token.

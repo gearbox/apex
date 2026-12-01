@@ -256,7 +256,7 @@ def test_versions_are_numbered_from_counters_not_max() -> None:
 
 def test_every_studio_controller_runs_the_feature_guard_first() -> None:
     controllers = sorted(SRC.glob("api/routes/studio_*.py"))
-    assert len(controllers) == 10
+    assert len(controllers) == 11
     for path in controllers:
         text = path.read_text()
         if path.name == "studio_runs.py":  # the run switch sits between the feature guard and auth
@@ -267,6 +267,9 @@ def test_every_studio_controller_runs_the_feature_guard_first() -> None:
             assert "guards = [studio_feature_guard, suno_generation_guard, auth_guard]" in text, (
                 path
             )
+        elif path.name == "studio_storyboards.py":
+            assert "guards = [studio_feature_guard, auth_guard]" in text, path
+            assert "guards = [studio_feature_guard, suno_link_guard, auth_guard]" in text, path
         else:
             assert "guards = [studio_feature_guard, auth_guard]" in text, path
         assert "guards = [auth_guard" not in text, path
@@ -758,7 +761,12 @@ def test_the_request_side_never_loads_a_graph() -> None:
         for module in _imported_modules(path):
             assert "planner.graphs" not in module, (path.name, module)
             assert module.split(".")[0] != "langgraph", (path.name, module)
-            for handler in ("run_kinds.plan", "run_kinds.lyrics", "run_kinds.revise_lyrics"):
+            for handler in (
+                "run_kinds.plan",
+                "run_kinds.lyrics",
+                "run_kinds.revise_lyrics",
+                "run_kinds.storyboard",
+            ):
                 assert not module.endswith(handler), (path.name, module)
             assert "run_kinds.registry" not in module, (path.name, module)
 
@@ -787,8 +795,8 @@ def test_the_migration_is_058_after_057() -> None:
     assert re.search(r'down_revision: str \| Sequence\[str\] \| None = "057"', text)
 
 
-def test_the_snapshot_is_version_3() -> None:
-    assert re.search(r"snapshot_version: Literal\[3\]", (PLANNER / "context.py").read_text())
+def test_the_snapshot_supports_versions_3_and_4() -> None:
+    assert re.search(r"snapshot_version: Literal\[3, 4\] = 4", (PLANNER / "context.py").read_text())
 
 
 def test_the_syllable_counters_have_one_home() -> None:
@@ -887,10 +895,16 @@ def test_the_prompt_versions_are_v2() -> None:
     for name, version in expected.items():
         text = (PLANNER / "prompts" / name).read_text()
         assert f'PROMPT_VERSION: Final = "{version}"' in text, name
+    director = (SRC / "studio/director/prompts/storyboard_v1.py").read_text()
+    assert 'PROMPT_VERSION: Final = "storyboard-v1"' in director
+    assert (
+        "`fill` cuts are even time points where the music offers no cut for a while. Prefer musical cuts"
+        in director
+    )
     for path in (SRC / "studio/services/run_kinds").glob("*.py"):
-        assert not re.search(r"prompts\.\w+_v1\b", path.read_text()), path
+        assert not re.search(r"prompts\.(?:plan|lyrics|revise_lyrics)_v1\b", path.read_text()), path
     for path in (PLANNER / "graphs").glob("*.py"):
-        assert not re.search(r"prompts\.\w+_v1\b", path.read_text()), path
+        assert not re.search(r"prompts\.(?:plan|lyrics|revise_lyrics)_v1\b", path.read_text()), path
 
 
 def test_the_memory_lock_order_is_documented_where_the_locks_are_taken() -> None:

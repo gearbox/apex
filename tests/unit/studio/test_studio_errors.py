@@ -78,6 +78,7 @@ CASES: list[tuple[Callable[[], Exception], int, str]] = [
     (lambda: e.CastLimitReached("references", 12), 409, "cast_limit_reached"),
     (lambda: e.CastMemberInUse(2), 409, "cast_member_in_use"),
     (e.AudioVersionNotFound, 404, "audio_version_not_found"),
+    (lambda: e.AudioTooShortForStoryboard(500), 409, "audio_too_short_for_storyboard"),
     (e.VersionNotFound, 404, "version_not_found"),
     (lambda: e.VersionKindMismatch("plan_version_id", "plan"), 422, "version_kind_mismatch"),
     (lambda: e.AudioVersionLimitReached(20), 409, "audio_version_limit_reached"),
@@ -93,6 +94,21 @@ CASES: list[tuple[Callable[[], Exception], int, str]] = [
     (e.TimelineIsCurrent, 409, "timeline_is_current"),
     (e.TimelineHasChildren, 409, "timeline_has_children"),
     (lambda: e.AudioHasTimelines(2), 409, "audio_has_timelines"),
+    (e.AnalysisNotFound, 404, "analysis_not_found"),
+    (e.SunoAnalysisProcessing, 409, "suno_analysis_processing"),
+    (e.SunoAnalysisUnavailable, 422, "suno_analysis_unavailable"),
+    (e.SunoAnalysisMismatch, 422, "suno_analysis_mismatch"),
+    (e.TimelineIncomplete, 409, "timeline_incomplete"),
+    (lambda: e.TimelineHasStoryboards(2), 409, "timeline_has_storyboards"),
+    (e.AudioHasNoTimeline, 409, "audio_has_no_timeline"),
+    (e.TrackHasNoAudio, 409, "track_has_no_audio"),
+    (e.StoryboardIsCurrent, 409, "storyboard_is_current"),
+    (e.StoryboardHasChildren, 409, "storyboard_has_children"),
+    (lambda: e.StoryboardLimitReached(50), 409, "storyboard_limit_reached"),
+    (e.StoryboardNotFound, 404, "storyboard_not_found"),
+    (e.TimelineInUseByRun, 409, "timeline_in_use_by_run"),
+    (e.AudioInUseByRun, 409, "audio_in_use_by_run"),
+    (e.StoryboardInvalid, 422, "storyboard_invalid"),
     # Suno generation (S2b)
     (e.SunoGenerationLimit, 429, "suno_generation_limit"),
     (e.SunoGenerationBusy, 409, "suno_generation_busy"),
@@ -186,6 +202,8 @@ def test_detail_carries_issues_and_counts() -> None:
         assert client.get("/boom").json()["detail"] == {"count": 2}
     with _client(lambda: e.SunoVocalsOnInstrumental("vocal_gender")) as client:
         assert client.get("/boom").json()["detail"] == {"field": "vocal_gender"}
+    with _client(lambda: e.AudioTooShortForStoryboard(500)) as client:
+        assert client.get("/boom").json()["detail"] == {"min_ms": 500}
     for factory in (e.TimelineNotFound, e.TimelineIsCurrent, e.TimelineHasChildren):
         with _client(factory) as client:
             assert client.get("/boom").json()["detail"] is None

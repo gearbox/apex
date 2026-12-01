@@ -76,7 +76,11 @@ from src.db.models.studio import (
     TRACK_AUDIO_PLAN_FK,
 )
 from src.db.repositories.output import OutputRepository
-from src.db.repositories.studio import StudioDocumentVersionRepository, StudioTrackRepository
+from src.db.repositories.studio import (
+    StudioDocumentVersionRepository,
+    StudioRunRepository,
+    StudioTrackRepository,
+)
 from src.db.repositories.studio_timeline import StudioAudioTimelineRepository
 from src.db.repositories.studio_track_audio import StudioTrackAudioRepository, TrackAudioRow
 from src.db.repositories.user_image import UserImageRepository
@@ -85,6 +89,7 @@ from src.studio.errors import (
     AssetNotEligible,
     AssetNotFound,
     AudioHasTimelines,
+    AudioInUseByRun,
     AudioVersionIsCurrent,
     AudioVersionLimitReached,
     AudioVersionNotFound,
@@ -108,7 +113,7 @@ if TYPE_CHECKING:
 
     from src.api.schemas.media import MediaObject
     from src.api.services.library_holds import AssetHoldService
-    from src.db.models.studio import StudioDocumentVersion, StudioTrack
+    from src.db.models.studio import StudioDocumentVersion, StudioTrack, StudioTrackAudio
 
 __all__ = ["AudioSource", "TrackAudioService", "build_audio_outs"]
 
@@ -224,12 +229,41 @@ async def build_audio_outs(
             is_current=row.is_current,
             current_timeline_id=row.current_timeline_id,
             timeline_count=row.timeline_count,
+            current_storyboard_id=row.current_storyboard_id,
+            storyboard_count=row.storyboard_count,
             timeline_complete=row.timeline_complete,
             created_at=row.created_at,
             updated_at=row.updated_at,
         )
         for row in rows
     ]
+
+
+async def lock_owned_audio(
+    session: AsyncSession, audio_id: UUID, user_id: UUID, product_id: str
+) -> StudioTrackAudio:
+    """Resolve the audio version, lock its track, then lock it (track → audio version).
+
+    The version may be deleted (alone or with its track) while this request waits for the
+    track, so it is read again, under its own lock, once the track is held. The returned row's
+    links and current pointer are therefore the committed ones.
+
+    Raises:
+        AudioVersionNotFound: No such audio version for the caller (any more).
+    """
+    audio = StudioTrackAudioRepository(session)
+    found = await audio.get(audio_id, user_id=user_id, product_id=product_id)
+    if found is None:
+        raise AudioVersionNotFound
+    track = await StudioTrackRepository(session).lock(
+        found.track_id, user_id=user_id, product_id=product_id
+    )
+    if track is None:
+        raise AudioVersionNotFound
+    locked = await audio.lock(audio_id, user_id=user_id, product_id=product_id)
+    if locked is None:
+        raise AudioVersionNotFound
+    return locked
 
 
 class TrackAudioService:
@@ -471,6 +505,8 @@ class TrackAudioService:
         locked = await self._audio.lock(audio_id, user_id=user_id, product_id=product_id)
         if locked is None:  # deleted while waiting for the track lock
             raise AudioVersionNotFound
+        if await StudioRunRepository(self._session).active_run_uses_audio(track.id, audio_id):
+            raise AudioInUseByRun
         if track.current_audio_version_id == audio_id:
             raise AudioVersionIsCurrent
         try:

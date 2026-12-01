@@ -23,7 +23,7 @@ from src.studio.planner.graphs.revise_lyrics import (
 )
 from src.studio.planner.outcome import LyricsReady, RunWarning, cap_warnings
 from src.studio.planner.prompts.revise_lyrics_v2 import PROMPT_VERSION
-from src.studio.run_requests import ReviseLyricsRunRequest, RunRequest
+from src.studio.run_requests import ReviseLyricsRunRequest, RunInputs, RunRequest
 from src.studio.services.mappers import decode_lyrics, decode_plan
 from src.studio.services.run_kinds.base import (
     WARNING_REVISION_UNCHANGED,
@@ -72,6 +72,8 @@ class ReviseLyricsHandler:
     ) -> LoadedRun:
         """Load the input lyrics and their plan named in the run's inputs."""
         inputs = require_inputs(run)
+        if not isinstance(inputs, RunInputs):
+            raise PlannerStateError("expected lyrics run inputs")
         if inputs.lyrics_version_id is None:
             raise RuntimeError("studio revision run without lyrics")
         lyrics_row = await load_input_version(
@@ -115,7 +117,7 @@ class ReviseLyricsHandler:
         """Save the revision as a child of the input lyrics (or report that nothing changed)."""
         if (
             not isinstance(outcome, LyricsReady)
-            or claimed.inputs is None
+            or not isinstance(claimed.inputs, RunInputs)
             or claimed.inputs.lyrics_version_id is None
         ):
             raise PlannerStateError("the revise handler was asked to save something else")

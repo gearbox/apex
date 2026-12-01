@@ -445,7 +445,7 @@ class TestRunning:
         run = await run_world.run(write.run.id)
         snapshot = run.context_snapshot
         assert snapshot is not None
-        assert snapshot["snapshot_version"] == 3
+        assert snapshot["snapshot_version"] == 4
         assert (snapshot["input_plan_version_id"], snapshot["input_lyrics_version_id"]) == (
             str(plan_id),
             str(lyrics_id),

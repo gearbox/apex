@@ -29,8 +29,11 @@ from src.integrations.suno.port import (
     SongPage,
     SunoAccount,
     SunoAlignment,
+    SunoAnalysis,
+    SunoBeat,
     SunoCreation,
     SunoDownload,
+    SunoSection,
     SunoSong,
     SunoStream,
     SunoWord,
@@ -68,6 +71,7 @@ __all__ = [
     "InMemorySunoLinkStore",
     "download_url",
     "fixture_alignment",
+    "fixture_analysis",
     "link",
     "make_account",
     "make_accounts",
@@ -238,6 +242,23 @@ def make_account(**fields: object) -> SunoAccount:
     return SunoAccount(**values)  # type: ignore[arg-type]
 
 
+def fixture_analysis(name: str) -> SunoAnalysis:
+    """``tests/fixtures/suno/{name}.json`` as the adapter returns it."""
+    body = json.loads((_FIXTURES / f"{name}.json").read_text())
+    return SunoAnalysis(
+        status=body["status"],
+        bpm=body["bpm"],
+        time_signature=body["time_signature"],
+        key=body["key"],
+        duration_s=body["duration_s"],
+        beats=tuple(SunoBeat(beat["time_s"], beat["bar_position"]) for beat in body["beats"]),
+        sections=tuple(
+            SunoSection(section["start_s"], section["end_s"], section["label"])
+            for section in body["sections"]
+        ),
+    )
+
+
 def fixture_alignment() -> SunoAlignment:
     """``tests/fixtures/suno/alignment_complete.json`` as the adapter returns it."""
     body = json.loads((_FIXTURES / "alignment_complete.json").read_text())
@@ -275,6 +296,7 @@ class FakeSunoClient:
 
     songs: dict[str, SunoSong] = field(default_factory=dict)
     alignment: SunoAlignment = field(default_factory=fixture_alignment)
+    analysis: SunoAnalysis = field(default_factory=lambda: SunoAnalysis(status="unavailable"))
     download_status: DownloadStatus = "ok"
     needs_credit: bool = False
     """``requires_credit`` until a request comes with ``confirm``."""
@@ -420,6 +442,10 @@ class FakeSunoClient:
         if song_id not in self.songs:
             raise SunoSongNotFound
         return self.songs[song_id]
+
+    async def get_analysis(self, token: str, song_id: str) -> SunoAnalysis:
+        await self._enter("get_analysis", token=token, song_id=song_id)
+        return self.analysis
 
     async def get_lyrics_alignment(self, token: str, song_id: str) -> SunoAlignment:
         await self._enter("get_lyrics_alignment", token=token, song_id=song_id)

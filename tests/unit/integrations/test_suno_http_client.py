@@ -568,3 +568,45 @@ async def test_no_cookie_from_one_answer_travels_to_the_next_request() -> None:
 
     assert "cookie" not in suno.requests[1].headers
     assert len(suno.http.cookies.jar) == 0
+
+
+@pytest.mark.parametrize("name", ["analysis_complete", "analysis_processing"])
+async def test_analysis_decodes(name: str) -> None:
+    suno = _json(fixture(name))
+    analysis = await suno.client.get_analysis(_TOKEN, _SONG)
+    assert str(suno.requests[0].url) == f"{_BASE}/audio/{_SONG}/analysis"
+    assert analysis.key is None
+    if name == "analysis_complete":
+        assert (analysis.status, analysis.bpm, analysis.time_signature) == ("complete", 68.1, 4)
+        assert analysis.beats[-1].bar_position == 5
+        assert analysis.sections[-1].label == "Verse"
+    else:
+        assert (analysis.status, analysis.beats, analysis.sections) == ("processing", (), ())
+
+
+async def test_analysis_can_return_just_beats_while_processing() -> None:
+    """The beats bring the tempo and meter; the duration only arrives with the sections."""
+    suno = _json(fixture("analysis_beats_only"))
+    analysis = await suno.client.get_analysis(_TOKEN, _SONG)
+    assert (analysis.status, analysis.bpm, analysis.time_signature) == ("processing", 68.1, 4)
+    assert len(analysis.beats) == 8
+    assert (analysis.sections, analysis.duration_s) == ((), None)
+
+
+async def test_analysis_rejects_an_unknown_status() -> None:
+    with pytest.raises(SunoUnavailable):
+        await _json({"status": "waiting"}).client.get_analysis(_TOKEN, _SONG)
+
+
+@pytest.mark.parametrize(
+    ("status", "error"),
+    [
+        (401, SunoUnauthorized),
+        (404, SunoSongNotFound),
+        (429, SunoRateLimited),
+        (503, SunoUnavailable),
+    ],
+)
+async def test_analysis_maps_suno_errors(status: int, error: type[SunoError]) -> None:
+    with pytest.raises(error):
+        await _json({}, status).client.get_analysis(_TOKEN, _SONG)

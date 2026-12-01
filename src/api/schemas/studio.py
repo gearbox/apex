@@ -439,6 +439,8 @@ class TrackAudioOut(msgspec.Struct, kw_only=True):
     timeline_count: int
     """Timeline versions of this audio version. Deleting the audio version deletes them, and while
     there is any, the plan / lyrics links cannot change."""
+    current_storyboard_id: UUID | None = None
+    storyboard_count: int = 0
     timeline_complete: bool | None
     """Whether the **current** timeline times every plan section and lyric line; ``null`` when
     there is no current timeline."""

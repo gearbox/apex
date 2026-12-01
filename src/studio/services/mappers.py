@@ -304,6 +304,10 @@ def run_out(row: StudioRun) -> RunOut:
         model_key=row.model_key,
         result_plan_version_id=row.result_plan_version_id,
         result_lyrics_version_id=row.result_lyrics_version_id,
+        result_storyboard_id=row.result_storyboard_id,
+        cast_member_ids_used=[
+            UUID(member["id"]) for member in (row.context_snapshot or {}).get("cast", ())
+        ],
         warnings=[
             RunWarningOut(code=str(w["code"]), path=w.get("path"), count=w.get("count"))
             for w in row.warnings

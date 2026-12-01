@@ -39,6 +39,8 @@ from src.api.dependencies.common import (
     get_product_config,
     get_product_id,
     get_studio_artist_service,
+    get_studio_storyboard_service,
+    get_suno_analysis_import_service,
 )
 from src.api.security.jwt import JWTConfig, JWTService
 from src.api.services.content_proxy import ContentProxyService
@@ -466,6 +468,8 @@ def build_app(
             "studio_version_service": dep(provide_version_service),
             "studio_track_audio_service": dep(provide_track_audio_service),
             "studio_timeline_service": dep(provide_timeline_service),
+            "studio_storyboard_service": dep(get_studio_storyboard_service),
+            "suno_analysis_import_service": dep(get_suno_analysis_import_service),
         },
         exception_handlers={
             HTTPException: http_exception_handler,

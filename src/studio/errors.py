@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
 __all__ = [
+    "AnalysisNotFound",
     "ArtistBusy",
     "ArtistInUse",
     "ArtistLimitReached",
@@ -26,8 +27,11 @@ __all__ = [
     "AssetNotFound",
     "AudioHasNoLyrics",
     "AudioHasNoPlan",
+    "AudioHasNoTimeline",
     "AudioHasTimelines",
+    "AudioInUseByRun",
     "AudioNotFromSuno",
+    "AudioTooShortForStoryboard",
     "AudioVersionIsCurrent",
     "AudioVersionLimitReached",
     "AudioVersionNotFound",
@@ -71,10 +75,18 @@ __all__ = [
     "RunNotCancellable",
     "RunNotFound",
     "RunRateLimited",
+    "StoryboardHasChildren",
+    "StoryboardInvalid",
+    "StoryboardIsCurrent",
+    "StoryboardLimitReached",
+    "StoryboardNotFound",
     "StudioDocumentInvalid",
     "StudioDocumentSchemaError",
     "StudioError",
     "StudioNotFound",
+    "SunoAnalysisMismatch",
+    "SunoAnalysisProcessing",
+    "SunoAnalysisUnavailable",
     "SunoFieldsOverLimit",
     "SunoGenerationBusy",
     "SunoGenerationInProgress",
@@ -85,10 +97,14 @@ __all__ = [
     "SunoVocalsOnInstrumental",
     "SunoVoiceAndVocalGender",
     "TimelineHasChildren",
+    "TimelineHasStoryboards",
+    "TimelineInUseByRun",
+    "TimelineIncomplete",
     "TimelineIsCurrent",
     "TimelineLimitReached",
     "TimelineNotFound",
     "TimelineUnchanged",
+    "TrackHasNoAudio",
     "TrackLimitReached",
     "TrackOrderMismatch",
     "VersionHasAudio",
@@ -855,3 +871,109 @@ class StudioDocumentSchemaError(Exception):
     Deliberately *not* a :class:`StudioError`: it must surface as a 500 with a traceback, never as
     a silent fallback decode.
     """
+
+
+class AnalysisNotFound(StudioError):
+    code = "analysis_not_found"
+    status_code = 404
+    message = "No analysis is available for this audio version."
+
+
+class SunoAnalysisProcessing(StudioError):
+    code = "suno_analysis_processing"
+    status_code = 409
+    message = "Suno is still preparing the audio analysis."
+    retry_after = 30
+
+
+class SunoAnalysisUnavailable(StudioError):
+    code = "suno_analysis_unavailable"
+    status_code = 422
+    message = "Suno has no usable beats or sections for this song."
+
+
+class SunoAnalysisMismatch(StudioError):
+    code = "suno_analysis_mismatch"
+    status_code = 422
+    message = "The Suno analysis duration does not match the audio."
+
+
+class TimelineIncomplete(StudioError):
+    code = "timeline_incomplete"
+    status_code = 409
+    message = "A storyboard requires a complete timeline."
+
+
+class TimelineHasStoryboards(StudioError):
+    code = "timeline_has_storyboards"
+    status_code = 409
+    message = "Storyboard versions use this timeline."
+
+    def __init__(self, count: int) -> None:
+        super().__init__({"count": count})
+
+
+class AudioHasNoTimeline(StudioError):
+    code = "audio_has_no_timeline"
+    status_code = 409
+    message = "The audio version has no current timeline."
+
+
+class AudioTooShortForStoryboard(StudioError):
+    code = "audio_too_short_for_storyboard"
+    status_code = 409
+    message = "The audio is too short for a storyboard shot."
+
+    def __init__(self, min_ms: int) -> None:
+        super().__init__({"min_ms": min_ms})
+
+
+class TrackHasNoAudio(StudioError):
+    code = "track_has_no_audio"
+    status_code = 409
+    message = "The track has no current audio version."
+
+
+class StoryboardIsCurrent(StudioError):
+    code = "storyboard_is_current"
+    status_code = 409
+    message = "The storyboard is the audio version's current storyboard."
+
+
+class StoryboardHasChildren(StudioError):
+    code = "storyboard_has_children"
+    status_code = 409
+    message = "Other storyboard versions were derived from this storyboard."
+
+
+class StoryboardLimitReached(StudioError):
+    code = "storyboard_limit_reached"
+    status_code = 409
+    message = "The maximum number of storyboards for this audio version has been reached."
+
+    def __init__(self, limit: int) -> None:
+        super().__init__({"limit": limit})
+
+
+class StoryboardNotFound(StudioError):
+    code = "storyboard_not_found"
+    status_code = 404
+    message = "Storyboard not found."
+
+
+class TimelineInUseByRun(StudioError):
+    code = "timeline_in_use_by_run"
+    status_code = 409
+    message = "An active storyboard run uses this timeline."
+
+
+class AudioInUseByRun(StudioError):
+    code = "audio_in_use_by_run"
+    status_code = 409
+    message = "An active storyboard run uses this audio version."
+
+
+class StoryboardInvalid(StudioError):
+    code = "storyboard_invalid"
+    status_code = 422
+    message = "The director could not produce a valid storyboard."

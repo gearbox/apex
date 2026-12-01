@@ -106,12 +106,16 @@ class TestLifecycleOverHttp:
             "current_timeline_id",
             "timeline_count",
             "timeline_complete",
+            "current_storyboard_id",
+            "storyboard_count",
             "created_at",
             "updated_at",
         }
         assert created["current_timeline_id"] is None
         assert created["timeline_count"] == 0
         assert created["timeline_complete"] is None
+        assert created["current_storyboard_id"] is None
+        assert created["storyboard_count"] == 0
         assert created["label"] == "Demo 1"
         assert created["origin"] == "upload"
         assert created["external"] is None
@@ -150,7 +154,10 @@ class TestLifecycleOverHttp:
         detail = await client.get(f"/v1/studio/tracks/{track_id}", headers=headers)
         assert detail.status_code == 200
         assert detail.json()["current_audio"]["id"] == created["id"]
-        assert detail.json()["current_audio"]["is_current"] is True
+        current_audio = detail.json()["current_audio"]
+        assert current_audio["is_current"] is True
+        assert current_audio["current_storyboard_id"] is None
+        assert current_audio["storyboard_count"] == 0
 
         refused = await client.delete(f"/v1/studio/audio/{created['id']}", headers=headers)
         assert refused.status_code == 409

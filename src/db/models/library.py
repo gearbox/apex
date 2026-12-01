@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import (
@@ -13,15 +15,18 @@ from sqlalchemy import (
     Index,
     Integer,
     LargeBinary,
+    Numeric,
     SmallInteger,
     String,
     Text,
     UniqueConstraint,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
+from src.core.enums import AudioAnalysisSource
 from src.core.uid import new_id
 from src.db.models.base import Base
 
@@ -33,6 +38,7 @@ __all__ = [
     "LibraryAssetHold",
     "LibraryAssetMetadata",
     "LibraryAssetTag",
+    "LibraryAudioAnalysis",
     "LibraryAudioProfile",
     "LibraryProject",
     "LibraryTag",
@@ -448,3 +454,63 @@ class LibraryAudioProfile(Base):
 
     def __repr__(self) -> str:
         return f"<LibraryAudioProfile {self.id} codec={self.codec}>"
+
+
+class LibraryAudioAnalysis(Base):
+    """A replaceable cache of one provider's analysis of an immutable audio asset."""
+
+    __tablename__ = "library_audio_analyses"
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=new_id)
+    upload_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("user_images.id", ondelete="CASCADE")
+    )
+    output_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("generation_outputs.id", ondelete="CASCADE")
+    )
+    source: Mapped[str] = mapped_column(String(10), nullable=False)
+    bpm: Mapped[Decimal | None] = mapped_column(Numeric(6, 2))
+    time_signature: Mapped[int | None] = mapped_column(SmallInteger)
+    key: Mapped[str | None] = mapped_column(String(40))
+    beats: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
+    sections: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
+    dropped_beats: Mapped[int] = mapped_column(Integer, server_default=text("0"), nullable=False)
+    dropped_sections: Mapped[int] = mapped_column(Integer, server_default=text("0"), nullable=False)
+    partial: Mapped[bool] = mapped_column(Boolean, server_default=text("false"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("CURRENT_TIMESTAMP"), nullable=False
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "num_nonnulls(upload_id, output_id) = 1", name="ck_library_audio_analyses_one_asset"
+        ),
+        CheckConstraint(
+            "source IN (" + ", ".join(repr(source.value) for source in AudioAnalysisSource) + ")",
+            name="ck_library_audio_analyses_source",
+        ),
+        CheckConstraint("bpm > 0", name="ck_library_audio_analyses_bpm"),
+        CheckConstraint(
+            "time_signature BETWEEN 1 AND 16", name="ck_library_audio_analyses_time_signature"
+        ),
+        CheckConstraint(
+            "octet_length(beats::text) <= 262144", name="ck_library_audio_analyses_beats_size"
+        ),
+        CheckConstraint(
+            "octet_length(sections::text) <= 262144", name="ck_library_audio_analyses_sections_size"
+        ),
+        Index(
+            "uq_library_audio_analyses_upload",
+            "upload_id",
+            "source",
+            unique=True,
+            postgresql_where=text("upload_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_library_audio_analyses_output",
+            "output_id",
+            "source",
+            unique=True,
+            postgresql_where=text("output_id IS NOT NULL"),
+        ),
+    )

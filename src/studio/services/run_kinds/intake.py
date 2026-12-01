@@ -12,7 +12,7 @@ No ``langgraph`` here: the API process imports this module.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, TypedDict
 from uuid import UUID  # noqa: TC003 - runtime: dataclass annotations
 
 from src.core.enums import StudioDocumentKind, StudioMemoryStatus, StudioRunKind
@@ -23,8 +23,14 @@ from src.db.repositories.studio import (
     StudioProjectRepository,
     StudioTrackRepository,
 )
-from src.studio.constraints import MEMORY_CONTEXT_BUDGET
+from src.db.repositories.studio_cast import StudioCastMemberRepository
+from src.db.repositories.studio_track_audio import StudioTrackAudioRepository
+from src.studio.constraints import MEMORY_CONTEXT_BUDGET, STORYBOARD_SHOT_MIN_MS
 from src.studio.errors import (
+    AudioHasNoTimeline,
+    AudioTooShortForStoryboard,
+    AudioVersionNotFound,
+    CastMemberNotFound,
     DocumentIssue,
     LyricsRequired,
     LyricsVersionNotFound,
@@ -32,17 +38,22 @@ from src.studio.errors import (
     PlanVersionNotFound,
     StudioDocumentInvalid,
     StudioNotFound,
+    TrackHasNoAudio,
 )
 from src.studio.planner.memories import rendered_size
 from src.studio.run_requests import (
     LyricsRunRequest,
     PlanRunRequest,
+    ResolvedRunInputs,
     ReviseLyricsRunRequest,
     RunInputs,
     RunRequest,
+    StoryboardRunInputs,
+    StoryboardRunRequest,
     normalize_run_request,
 )
 from src.studio.services.mappers import decode_lyrics, decode_plan, memory_snapshot
+from src.studio.services.storyboard import require_complete_timeline
 from src.studio.validation import is_instrumental, normalize_lyrics
 
 if TYPE_CHECKING:
@@ -83,7 +94,9 @@ class RunIntake(Protocol):
         """
         ...
 
-    async def resolve_inputs(self, context: IntakeContext, request: RunRequest) -> RunInputs | None:
+    async def resolve_inputs(
+        self, context: IntakeContext, request: RunRequest
+    ) -> ResolvedRunInputs | None:
         """What the run works on (``None`` when it needs nothing resolved).
 
         Raises:
@@ -250,10 +263,102 @@ class ReviseLyricsIntake:
         )
 
 
+class _Owner(TypedDict):
+    user_id: UUID
+    product_id: str
+
+
+class StoryboardIntake:
+    kind = StudioRunKind.STORYBOARD
+
+    def normalize(self, request: RunRequest) -> RunRequest:
+        return normalize_run_request(request)
+
+    async def resolve_inputs(
+        self, context: IntakeContext, request: RunRequest
+    ) -> StoryboardRunInputs:
+        if not isinstance(request, StoryboardRunRequest):
+            raise TypeError("storyboard intake given another kind's request")
+        audio_repo = StudioTrackAudioRepository(context.session)
+        owner: _Owner = {"user_id": context.user_id, "product_id": context.product_id}
+        if request.audio_version_id is None:
+            audio = await audio_repo.get_current(context.track_id, **owner)
+            if audio is None:
+                raise TrackHasNoAudio
+        else:
+            audio = await audio_repo.get_on_track(
+                request.audio_version_id, context.track_id, **owner
+            )
+            if audio is None:
+                raise AudioVersionNotFound
+        if audio.duration_ms < STORYBOARD_SHOT_MIN_MS:
+            raise AudioTooShortForStoryboard(STORYBOARD_SHOT_MIN_MS)
+        timeline_id = request.timeline_id or audio.current_timeline_id
+        if timeline_id is None:
+            raise AudioHasNoTimeline
+        await require_complete_timeline(
+            context.session, timeline_id, audio.id, context.user_id, context.product_id
+        )
+
+        plan_id = audio.plan_version_id
+        if plan_id is None or await _version_of(context, plan_id, StudioDocumentKind.PLAN) is None:
+            raise PlanVersionNotFound
+        if (
+            audio.lyrics_version_id is not None
+            and await _version_of(context, audio.lyrics_version_id, StudioDocumentKind.LYRICS)
+            is None
+        ):
+            raise LyricsVersionNotFound
+
+        return StoryboardRunInputs(
+            audio_version_id=audio.id,
+            timeline_id=timeline_id,
+            plan_version_id=plan_id,
+            lyrics_version_id=audio.lyrics_version_id,
+            cast_member_ids=await self._cast_ids(context, request.cast_member_ids),
+            aspect_ratio=request.aspect_ratio,
+        )
+
+    async def _cast_ids(
+        self, context: IntakeContext, requested: tuple[UUID, ...] | None
+    ) -> tuple[UUID, ...]:
+        owner: _Owner = {"user_id": context.user_id, "product_id": context.product_id}
+        if requested is None:
+            track, _, _ = await _read_track(context)
+            profile = await StudioProjectRepository(context.session).get(
+                track.library_project_id, **owner
+            )
+            if profile is None or profile.artist_id is None:
+                return ()
+            artist = await StudioArtistRepository(context.session).get(profile.artist_id, **owner)
+            return (
+                (artist.performer_cast_member_id,)
+                if artist and artist.performer_cast_member_id
+                else ()
+            )
+        members = await StudioCastMemberRepository(context.session).get_many(
+            set(requested), **owner
+        )
+        known = {member.id for member in members}
+        issues: list[DocumentIssue] = []
+        seen: set[UUID] = set()
+        for index, member_id in enumerate(requested):
+            path = f"cast_member_ids[{index}]"
+            if member_id not in known:
+                issues.append(DocumentIssue(path, CastMemberNotFound.code))
+            elif member_id in seen:
+                issues.append(DocumentIssue(path, "duplicate_cast"))
+            seen.add(member_id)
+        if issues:
+            raise StudioDocumentInvalid(tuple(issues))
+        return requested
+
+
 _INTAKES: dict[type, RunIntake] = {
     PlanRunRequest: PlanIntake(),
     LyricsRunRequest: LyricsIntake(),
     ReviseLyricsRunRequest: ReviseLyricsIntake(),
+    StoryboardRunRequest: StoryboardIntake(),
 }
 
 

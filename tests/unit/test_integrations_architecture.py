@@ -14,6 +14,7 @@ _THIRD_PARTY_ALLOWED = frozenset({"httpx", "msgspec", "structlog", "cryptography
 _ORCHESTRATORS = frozenset(
     {
         "src/api/services/suno_import.py",
+        "src/api/services/suno_analysis.py",
         "src/api/services/suno_generation/processor.py",
         "src/api/services/suno_generation/keep.py",
         "src/api/services/suno_generation/stream.py",

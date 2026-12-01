@@ -1,0 +1,24 @@
+{
+  "audio_id": "clip-example",
+  "status": "complete",
+  "duration_s": 7.0,
+  "bpm": 68.1,
+  "time_signature": 4,
+  "key": null,
+  "beats": [
+    {"time_s": 0.1, "bar_position": 1},
+    {"time_s": 0.981, "bar_position": 2},
+    {"time_s": 1.862, "bar_position": 3},
+    {"time_s": 2.743, "bar_position": 4},
+    {"time_s": 3.624, "bar_position": 1},
+    {"time_s": 4.505, "bar_position": 2},
+    {"time_s": 5.386, "bar_position": 3},
+    {"time_s": 6.267, "bar_position": 5}
+  ],
+  "sections": [
+    {"start_s": 0.0, "end_s": 3.624, "label": "Intro"},
+    {"start_s": 3.624, "end_s": 7.0, "label": "Verse"}
+  ],
+  "labels": [],
+  "terms": []
+}

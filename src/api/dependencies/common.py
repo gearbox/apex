@@ -96,6 +96,7 @@ from src.api.services.session_termination import (
 )
 from src.api.services.sse_ticket import SSETicketService
 from src.api.services.storage import R2StorageService, R2StorageSettings, StorageError
+from src.api.services.suno_analysis import SunoAnalysisImportService
 from src.api.services.suno_generation.keep import SunoSongKeepService
 from src.api.services.suno_generation.processor import SunoGenerationProcessor
 from src.api.services.suno_generation.queries import SunoGenerationQueries
@@ -147,6 +148,7 @@ from src.studio.services.project import StudioProjectService
 from src.studio.services.project_deletion_guard import StudioProjectDeletionGuard
 from src.studio.services.run import StudioRunService
 from src.studio.services.run_events import StudioRunEvents
+from src.studio.services.storyboard import StoryboardService
 from src.studio.services.suno_generation_events import SunoGenerationEvents
 from src.studio.services.timeline import TimelineService
 from src.studio.services.track import TrackService
@@ -850,6 +852,15 @@ def get_studio_track_audio_service(session: AsyncSession, settings: Settings) ->
     return TrackAudioService(
         session, AssetHoldService(session, retention_days=settings.retention_days)
     )
+
+
+def get_studio_storyboard_service(session: AsyncSession) -> StoryboardService:
+    return StoryboardService(session)
+
+
+def get_suno_analysis_import_service(session: AsyncSession) -> SunoAnalysisImportService:
+    stack = suno_wiring.get_suno_stack()
+    return SunoAnalysisImportService(session, accounts=stack.accounts, suno=stack.client)
 
 
 def get_studio_timeline_service(session: AsyncSession) -> TimelineService:
@@ -2451,6 +2462,8 @@ dependencies = {
     "studio_artist_service": Provide(get_studio_artist_service, sync_to_thread=False),
     "studio_cast_service": Provide(get_studio_cast_service, sync_to_thread=False),
     "studio_track_audio_service": Provide(get_studio_track_audio_service, sync_to_thread=False),
+    "studio_storyboard_service": Provide(get_studio_storyboard_service, sync_to_thread=False),
+    "suno_analysis_import_service": Provide(get_suno_analysis_import_service, sync_to_thread=False),
     "studio_timeline_service": Provide(get_studio_timeline_service, sync_to_thread=False),
     "studio_memory_service": Provide(get_studio_memory_service, sync_to_thread=False),
     "studio_project_service": Provide(get_studio_project_service, sync_to_thread=False),

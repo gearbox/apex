@@ -22,7 +22,7 @@ from src.db.repositories.studio import StudioDocumentVersionRepository, StudioTr
 from src.studio.errors import ParentVersionNotFound, StudioNotFound, VersionUnchanged
 from src.studio.planner.errors import PlannerStateError
 from src.studio.planner.outcome import RunWarning
-from src.studio.run_requests import RunInputs, RunRequest
+from src.studio.run_requests import ResolvedRunInputs, RunInputs, RunRequest, StoryboardRunInputs
 from src.studio.services.version import DocumentVersionService
 
 if TYPE_CHECKING:
@@ -91,8 +91,9 @@ class ClaimedRun:
     context: RunContextSnapshot
     model_key: str
     price_tokens: int
-    inputs: RunInputs | None = None
+    inputs: ResolvedRunInputs | None = None
     documents: WorkingDocuments = field(default_factory=WorkingDocuments)
+    claim_warnings: tuple[RunWarning, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,8 +101,9 @@ class LoadedRun:
     """What a handler's ``load`` hands the claim: the snapshot to freeze, and the documents."""
 
     context: RunContextSnapshot
-    inputs: RunInputs | None = None
+    inputs: ResolvedRunInputs | None = None
     documents: WorkingDocuments = field(default_factory=WorkingDocuments)
+    warnings: tuple[RunWarning, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,6 +112,7 @@ class SavedRun:
 
     result_plan_version_id: UUID | None = None
     result_lyrics_version_id: UUID | None = None
+    result_storyboard_id: UUID | None = None
     warnings: tuple[RunWarning, ...] = ()
 
 
@@ -180,7 +183,7 @@ def decode_request_as[R: RunRequest](stored: Mapping[str, object], expected: typ
     return request
 
 
-def require_inputs(run: StudioRun) -> RunInputs:
+def require_inputs(run: StudioRun) -> ResolvedRunInputs:
     """The inputs a lyrics run was accepted with.
 
     Raises:
@@ -188,6 +191,8 @@ def require_inputs(run: StudioRun) -> RunInputs:
     """
     if run.inputs is None:
         raise RuntimeError("studio run without inputs")
+    if run.kind == StudioRunKind.STORYBOARD.value:
+        return msgspec.convert(run.inputs, StoryboardRunInputs)
     return msgspec.convert(run.inputs, RunInputs)
 
 
