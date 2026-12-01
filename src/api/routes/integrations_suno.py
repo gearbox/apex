@@ -27,7 +27,7 @@ app-level handler. Canonical contract: docs/contracts/studio-contract.md §17.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Annotated, Any, Final
+from typing import TYPE_CHECKING, Annotated, Final
 from uuid import UUID
 
 from litestar import Controller, Response, delete, get, post
@@ -47,7 +47,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.dependencies.auth import get_current_user_id
 from src.api.responses import error_response
-from src.api.routes.suno_import_response import IMPORT_ERRORS, answer_song_import
+from src.api.routes.suno_import_response import IMPORT_RESPONSES, answer_song_import
 from src.api.schemas.errors import ErrorEnvelope
 from src.api.schemas.integrations import (
     SunoAccountOut,
@@ -114,7 +114,10 @@ _SONG_ERRORS = {
     400: ResponseSpec(data_container=ErrorEnvelope, description="invalid_cursor."),
     409: ResponseSpec(data_container=ErrorEnvelope, description=_SUNO_FAILURES),
 }
-_TIMING_ERRORS = {
+_TIMING_RESPONSES = {
+    200: ResponseSpec(
+        data_container=SunoTimelineImportOut, description="The same timeline already exists."
+    ),
     404: ResponseSpec(data_container=ErrorEnvelope, description="audio_version_not_found."),
     409: ResponseSpec(
         data_container=ErrorEnvelope,
@@ -147,7 +150,7 @@ class SunoIntegrationController(Controller):
         data: Annotated[SunoAuthorizeRequest, Body()],
         suno_link_service: SunoLinkService,
         settings: Settings,
-    ) -> Response[Any]:
+    ) -> Response[SunoAuthorizeOut]:
         """Start connecting: store the flow, set the binding cookie, return Suno's URL.
 
         ``generate: true`` also asks for permission to spend Suno credits (``404`` while
@@ -325,7 +328,7 @@ class SunoImportController(Controller):
     @post(
         "/tracks/{track_id:uuid}/imports/suno-song",
         status_code=HTTP_201_CREATED,
-        responses=IMPORT_ERRORS,
+        responses=IMPORT_RESPONSES,
     )
     async def import_song(
         self,
@@ -335,7 +338,7 @@ class SunoImportController(Controller):
         data: SunoSongImportRequest,
         session: AsyncSession,
         suno_song_import_service: SunoSongImportService,
-    ) -> Response[SunoSongImportOut] | Response[Any]:
+    ) -> Response[SunoSongImportOut]:
         """Import a song: its audio, and by default its lyrics, style and word timing.
 
         ``201`` with the new audio version; ``200`` when this track already has the song (nothing
@@ -351,7 +354,7 @@ class SunoImportController(Controller):
     @post(
         "/audio/{audio_id:uuid}/timelines/imports/suno",
         status_code=HTTP_201_CREATED,
-        responses=_TIMING_ERRORS,
+        responses=_TIMING_RESPONSES,
     )
     async def import_timeline(
         self,
