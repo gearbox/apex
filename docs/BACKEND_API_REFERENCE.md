@@ -1,5 +1,12 @@
 # Backend API Reference — Apex REST API
 
+> _Last updated: 2026-12-02 — **Studio shots and takes (migration 067).** Render the shots of a
+> storyboard as Wan video takes after a confirmed quote, pick one take per shot, and rewrite a
+> shot's prompt with a new run kind. Additive: new routes, `Run.result_text`, run kind
+> `shot_prompt`, the `studio.take.updated` event, and the generic `generation_jobs.hidden_from_library`
+> flag (takes are left out of the library Gallery until the user shows one). See the Studio Shots
+> and Takes section below. **Frontend must re-run `gen:api`.**_
+
 > _Last updated: 2026-12-01 — **CORS exposes `Retry-After` and `X-RateLimit-*`.**_ Browsers can read
 > these headers cross-origin. No status, body, or header value changed; the frontend's `429`
 > handling and Suno waits use the server's values from now on.
@@ -722,6 +729,30 @@ import also requires the Suno link feature. Director runs use the Studio runs fe
 `TrackAudio` adds `current_storyboard_id` and `storyboard_count`. `Run` adds
 `result_storyboard_id` and `cast_member_ids_used`. After a director run succeeds, read and
 review its storyboard, then explicitly make it current.
+
+
+### Studio Shots and Takes
+
+See [Studio contract §20](contracts/studio-contract.md#20-shots-and-takes) for the quote → render
+flow, the take lifecycle, usable / stale / expired, picks, library visibility and deletion rules.
+The routes require Studio and authentication (no separate switch); the video provider (Wan) must be
+configured or every take fails `model_not_allowed`.
+
+| Method | Path | Result |
+|---|---|---|
+| GET | `/v1/studio/storyboards/{id}/takes/quote?scope=missing\|shots&shot_ids=&resolution=` | `{resolution, takes: [{shot_id, mode, reference_count, duration_s, tokens}], total_tokens}`; read-only |
+| POST | `/v1/studio/storyboards/{id}/takes` | `Idempotency-Key` required. `{scope, shot_ids?, resolution?, prompts?, prompt_sources?, expected_tokens}` → `202` `{takes}` queued (`200` replay). `409 quote_changed` (`detail.total_tokens`), `402`, `409 takes_queue_full` / `shot_take_limit`, `422` cast deleted / `shot_prompt_too_long`. Never calls the provider |
+| GET | `/v1/studio/storyboards/{id}/shots` | every shot with its takes (stale ones too) and its pick |
+| GET | `/v1/studio/takes/{id}` | one take, with its prompt |
+| PATCH | `/v1/studio/takes/{id}` | `{in_library}` shows the take's video in the Gallery or hides it |
+| DELETE | `/v1/studio/takes/{id}` | `204`; `409 take_is_picked` / `take_in_progress` |
+| PUT | `/v1/studio/audio/{id}/shots/{shot_id}/pick` | `{take_id \| null}`; a pick holds the take's file |
+| POST | `/v1/studio/tracks/{id}/runs` | also `{kind: "shot_prompt", storyboard_id, shot_id, instruction?, current_prompt?}` → the rewritten prompt arrives as `Run.result_text` |
+
+A take is queued by the request and sent by the `studio_take_submitter` worker, at most
+`STUDIO_TAKES_IN_FLIGHT_PER_USER` (3) per user at a time; after `submitted` its state is the job's
+own status. Event `studio.take.updated` announces `queued → submitted | failed`. Deleting an audio
+version or a track with a queued or rendering take is `409 takes_in_progress`.
 
 ## 3. User Profile
 

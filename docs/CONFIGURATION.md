@@ -343,7 +343,7 @@ Every feature that calls a chat model (`src/llm`) takes its models from this one
 | `STUDIO_ENABLED` | `false` | `bool` | Global kill switch for `/v1/studio/*`. Studio is exposed only when this is `true` **and** the resolved product lists the `studio` feature (both `vex` and `synthara` do). Otherwise every studio route answers `404` — before authentication and before any DB access — so a disabled feature is indistinguishable from a route that does not exist. Contract: `docs/contracts/studio-contract.md`. |
 | `STUDIO_RUNS_ENABLED` | `false` | `bool` | Separate kill switch for LLM spend. When `false` the four run routes answer `404` and the run worker is not started. When `true`, startup fails unless the shared model registry (`LLM_MODELS`, `LLM_DEFAULT_MODEL`) is non-empty and valid and `STUDIO_LLM_MODEL_BY_KIND` names only its keys and no LangSmith / LangChain tracing is enabled (`LANGSMITH_TRACING`, `LANGCHAIN_TRACING_V2` truthy, or `LANGSMITH_API_KEY` / `LANGCHAIN_API_KEY` set) — prompts must reach the LLM provider only. Runs of every kind (`plan`, `lyrics`, `revise_lyrics`) send the user's brief, plan, lyrics and instruction to the configured provider. Only has effect together with `STUDIO_ENABLED`. |
 | `STUDIO_LLM_MODEL_BY_KIND` | `{}` | `json` | The studio's own routing: optional `kind → LLM_MODELS key`; a kind without an entry uses `LLM_DEFAULT_MODEL`. The env templates set `{"plan":"qwen"}` (grok plan runs ran into the run deadline); a deployment sets it in its env file or stack environment. An empty value means the default (`{}`). When runs are enabled every value must be a key of `LLM_MODELS` (startup fails naming `studio_llm_model_by_kind[<kind>]`). Users never choose the model. |
-| `STUDIO_RUN_PRICES` | `{"plan":1,"lyrics":1,"revise_lyrics":1}` | `json` | Tokens per run kind (each `>= 0`), reserved when the run is accepted and refunded in full when it fails or is cancelled. `0` writes no ledger rows. |
+| `STUDIO_RUN_PRICES` | `{"plan":1,"lyrics":1,"revise_lyrics":1,"storyboard":1,"shot_prompt":1}` | `json` | Tokens per run kind (each `>= 0`; a map without `storyboard` or `shot_prompt` gets `1` for it), reserved when the run is accepted and refunded in full when it fails or is cancelled. `0` writes no ledger rows. `shot_prompt` is the LLM price of the "AI" rewrite of a take's prompt; the take itself is priced by the generation catalog. |
 | `STUDIO_RUN_DEADLINE_SECONDS` | `180` | `int (30–600)` | Wall-clock budget of one run once it starts. A run past its lease is failed `run_timeout` and refunded; it is never executed twice. |
 | `STUDIO_RUN_MAX_CONCURRENT` | `4` | `int (1–16)` | Runs one worker process executes at once. |
 | `STUDIO_RUN_MAX_ACTIVE_PER_USER` | `3` | `int` | Queued + running runs one user may have (`409 run_limit_reached`). One active run per track is a database constraint (`409 run_in_progress`). |
@@ -364,6 +364,23 @@ Every feature that calls a chat model (`src/llm`) takes its models from this one
 | `STUDIO_CHAT_SHUTDOWN_GRACE_SECONDS` | `10` | `int (1–120)` | How long shutdown waits for in-flight replies to be failed (`server_shutdown`) and refunded. |
 
 ---
+
+### Studio shot takes
+
+Video takes of storyboard shots (contract §20). A take is a Wan 3.0 generation sent through the ordinary generation path: it needs `STUDIO_ENABLED` and the Wan provider (`MODEL_STUDIO_BASE_URL` / `MODEL_STUDIO_API_KEY`), and an active pricing rule for `alibaba` / `t2v` and `r2v` (per second, per resolution). A render request only **queues** takes; the `studio_take_submitter` worker sends them. There is no separate kill switch: without the Wan provider every take fails `model_not_allowed` at once. The shot prompt and the cast's reference images go to Alibaba Cloud Model Studio.
+
+| Variable | Default | Type | Description |
+|----------|---------|------|-------------|
+| `STUDIO_TAKES_IN_FLIGHT_PER_USER` | `3` | `int (1–20)` | Takes one user may have being rendered at once: the submitter sends no more while this many of their jobs are queued or running. Oldest first. |
+| `STUDIO_TAKES_QUEUED_PER_USER` | `60` | `int (1–1000)` | Takes one user may have queued or rendering (`409 takes_queue_full`). |
+| `STUDIO_TAKES_PER_SHOT` | `20` | `int (1–200)` | Takes one audio version keeps per shot (`409 shot_take_limit`). |
+| `STUDIO_TAKE_SUBMIT_INTERVAL_SECONDS` | `3` | `int (1–60)` | Seconds between submitter ticks. |
+| `STUDIO_TAKE_SUBMIT_BATCH` | `10` | `int (1–100)` | Takes claimed per tick. |
+| `STUDIO_TAKE_WORKER_IN_PROCESS` | `true` | `bool` | Run the submitter (`studio_take_submitter`, leader-elected) in the API process. Set `false` **only** when a standalone worker runs (`python -m src.workers.studio_take`, same environment: it needs the database, Redis, R2 and the `MODEL_STUDIO_*` settings): nothing else sends takes. Running both is safe (one lease). |
+| `STUDIO_TAKE_QUEUE_DEADLINE_SECONDS` | `3600` | `int (60–86400)` | A take still queued this long fails `submit_timeout`. It was never sent, so nothing is charged. A long queue (60 takes, 3 at a time) can reach it: the user renders the missing ones again. |
+| `STUDIO_TAKE_LEASE_SECONDS` | `120` | `int (30–900)` | How long a claimed take belongs to its claimer. It must outlast one send (the upstream call included); a claimer that dies leaves the take to be claimed again after it. |
+
+> **Operations.** Turning `STUDIO_TAKE_WORKER_IN_PROCESS` off without a standalone worker leaves takes queued (they fail `submit_timeout` after the deadline). `alembic downgrade 066` refuses while any take, pick or `shot_prompt` run exists; it otherwise drops the take and pick tables, `generation_jobs.hidden_from_library` and the `shot_prompt` run kind. Jobs of takes whose audio version or track was deleted stay hidden from the library until retention removes them.
 
 ### Suno link
 
