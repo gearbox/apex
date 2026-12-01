@@ -1270,6 +1270,10 @@ class StudioRunKind(StrEnum):
     LYRICS = "lyrics"
     REVISE_LYRICS = "revise_lyrics"
     STORYBOARD = "storyboard"
+    SHOT_PROMPT = "shot_prompt"
+    """A rewrite of one storyboard shot's video prompt (S4b-11). Its result is text
+    (``result_text``), never a version, and it does not hold the track: one may run per shot of a
+    storyboard, beside the track's own one active run."""
 
 
 class StudioRunStatus(StrEnum):

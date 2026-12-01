@@ -22,7 +22,13 @@ from src.db.repositories.studio import StudioDocumentVersionRepository, StudioTr
 from src.studio.errors import ParentVersionNotFound, StudioNotFound, VersionUnchanged
 from src.studio.planner.errors import PlannerStateError
 from src.studio.planner.outcome import RunWarning
-from src.studio.run_requests import ResolvedRunInputs, RunInputs, RunRequest, StoryboardRunInputs
+from src.studio.run_requests import (
+    ResolvedRunInputs,
+    RunInputs,
+    RunRequest,
+    ShotPromptRunInputs,
+    StoryboardRunInputs,
+)
 from src.studio.services.version import DocumentVersionService
 
 if TYPE_CHECKING:
@@ -113,6 +119,8 @@ class SavedRun:
     result_plan_version_id: UUID | None = None
     result_lyrics_version_id: UUID | None = None
     result_storyboard_id: UUID | None = None
+    result_text: str | None = None
+    """What a ``shot_prompt`` run wrote: text, saved on the run itself (no version)."""
     warnings: tuple[RunWarning, ...] = ()
 
 
@@ -193,6 +201,8 @@ def require_inputs(run: StudioRun) -> ResolvedRunInputs:
         raise RuntimeError("studio run without inputs")
     if run.kind == StudioRunKind.STORYBOARD.value:
         return msgspec.convert(run.inputs, StoryboardRunInputs)
+    if run.kind == StudioRunKind.SHOT_PROMPT.value:
+        return msgspec.convert(run.inputs, ShotPromptRunInputs)
     return msgspec.convert(run.inputs, RunInputs)
 
 

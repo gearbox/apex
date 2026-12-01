@@ -108,7 +108,7 @@ def test_a_throttle_is_not_a_failure(exc: Exception) -> None:
         (ModelDisabledError("x"), StudioTakeErrorCode.MODEL_NOT_ALLOWED),
         (ProviderUnavailableError("x"), StudioTakeErrorCode.MODEL_NOT_ALLOWED),
         (PriceNotFoundError("x"), StudioTakeErrorCode.MODEL_NOT_ALLOWED),
-        (SourceMediaValidationError("x"), StudioTakeErrorCode.REFERENCE_MISSING),
+        (SourceMediaValidationError("x"), StudioTakeErrorCode.INVALID_REQUEST),
         (UnsupportedGenerationParameterError(["audio"]), StudioTakeErrorCode.INVALID_REQUEST),
         (ValueError("x"), StudioTakeErrorCode.INVALID_REQUEST),
         (_failed(ProviderFailureKind.INVALID_REQUEST), StudioTakeErrorCode.INVALID_REQUEST),
@@ -135,3 +135,101 @@ def test_a_permanent_refusal_fails_the_take_with_its_code(
 )
 def test_anything_else_is_unexpected_and_retried(exc: Exception) -> None:
     assert submitter_module._classify(exc) is None
+
+
+# -- the standalone process ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"studio_enabled": True},  # no Wan provider
+        {
+            "studio_enabled": False,
+            "model_studio_base_url": "https://w.example",
+            "model_studio_api_key": "sk-x",
+        },
+    ],
+)
+async def test_the_standalone_process_needs_the_studio_and_the_wan_provider(
+    overrides: dict[str, object],
+) -> None:
+    with pytest.raises(SystemExit) as caught:
+        await worker_module._run(hermetic_settings(**overrides), asyncio.Event())
+    assert caught.value.code == 1
+
+
+async def test_the_standalone_process_needs_r2() -> None:
+    settings = hermetic_settings(
+        studio_enabled=True,
+        model_studio_base_url="https://w.example",
+        model_studio_api_key="sk-x",
+        r2_account_id="",
+    )
+    with pytest.raises(SystemExit) as caught:
+        await worker_module._run(settings, asyncio.Event())
+    assert caught.value.code == 1
+
+
+async def test_the_standalone_process_builds_its_stack_runs_and_tears_it_down(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The wiring, with every outside collaborator replaced: it starts one worker on the Wan-only
+    generation service and closes everything it opened, in order."""
+    from types import SimpleNamespace
+
+    from src.api.services.model_studio.wan_job_service import WanJobService
+    from src.workers.wan_video import WanVideoPollerCLI
+
+    closed: list[str] = []
+
+    def closer(name: str) -> AsyncMock:
+        async def close() -> None:
+            closed.append(name)
+
+        return AsyncMock(side_effect=close)
+
+    database = MagicMock(session_factory=MagicMock(), close=closer("database"))
+    storage = MagicMock(close=closer("storage"))
+    receipt_db = MagicMock(close=closer("receipts"))
+    built = SimpleNamespace(service=MagicMock(spec=WanJobService), close=closer("wan"))
+    started: list[StudioTakeWorker] = []
+
+    async def start(self: StudioTakeWorker) -> None:
+        started.append(self)
+
+    async def stop(self: StudioTakeWorker) -> None:  # noqa: ARG001
+        closed.append("worker")
+
+    monkeypatch.setattr("src.db.init_db", MagicMock(return_value=database))
+    monkeypatch.setattr(
+        "src.api.services.storage.R2StorageService", MagicMock(return_value=storage)
+    )
+    monkeypatch.setattr(
+        "src.api.services.video_jobs.receipts.build_accepted_task_receipts",
+        MagicMock(return_value=(receipt_db, MagicMock())),
+    )
+    monkeypatch.setattr(
+        "src.api.services.media_ingest.factory.build_media_ingest_service", MagicMock()
+    )
+    monkeypatch.setattr(
+        "src.api.services.media_ingest.factory.build_provider_video_ingest_service", MagicMock()
+    )
+    monkeypatch.setattr(WanVideoPollerCLI, "_build_job_service", AsyncMock(return_value=built))
+    monkeypatch.setattr(StudioTakeWorker, "start", start)
+    monkeypatch.setattr(StudioTakeWorker, "stop", stop)
+    settings = hermetic_settings(
+        studio_enabled=True,
+        model_studio_base_url="https://w.example",
+        model_studio_api_key="sk-x",
+        r2_account_id="a",
+        r2_access_key_id="k",
+        r2_secret_access_key="s",
+    )
+    shutdown = asyncio.Event()
+    shutdown.set()
+
+    await worker_module._run(settings, shutdown)
+
+    assert len(started) == 1
+    assert closed == ["worker", "wan", "storage", "receipts", "database"]

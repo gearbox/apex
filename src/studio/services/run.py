@@ -24,7 +24,11 @@ from src.api.schemas.pagination import CursorPage, decode_cursor, encode_cursor
 from src.core.enums import StudioUsageKind
 from src.core.uid import new_id
 from src.db.integrity import violated_constraint
-from src.db.models.studio import RUN_ONE_ACTIVE_PER_TRACK, RUN_USER_IDEMPOTENCY
+from src.db.models.studio import (
+    RUN_ONE_ACTIVE_PER_TRACK,
+    RUN_ONE_ACTIVE_SHOT_PROMPT,
+    RUN_USER_IDEMPOTENCY,
+)
 from src.db.repositories.studio import (
     StudioRunRepository,
     StudioTrackRepository,
@@ -62,7 +66,9 @@ __all__ = ["RunWrite", "StudioRunService", "model_key_for"]
 logger = structlog.get_logger(__name__)
 
 _MAX_KEY_LENGTH: Final = 128
-_CONSTRAINTS: Final = frozenset({RUN_ONE_ACTIVE_PER_TRACK, RUN_USER_IDEMPOTENCY})
+_CONSTRAINTS: Final = frozenset(
+    {RUN_ONE_ACTIVE_PER_TRACK, RUN_ONE_ACTIVE_SHOT_PROMPT, RUN_USER_IDEMPOTENCY}
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -225,7 +231,7 @@ class StudioRunService:
             )
         except IntegrityError as exc:
             constraint = violated_constraint(exc, _CONSTRAINTS)
-            if constraint == RUN_ONE_ACTIVE_PER_TRACK:
+            if constraint in (RUN_ONE_ACTIVE_PER_TRACK, RUN_ONE_ACTIVE_SHOT_PROMPT):
                 raise RunInProgress from None
             if constraint == RUN_USER_IDEMPOTENCY:
                 # The same key raced in on another track (a different request hash).
