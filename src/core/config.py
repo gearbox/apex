@@ -1061,6 +1061,7 @@ class Settings(BaseSettings):
             StudioRunKind.LYRICS: 1,
             StudioRunKind.REVISE_LYRICS: 1,
             StudioRunKind.STORYBOARD: 1,
+            StudioRunKind.SHOT_PROMPT: 1,
         },
         description=(
             "Tokens charged per run kind (env STUDIO_RUN_PRICES, a JSON object). Reserved when the "
@@ -2587,8 +2588,9 @@ class Settings(BaseSettings):
         never an environment value (the API key itself is looked up when the registry is built,
         see ``src/llm/registry.py``).
         """
-        # Existing deployments can supply a prices map from before Storyboard was added.
+        # Existing deployments can supply a prices map from before Storyboard / ShotPrompt existed.
         self.studio_run_prices.setdefault(StudioRunKind.STORYBOARD, 1)
+        self.studio_run_prices.setdefault(StudioRunKind.SHOT_PROMPT, 1)
         if missing_prices := set(StudioRunKind) - self.studio_run_prices.keys():
             raise ValueError(
                 "studio_run_prices must price every run kind (missing: "

@@ -80,6 +80,7 @@ __all__ = [
     "ShotPromptTooLong",
     "ShotTakeLimit",
     "StoryboardHasChildren",
+    "StoryboardInUseByRun",
     "StoryboardInvalid",
     "StoryboardIsCurrent",
     "StoryboardLimitReached",
@@ -981,7 +982,7 @@ class TimelineInUseByRun(StudioError):
 class AudioInUseByRun(StudioError):
     code = "audio_in_use_by_run"
     status_code = 409
-    message = "An active storyboard run uses this audio version."
+    message = "An active run uses this audio version."
 
 
 class StoryboardInvalid(StudioError):
@@ -1093,3 +1094,11 @@ class TakesInProgress(StudioError):
     code = "takes_in_progress"
     status_code = 409
     message = "Takes are queued or rendering; wait for them to finish."
+
+
+class StoryboardInUseByRun(StudioError):
+    """An active shot-prompt run reads this storyboard: deleting it would lose the paid result."""
+
+    code = "storyboard_in_use_by_run"
+    status_code = 409
+    message = "A run in progress is working on this storyboard."

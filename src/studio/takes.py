@@ -39,6 +39,7 @@ __all__ = [
     "compose_shot_prompt",
     "find_shot",
     "image_markers",
+    "image_name",
     "iter_shots",
     "missing_image_markers",
     "pick_references",
@@ -215,17 +216,25 @@ def pick_references(shot: Shot, cast: Mapping[UUID, CastRenderInfo]) -> tuple[Re
     return tuple(plans)
 
 
+def image_name(plan: ReferencePlan) -> str | None:
+    """The name the template gives the plan's images: ``Image 4`` or ``Image 1-3`` (``None``
+    without references). The one spelling of it: the template, the rewrite's context and the
+    checks all read the images by this name."""
+    if plan.first_image is None:
+        return None
+    last = plan.last_image
+    if last == plan.first_image:
+        return f"Image {plan.first_image}"
+    return f"Image {plan.first_image}{_EN_DASH}{last}"
+
+
 def _cast_line(plan: ReferencePlan) -> str | None:
     appearance = plan.appearance.strip() if plan.appearance else ""
-    if plan.first_image is None:
+    name = image_name(plan)
+    if name is None:
         return f"{plan.name}: {appearance}" if appearance else None
-    last = plan.last_image
-    label = (
-        f"Image {plan.first_image} is"
-        if last == plan.first_image
-        else f"Image {plan.first_image}{_EN_DASH}{last} are"
-    )
-    return f"{label} {plan.name}" + (f": {appearance}" if appearance else "")
+    verb = "is" if plan.last_image == plan.first_image else "are"
+    return f"{name} {verb} {plan.name}" + (f": {appearance}" if appearance else "")
 
 
 def compose_shot_prompt(

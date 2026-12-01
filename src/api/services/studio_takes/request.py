@@ -60,11 +60,6 @@ from src.core.model_registry import get_model_meta
 from src.core.uid import new_id
 from src.db.integrity import violated_constraint
 from src.db.models.studio import SHOT_PICK_HOLDER_KIND, TAKE_USER_IDEMPOTENCY
-from src.db.repositories.studio_cast import (
-    StudioCastLookRepository,
-    StudioCastMemberRepository,
-    StudioCastReferenceRepository,
-)
 from src.db.repositories.studio_storyboard import StudioStoryboardRepository
 from src.db.repositories.studio_takes import (
     StudioShotPickRepository,
@@ -89,6 +84,7 @@ from src.studio.errors import (
     TakeNotReady,
     TakesQueueFull,
 )
+from src.studio.services.take_cast import load_cast_render_info
 from src.studio.services.track_audio import lock_owned_audio
 from src.studio.storyboard import decode_stored_storyboard
 from src.studio.takes import (
@@ -130,13 +126,17 @@ _ACCEPTED_KINDS: Final = frozenset({MediaKind.VIDEO})
 class RenderWrite:
     """The takes a render request queued, or replayed; publish them after the commit."""
 
-    rows: tuple[StudioShotTake, ...]
+    views: tuple[TakeRow, ...]
     changed: bool
     """``False`` for an idempotent replay: nothing was written, nothing is published."""
 
     @property
+    def rows(self) -> tuple[StudioShotTake, ...]:
+        return tuple(view.take for view in self.views)
+
+    @property
     def takes(self) -> list[TakeDetailOut]:
-        return [take_detail(TakeRow(row, None, False, True, None, False)) for row in self.rows]
+        return [take_detail(view) for view in self.views]
 
 
 @dataclass(frozen=True, slots=True)
@@ -340,35 +340,9 @@ class StudioTakeService:
         member_ids = {item.cast_member_id for pick in picks for item in pick.shot.cast}
         if not member_ids:
             return {}
-        members = {
-            member.id: member
-            for member in await StudioCastMemberRepository(self._session).get_many(
-                member_ids, user_id=user_id, product_id=product_id
-            )
-        }
-        references = await StudioCastReferenceRepository(self._session).list_for_members(
-            members.keys(), user_id=user_id, product_id=product_id
+        info = await load_cast_render_info(
+            self._session, member_ids, user_id=user_id, product_id=product_id
         )
-        looks_repo = StudioCastLookRepository(self._session)
-        looks = await looks_repo.list_for_members(
-            members.keys(), user_id=user_id, product_id=product_id
-        )
-        links = await looks_repo.links_for_looks([look.id for look in looks])
-        refs_of: dict[UUID, list[UUID]] = {}
-        for reference in references:
-            refs_of.setdefault(reference.cast_member_id, []).append(reference.id)
-        looks_of: dict[UUID, dict[UUID, tuple[UUID, ...]]] = {}
-        for look in looks:
-            looks_of.setdefault(look.cast_member_id, {})[look.id] = tuple(links.get(look.id, ()))
-        info = {
-            member_id: CastRenderInfo(
-                name=member.name,
-                appearance=member.appearance,
-                reference_ids=tuple(refs_of.get(member_id, ())),
-                look_reference_ids=looks_of.get(member_id, {}),
-            )
-            for member_id, member in members.items()
-        }
         issues: list[DocumentIssue] = []
         for pick in picks:
             for index, item in enumerate(pick.shot.cast):
@@ -539,7 +513,11 @@ class StudioTakeService:
             return None
         if any(take.request_hash != request_hash for take in existing):
             raise IdempotencyConflict
-        return RenderWrite(rows=tuple(existing), changed=False)
+        # Read again with their jobs: a replay shows the takes as they are now, not as queued.
+        current = await self._takes.rows_by_ids(
+            [take.id for take in existing], user_id=user_id, product_id=product_id
+        )
+        return RenderWrite(views=tuple(current), changed=False)
 
     async def render(
         self,
@@ -592,7 +570,7 @@ class StudioTakeService:
             board.document, _by_shot(rows), scope=normalized.scope, shot_ids=normalized.shot_ids
         )
         if not picks:
-            return RenderWrite(rows=(), changed=False)
+            return RenderWrite(views=(), changed=False)
         plans = [_planned(pick) for pick in await self._plans(board, picks, user_id, product_id)]
 
         sent: dict[UUID, tuple[str, StudioTakePromptSource]] = {}
@@ -669,7 +647,10 @@ class StudioTakeService:
             resolution=normalized.resolution.value,
             total_tokens=total,
         )
-        return RenderWrite(rows=tuple(inserted), changed=True)
+        return RenderWrite(
+            views=tuple(TakeRow(row, None, False, True, None, False) for row in inserted),
+            changed=True,
+        )
 
     async def publish(self, write: RenderWrite) -> None:
         """Publish what ``write`` changed. Call strictly after the transaction committed."""

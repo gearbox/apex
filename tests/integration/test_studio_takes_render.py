@@ -255,6 +255,43 @@ async def test_the_same_key_and_body_replay_the_same_takes(take_world: TakeWorld
     assert len(await _takes(take_world)) == 4
 
 
+async def test_a_replay_shows_the_takes_as_they_are_now(take_world: TakeWorld) -> None:
+    from sqlalchemy import update
+
+    from src.core.uid import new_id
+    from src.db.models.storage import GenerationJob
+
+    first = await _render(take_world, key="now")
+    sent = first.rows[0]
+    async with take_world.sessions()() as session:
+        job = GenerationJob(
+            id=new_id(),
+            user_id=take_world.user_id,
+            product_id=PRODUCT,
+            name="Take",
+            prompt="p",
+            status="running",
+            generation_type="t2v",
+            provider="alibaba",
+            hidden_from_library=True,
+        )
+        session.add(job)
+        await session.flush()
+        await session.execute(
+            update(StudioShotTake)
+            .where(StudioShotTake.id == sent.id)
+            .values(status="submitted", job_id=job.id)
+        )
+        await session.commit()
+
+    replay = await _render(take_world, key="now", expected=first_total(first))
+
+    assert replay.changed is False
+    by_id = {take.id: take for take in replay.takes}
+    assert (by_id[sent.id].status.value, by_id[sent.id].job_status) == ("submitted", "running")
+    assert {take.status.value for take in replay.takes if take.id != sent.id} == {"queued"}
+
+
 def first_total(write: RenderWrite) -> int:
     return sum(row.quoted_tokens for row in write.rows)
 

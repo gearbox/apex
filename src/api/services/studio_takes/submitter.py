@@ -125,7 +125,9 @@ _PERMANENT: Final[tuple[tuple[type[Exception], StudioTakeErrorCode], ...]] = (
     (ProviderUnavailableError, StudioTakeErrorCode.MODEL_NOT_ALLOWED),
     (AgeVerificationRequiredError, StudioTakeErrorCode.MODEL_NOT_ALLOWED),
     (PriceNotFoundError, StudioTakeErrorCode.MODEL_NOT_ALLOWED),
-    (SourceMediaValidationError, StudioTakeErrorCode.REFERENCE_MISSING),
+    # A reference that was deleted is found by ``_references`` (``reference_missing``); what the
+    # generation path refuses about an image (its format, its size, its owner) is an invalid request.
+    (SourceMediaValidationError, StudioTakeErrorCode.INVALID_REQUEST),
     (UnsupportedGenerationParameterError, StudioTakeErrorCode.INVALID_REQUEST),
     (ValueError, StudioTakeErrorCode.INVALID_REQUEST),
 )

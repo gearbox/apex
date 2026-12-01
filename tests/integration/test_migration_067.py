@@ -207,7 +207,10 @@ async def test_downgrade_refuses_while_takes_or_picks_exist(
                 await _insert_pick(connection, ids, take)
         refused = _run_alembic(url, "downgrade", "066")
         assert refused.returncode != 0
-        assert "Cannot downgrade 067 while shot takes or picks exist" in refused.stderr
+        assert (
+            "Cannot downgrade 067 while shot takes, picks or shot_prompt runs exist"
+            in refused.stderr
+        )
     finally:
         await engine.dispose()
 
@@ -375,3 +378,140 @@ async def test_the_owner_of_a_take_is_the_owner_of_its_audio(db_engine: AsyncEng
         )
         with pytest.raises(IntegrityError, match="fk_studio_shot_takes_audio_owner"):
             await _insert_take(connection, ids | {"user": stranger}, shot=ids["shot"])
+
+
+# -- the shot_prompt run kind (studio_runs) -------------------------------------------------------------
+
+_RUN = """INSERT INTO studio_runs
+    (id, user_id, product_id, track_id, kind, status, idempotency_key, request_hash, request,
+     inputs, model_key, price_tokens, result_text, finished_at)
+    VALUES (:run, :user, 'synthara', :track, :kind, CAST(:status AS varchar), :run_key,
+            repeat('r', 64), '{}',
+            CAST(:inputs AS jsonb), 'model', 1, :result_text,
+            CASE WHEN CAST(:status AS varchar) IN ('succeeded', 'failed', 'cancelled') THEN now() END)"""
+
+
+def _run_values(ids: dict[str, Any], **changes: Any) -> dict[str, Any]:
+    storyboard, shot = uuid4(), uuid4()
+    return {
+        **ids,
+        "run": uuid4(),
+        "kind": "shot_prompt",
+        "status": "queued",
+        "run_key": f"run-{uuid4().hex}",
+        "inputs": f'{{"storyboard_id": "{storyboard}", "shot_id": "{shot}", "audio_version_id": "{ids["audio"]}"}}',
+        "result_text": None,
+        **changes,
+    }
+
+
+async def _insert_run(
+    connection: AsyncConnection, ids: dict[str, Any], **changes: Any
+) -> dict[str, Any]:
+    values = _run_values(ids, **changes)
+    await connection.execute(text(_RUN), values)
+    return values
+
+
+async def test_a_shot_prompt_run_is_a_run_kind_and_may_hold_text(db_engine: AsyncEngine) -> None:
+    async with _rolled_back(db_engine) as connection:
+        ids = await _seed_audio(connection)
+        await _insert_run(connection, ids, status="succeeded", result_text="A heron lifts off.")
+        assert (
+            await connection.scalar(
+                text("SELECT result_text FROM studio_runs WHERE kind = 'shot_prompt'")
+            )
+            == "A heron lifts off."
+        )
+
+
+@pytest.mark.parametrize(
+    ("changes", "constraint"),
+    [
+        ({"kind": "other"}, "kind"),
+        ({"kind": "plan", "inputs": "null", "result_text": "x"}, "result_by_kind"),
+        ({"status": "succeeded"}, "shot_prompt_text"),
+        ({"status": "succeeded", "result_text": "x" * 4097}, "result_text_length"),
+        ({"status": "succeeded", "result_text": ""}, "result_text_length"),
+    ],
+)
+async def test_the_run_checks_of_the_shot_prompt_kind(
+    db_engine: AsyncEngine, changes: dict[str, Any], constraint: str
+) -> None:
+    async with _rolled_back(db_engine) as connection:
+        ids = await _seed_audio(connection)
+        if changes.get("inputs") == "null":
+            changes = {**changes, "inputs": None}
+        with pytest.raises(IntegrityError, match=f"ck_studio_runs_{constraint}"):
+            await _insert_run(connection, ids, **changes)
+
+
+async def test_a_shot_prompt_run_does_not_hold_the_track_but_one_runs_per_shot(
+    db_engine: AsyncEngine,
+) -> None:
+    async with _rolled_back(db_engine) as connection:
+        ids = await _seed_audio(connection)
+        planner = await _insert_run(connection, ids, kind="plan", inputs=None)
+        first = await _insert_run(connection, ids)
+        # Another shot of the same track, and a planner run beside it: both are allowed.
+        await _insert_run(connection, ids)
+        async with connection.begin_nested() as savepoint:
+            with pytest.raises(IntegrityError, match="uq_studio_runs_one_active_per_track"):
+                await _insert_run(connection, ids, kind="lyrics", inputs="{}")
+            await savepoint.rollback()
+        # The same shot twice is the one thing refused among shot prompts.
+        async with connection.begin_nested() as savepoint:
+            with pytest.raises(IntegrityError, match="uq_studio_runs_one_active_shot_prompt"):
+                await _insert_run(connection, ids, inputs=first["inputs"])
+            await savepoint.rollback()
+        # Once it finished the shot is free again.
+        await connection.execute(
+            text(
+                "UPDATE studio_runs SET status = 'failed', error_code = 'x', finished_at = now() "
+                "WHERE id = :run"
+            ),
+            first,
+        )
+        await _insert_run(connection, ids, inputs=first["inputs"])
+        assert planner["run"] is not None
+
+
+async def test_the_downgrade_refuses_while_a_shot_prompt_run_exists_and_restores_the_old_checks(
+    fresh_database_url: str,  # noqa: F811
+) -> None:
+    url = fresh_database_url
+    _alembic(url, "upgrade", "067")
+    engine = create_async_engine(url, poolclass=NullPool)
+    try:
+        async with engine.begin() as connection:
+            ids = await _seed_audio(connection)
+            await _insert_run(connection, ids)
+        refused = _run_alembic(url, "downgrade", "066")
+        assert refused.returncode != 0
+        assert "shot_prompt runs exist" in refused.stderr
+        async with engine.begin() as connection:
+            await connection.execute(text("DELETE FROM studio_runs WHERE kind = 'shot_prompt'"))
+        _alembic(url, "downgrade", "066")
+        async with engine.connect() as connection:
+            columns = await connection.execute(
+                text(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_name = 'studio_runs' AND column_name = 'result_text'"
+                )
+            )
+            assert columns.first() is None
+        async with engine.begin() as connection:
+            ids = await _seed_audio(connection)
+            values = _run_values(ids)
+            with pytest.raises(IntegrityError, match="ck_studio_runs_kind"):
+                await connection.execute(
+                    text(
+                        "INSERT INTO studio_runs (id, user_id, product_id, track_id, kind, status, "
+                        "idempotency_key, request_hash, request, inputs, model_key, price_tokens) "
+                        "VALUES (:run, :user, 'synthara', :track, :kind, 'queued', :run_key, "
+                        "repeat('r', 64), '{}', CAST(:inputs AS jsonb), 'model', 1)"
+                    ),
+                    values,
+                )
+    finally:
+        await engine.dispose()

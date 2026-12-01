@@ -10,6 +10,9 @@ Revises: 066
   submitter worker sends it; the job's own status is read through the join afterwards.
 * ``studio_shot_picks``: the take chosen for a shot; holds the take's file through the library's
   hold. The take key is NO ACTION, so a picked take cannot be deleted.
+* ``studio_runs``: the ``shot_prompt`` run kind (a rewrite of one shot's video prompt). Its result
+  is text, ``result_text``, never a version. It does not hold its track: the one-active-run-per-track
+  index leaves it out, and a partial unique index allows one active run per (track, storyboard, shot).
 """
 
 from collections.abc import Sequence
@@ -221,22 +224,99 @@ def upgrade() -> None:
     op.create_index("ix_studio_shot_picks_user_id", "studio_shot_picks", ["user_id"])
     op.create_index("ix_studio_shot_picks_take", "studio_shot_picks", ["take_id"])
 
+    # -- the shot_prompt run kind --------------------------------------------------------------
+    op.add_column("studio_runs", sa.Column("result_text", sa.Text(), nullable=True))
+    op.drop_constraint("ck_studio_runs_kind", "studio_runs", type_="check")
+    op.create_check_constraint(
+        "ck_studio_runs_kind",
+        "studio_runs",
+        "kind IN ('plan', 'lyrics', 'revise_lyrics', 'storyboard', 'shot_prompt')",
+    )
+    op.drop_constraint("ck_studio_runs_result_by_kind", "studio_runs", type_="check")
+    op.create_check_constraint(
+        "ck_studio_runs_result_by_kind",
+        "studio_runs",
+        "(kind = 'plan' OR result_plan_version_id IS NULL)"
+        " AND (kind IN ('lyrics', 'revise_lyrics') OR result_lyrics_version_id IS NULL)"
+        " AND (kind = 'storyboard' OR result_storyboard_id IS NULL)"
+        " AND (kind = 'shot_prompt' OR result_text IS NULL)",
+    )
+    op.create_check_constraint(
+        "ck_studio_runs_shot_prompt_text",
+        "studio_runs",
+        "status <> 'succeeded' OR kind <> 'shot_prompt' OR result_text IS NOT NULL",
+    )
+    op.create_check_constraint(
+        "ck_studio_runs_result_text_length",
+        "studio_runs",
+        "result_text IS NULL OR char_length(result_text) BETWEEN 1 AND 4096",
+    )
+    op.drop_index("uq_studio_runs_one_active_per_track", table_name="studio_runs")
+    op.create_index(
+        "uq_studio_runs_one_active_per_track",
+        "studio_runs",
+        ["track_id"],
+        unique=True,
+        postgresql_where=sa.text("status IN ('queued', 'running') AND kind <> 'shot_prompt'"),
+    )
+    op.create_index(
+        "uq_studio_runs_one_active_shot_prompt",
+        "studio_runs",
+        [
+            "track_id",
+            sa.text("(inputs->>'storyboard_id')"),
+            sa.text("(inputs->>'shot_id')"),
+        ],
+        unique=True,
+        postgresql_where=sa.text("kind = 'shot_prompt' AND status IN ('queued', 'running')"),
+    )
+
 
 def downgrade() -> None:
     # Hold the tables through the check and the drop so a concurrent write cannot slip in.
-    op.execute("LOCK TABLE studio_shot_takes, studio_shot_picks IN ACCESS EXCLUSIVE MODE")
+    op.execute(
+        "LOCK TABLE studio_shot_takes, studio_shot_picks, studio_runs IN ACCESS EXCLUSIVE MODE"
+    )
     # This also works in Alembic's offline SQL mode.
     op.execute(
         sa.text("""
         DO $$ BEGIN
             IF EXISTS (SELECT 1 FROM studio_shot_takes)
                 OR EXISTS (SELECT 1 FROM studio_shot_picks)
+                OR EXISTS (SELECT 1 FROM studio_runs WHERE kind = 'shot_prompt')
             THEN
-                RAISE EXCEPTION 'Cannot downgrade 067 while shot takes or picks exist';
+                RAISE EXCEPTION
+                    'Cannot downgrade 067 while shot takes, picks or shot_prompt runs exist';
             END IF;
         END $$;
         """)
     )
+    op.drop_index("uq_studio_runs_one_active_shot_prompt", table_name="studio_runs")
+    op.drop_index("uq_studio_runs_one_active_per_track", table_name="studio_runs")
+    op.create_index(
+        "uq_studio_runs_one_active_per_track",
+        "studio_runs",
+        ["track_id"],
+        unique=True,
+        postgresql_where=sa.text("status IN ('queued', 'running')"),
+    )
+    op.drop_constraint("ck_studio_runs_result_text_length", "studio_runs", type_="check")
+    op.drop_constraint("ck_studio_runs_shot_prompt_text", "studio_runs", type_="check")
+    op.drop_constraint("ck_studio_runs_result_by_kind", "studio_runs", type_="check")
+    op.create_check_constraint(
+        "ck_studio_runs_result_by_kind",
+        "studio_runs",
+        "(kind = 'plan' OR result_plan_version_id IS NULL)"
+        " AND (kind IN ('lyrics', 'revise_lyrics') OR result_lyrics_version_id IS NULL)"
+        " AND (kind = 'storyboard' OR result_storyboard_id IS NULL)",
+    )
+    op.drop_constraint("ck_studio_runs_kind", "studio_runs", type_="check")
+    op.create_check_constraint(
+        "ck_studio_runs_kind",
+        "studio_runs",
+        "kind IN ('plan', 'lyrics', 'revise_lyrics', 'storyboard')",
+    )
+    op.drop_column("studio_runs", "result_text")
     op.drop_table("studio_shot_picks")
     op.drop_table("studio_shot_takes")
     op.drop_constraint("uq_studio_track_audio_id_owner", "studio_track_audio", type_="unique")

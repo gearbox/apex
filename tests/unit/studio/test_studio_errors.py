@@ -109,6 +109,7 @@ CASES: list[tuple[Callable[[], Exception], int, str]] = [
     (e.TimelineInUseByRun, 409, "timeline_in_use_by_run"),
     (e.AudioInUseByRun, 409, "audio_in_use_by_run"),
     (e.StoryboardInvalid, 422, "storyboard_invalid"),
+    (e.StoryboardInUseByRun, 409, "storyboard_in_use_by_run"),
     # Suno generation (S2b)
     (e.SunoGenerationLimit, 429, "suno_generation_limit"),
     (e.SunoGenerationBusy, 409, "suno_generation_busy"),

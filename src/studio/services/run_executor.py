@@ -317,6 +317,7 @@ class StudioRunExecutor:
                 result_plan_version_id=saved.result_plan_version_id,
                 result_lyrics_version_id=saved.result_lyrics_version_id,
                 result_storyboard_id=saved.result_storyboard_id,
+                result_text=saved.result_text,
                 warnings=[warning.to_json() for warning in warnings],
                 llm_calls=meter.calls,
                 prompt_tokens=meter.prompt_tokens,
