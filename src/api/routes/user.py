@@ -131,7 +131,7 @@ class UserController(Controller):
             )
 
     # Account recovery must remain available when a token's legal digest is stale.
-    @post("/me/password", opt={"legal_exempt": True})
+    @post("/me/password", status_code=HTTP_200_OK, opt={"legal_exempt": True})
     async def change_password(
         self,
         current_user_id: UUID,
@@ -241,7 +241,7 @@ class UserController(Controller):
         except UserNotFoundError as e:
             raise NotFoundException(detail="User not found") from e
 
-    @post("/me/logout-all", opt={"legal_exempt": True})
+    @post("/me/logout-all", status_code=HTTP_200_OK, opt={"legal_exempt": True})
     async def logout_all(
         self,
         current_user_id: UUID,
