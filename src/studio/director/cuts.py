@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import TYPE_CHECKING, Final
 
 from msgspec import Struct
+
+from src.studio.planner.errors import PlannerStateError
 
 if TYPE_CHECKING:
     from src.core.audio_analysis import AudioAnalysis
@@ -14,6 +17,10 @@ if TYPE_CHECKING:
 
 CUT_MERGE_MS: Final = 150
 CUT_MENU_MAX: Final = 400
+CUT_FILL_GAP_MS: Final = 8_000
+"""Maximum distance between consecutive cuts after server-owned fill cuts are added."""
+CUT_FILL_TARGET_MS: Final = 4_000
+"""Target spacing for fill cuts in stretches with no musical or lyric cut."""
 
 
 class CutPoint(Struct, frozen=True, kw_only=True):
@@ -84,6 +91,28 @@ def _thin(points: list[_Candidate]) -> list[_Candidate]:
     return retained
 
 
+def _fill(points: list[_Candidate]) -> list[_Candidate]:
+    """Split long gaps with even, server-owned cuts, without moving existing points."""
+    filled: list[_Candidate] = []
+    for index, point in enumerate(points[:-1]):
+        following = points[index + 1]
+        filled.append(point)
+        gap = following.t_ms - point.t_ms
+        if gap <= CUT_FILL_GAP_MS:
+            continue
+        parts = (gap + CUT_FILL_TARGET_MS - 1) // CUT_FILL_TARGET_MS
+        filled.extend(
+            _Candidate(
+                point.t_ms + gap * part // parts,
+                reasons=["fill"],
+            )
+            for part in range(1, parts)
+        )
+    if points:
+        filled.append(points[-1])
+    return filled
+
+
 def prepare_cut_menu(
     timeline: TimelineDocument,
     plan: PlanDocument,
@@ -91,6 +120,11 @@ def prepare_cut_menu(
     analysis: AudioAnalysis | None,
     duration_ms: int,
 ) -> CutMenu:
+    """Prepare ordered cut points, filling long gaps after merge and thinning.
+
+    Fill cuts are at least 2,667 ms apart, so the number added is bounded by
+    ``duration_ms // 2_667``. They are server-owned points and do not contribute to ``thinned``.
+    """
     sections = {section.id: section.label or section.kind.value for section in plan.sections}
     candidates = [_Candidate(0, ["start"], anchored=True)]
     candidates.extend(
@@ -114,15 +148,18 @@ def prepare_cut_menu(
 
     merged = _merge(candidates)
     kept = _thin(merged)
+    filled = _fill(kept)
     points = tuple(
         CutPoint(key=f"c{index}", t_ms=point.t_ms, reasons=tuple(point.reasons))
-        for index, point in enumerate(kept)
+        for index, point in enumerate(filled)
     )
     line_keys = {
         start: cut.key
-        for point, cut in zip(kept, points, strict=True)
+        for point, cut in zip(filled, points, strict=True)
         for start in point.line_starts
     }
+    if any(following.t_ms - point.t_ms > CUT_FILL_GAP_MS for point, following in pairwise(points)):
+        raise PlannerStateError("cut menu leaves a gap a shot cannot span")
     return CutMenu(points, line_keys, len(merged) - len(kept))
 
 

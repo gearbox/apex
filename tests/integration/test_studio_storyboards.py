@@ -20,7 +20,8 @@ from src.api.routes.studio_storyboards import (
 )
 from src.api.schemas.studio_storyboards import StoryboardCreate
 from src.api.services.suno_analysis import SunoAnalysisImportService
-from src.core.enums import StudioStoryboardOrigin
+from src.core.audio_analysis import AudioAnalysis, AudioBeat
+from src.core.enums import StudioSectionKind, StudioStoryboardOrigin
 from src.db.models.library import LibraryAudioAnalysis
 from src.db.models.studio import (
     StudioAudioTimeline,
@@ -33,6 +34,7 @@ from src.db.models.user import User
 from src.db.repositories.studio_cast import StudioCastLookRepository, StudioCastMemberRepository
 from src.db.repositories.studio_storyboard import StudioStoryboardRepository
 from src.integrations.suno.port import SunoAnalysis, SunoBeat, SunoSection
+from src.studio.director.cuts import CutMenu, prepare_cut_menu
 from src.studio.director.drafts import CastDraft, SceneDraft, ShotDraft, StoryboardDraft
 from src.studio.errors import (
     AudioHasNoTimeline,
@@ -500,6 +502,29 @@ def _draft(
     )
 
 
+def _director_menu(
+    song: Song, timeline: TimelineOut, analysis: AudioAnalysis | None = None
+) -> CutMenu:
+    """Build the same cut menu the storyboard handler sends to its director."""
+    return prepare_cut_menu(
+        timeline.content,
+        song.plan,
+        song.lyrics,
+        analysis,
+        DURATION_MS,
+    )
+
+
+def _draft_at(
+    menu: CutMenu,
+    *times_ms: int,
+    cast: tuple[CastDraft, ...] = (),
+    refusal: str | None = None,
+) -> StoryboardDraft:
+    keys = {point.t_ms: point.key for point in menu.points}
+    return _draft(*(keys[time_ms] for time_ms in times_ms), cast=cast, refusal=refusal)
+
+
 @pytest.fixture
 async def director_inputs(
     run_world: RunWorld,
@@ -526,6 +551,7 @@ async def test_director_save_revision_cast_context_and_privacy(
     director_inputs: tuple[Actor, Song, TimelineOut],
 ) -> None:
     actor, song, timeline = director_inputs
+    menu = _director_menu(song, timeline)
     async with run_world.factory() as session, session.begin():
         saved = await StoryboardService(session).create(
             song.audio_id,
@@ -561,9 +587,9 @@ async def test_director_save_revision_cast_context_and_privacy(
     assert replay.run.id == write.run.id and not replay.changed
     assert await run_world.balance(actor) == 9
     llm = FakeLlm(
-        _draft("c3", "c3", "c7"),
-        _draft("c6", "c7"),
-        _draft("c3", "c6", "c7", cast=(CastDraft(member="m1", look="m1.l1"),)),
+        _draft_at(menu, 20_000, 20_000, 60_000),
+        _draft_at(menu, 40_000, 60_000),
+        _draft_at(menu, 20_000, 40_000, 60_000, cast=(CastDraft(member="m1", look="m1.l1"),)),
     )
     with capture_logs() as logs:
         (claimed,) = await run_world.drive(llm)
@@ -578,16 +604,8 @@ async def test_director_save_revision_cast_context_and_privacy(
     snapshot = msgspec.convert(finished.context_snapshot, RunContextSnapshot)
     assert snapshot.snapshot_version == 4 and snapshot.analysis is None
     assert snapshot.director is not None and snapshot.director.parent_id == parent.id
-    assert [item.t_ms for item in snapshot.cuts] == [
-        0,
-        1000,
-        5000,
-        20000,
-        21000,
-        25000,
-        40000,
-        60000,
-    ]
+    assert snapshot.cuts == _director_menu(song, timeline).points
+    assert any("fill" in cut.reasons for cut in snapshot.cuts)
     assert "<artist_memories>" in llm.calls[0][1].content
     assert "No audio analysis or downbeat grid" in llm.calls[0][1].content
     assert "shot_order" in llm.calls[1][-1].content
@@ -621,6 +639,64 @@ async def test_director_save_revision_cast_context_and_privacy(
     assert run_world.bus.run_events[-1].status == "succeeded"
 
 
+async def test_director_completes_a_one_section_instrumental_with_fill_cuts(
+    run_world: RunWorld,
+    hold_world: HoldWorld,
+) -> None:
+    from src.api.schemas.studio import PlanVersionCreate, TrackAudioPatch
+    from src.core.enums import StudioDocumentOrigin
+    from src.studio.documents import PlanDocument, PlanSection
+    from src.studio.services.version import DocumentVersionService
+    from src.studio.timeline import SectionSpan, TimelineDocument
+
+    actor = await run_world.add_actor(artist=True)
+    async with run_world.factory() as session:
+        user = await session.get(User, actor.user_id)
+    assert user is not None
+    song = await committed_song(hold_world, user)
+    section_id = uuid4()
+    plan = PlanDocument(
+        title="Instrumental",
+        instrumental=True,
+        sections=(PlanSection(id=section_id, kind=StudioSectionKind.INSTRUMENTAL),),
+    )
+    async with run_world.factory() as session, session.begin():
+        created, _ = await DocumentVersionService(session).create(
+            song.track_id,
+            PlanVersionCreate(content=plan, make_current=False),
+            actor.user_id,
+            PRODUCT,
+            origin=StudioDocumentOrigin.USER,
+        )
+        await audio_service(session).patch(
+            song.audio_id,
+            actor.user_id,
+            PRODUCT,
+            TrackAudioPatch(plan_version_id=created.version.id, lyrics_version_id=None),
+        )
+
+    document = TimelineDocument(
+        sections=(SectionSpan(section_id=section_id, start_ms=0, end_ms=DURATION_MS),)
+    )
+    timeline, _ = await create_timeline(hold_world, song, document, make_current=True)
+    menu = prepare_cut_menu(document, plan, None, None, DURATION_MS)
+    job = await run_world.submit(
+        actor,
+        song.track_id,
+        request=StoryboardRunRequest(
+            brief="Cut an instrumental storyboard.",
+            audio_version_id=song.audio_id,
+            timeline_id=timeline.id,
+            cast_member_ids=(),
+        ),
+    )
+    await run_world.drive(FakeLlm(_draft(*(point.key for point in menu.points[1:]))))
+
+    finished, storyboard = await _finished_storyboard(run_world, actor, job.run.id)
+    assert finished.status == "succeeded", (finished.error_code, finished.error_detail)
+    assert len(storyboard.content.scenes[0].shots) == 15
+
+
 @pytest.mark.parametrize(
     ("refusal", "expected"),
     [(None, "storyboard_invalid"), ("content_policy", "content_policy_refused")],
@@ -632,6 +708,7 @@ async def test_director_failure_is_refunded(
     expected: str,
 ) -> None:
     actor, song, timeline = director_inputs
+    menu = _director_menu(song, timeline)
     job = await run_world.submit(
         actor,
         song.track_id,
@@ -643,7 +720,8 @@ async def test_director_failure_is_refunded(
             auto_fill=False,
         ),
     )
-    llm = FakeLlm(*([_draft(refusal=refusal)] if refusal else [_draft("c0")] * 3))
+    draft = _draft(refusal=refusal) if refusal else _draft_at(menu, menu.points[1].t_ms)
+    llm = FakeLlm(*([draft] if refusal else [draft] * 3))
     await run_world.drive(llm)
     row = await run_world.run(job.run.id)
     assert (row.status, row.error_code, row.result_storyboard_id) == ("failed", expected, None)
@@ -657,6 +735,7 @@ async def test_director_deletion_guards_and_cast_removed_before_claim(
     director_inputs: tuple[Actor, Song, TimelineOut],
 ) -> None:
     actor, song, timeline = director_inputs
+    menu = _director_menu(song, timeline)
     async with run_world.factory() as session, session.begin():
         member = await StudioCastMemberRepository(session).insert(
             user_id=actor.user_id,
@@ -680,7 +759,7 @@ async def test_director_deletion_guards_and_cast_removed_before_claim(
         await StudioCastMemberRepository(session).delete(
             member.id, user_id=actor.user_id, product_id=PRODUCT
         )
-    await run_world.drive(FakeLlm(_draft("c3", "c6", "c7")))
+    await run_world.drive(FakeLlm(_draft_at(menu, 20_000, 40_000, 60_000)))
     finished = await run_world.run(job.run.id)
     assert finished.status == "succeeded", finished.error_detail
     assert finished.warnings == [{"code": "cast_member_unavailable", "count": 1}]
@@ -753,12 +832,13 @@ async def test_director_keeps_its_result_when_a_member_is_deleted_during_the_cal
     director_inputs: tuple[Actor, Song, TimelineOut],
 ) -> None:
     actor, song, timeline = director_inputs
+    menu = _director_menu(song, timeline)
     member, _ = await _cast_member(run_world, actor, "Performer")
     job = await run_world.submit(
         actor, song.track_id, request=_director_request(song, timeline, (member,))
     )
     llm = FakeLlm(
-        _draft("c3", "c6", "c7", cast=(CastDraft(member="m1", look=None),)),
+        _draft_at(menu, 20_000, 40_000, 60_000, cast=(CastDraft(member="m1", look=None),)),
         before_call=lambda: _delete_member(run_world, actor, member),
     )
     await run_world.drive(llm)
@@ -777,6 +857,7 @@ async def test_director_keeps_a_member_whose_look_is_deleted_during_the_call(
     director_inputs: tuple[Actor, Song, TimelineOut],
 ) -> None:
     actor, song, timeline = director_inputs
+    menu = _director_menu(song, timeline)
     member, (look,) = await _cast_member(run_world, actor, "Performer", looks=("Rain coat",))
     job = await run_world.submit(
         actor, song.track_id, request=_director_request(song, timeline, (member,))
@@ -790,7 +871,7 @@ async def test_director_keeps_a_member_whose_look_is_deleted_during_the_call(
 
     await run_world.drive(
         FakeLlm(
-            _draft("c3", "c6", "c7", cast=(CastDraft(member="m1", look="m1.l1"),)),
+            _draft_at(menu, 20_000, 40_000, 60_000, cast=(CastDraft(member="m1", look="m1.l1"),)),
             before_call=delete_look,
         )
     )
@@ -806,6 +887,7 @@ async def test_director_counts_cast_lost_before_and_during_the_run_in_one_warnin
     director_inputs: tuple[Actor, Song, TimelineOut],
 ) -> None:
     actor, song, timeline = director_inputs
+    menu = _director_menu(song, timeline)
     early, _ = await _cast_member(run_world, actor, "Gone early")
     late, _ = await _cast_member(run_world, actor, "Gone late")
     stays, _ = await _cast_member(run_world, actor, "Stays")
@@ -817,7 +899,7 @@ async def test_director_counts_cast_lost_before_and_during_the_run_in_one_warnin
 
     await run_world.drive(
         FakeLlm(
-            _draft("c3", "c6", "c7", cast=both),
+            _draft_at(menu, 20_000, 40_000, 60_000, cast=both),
             before_call=lambda: _delete_member(run_world, actor, late),
         )
     )
@@ -832,6 +914,7 @@ async def test_director_reports_a_replaced_parent_with_the_cast_lost_during_the_
     director_inputs: tuple[Actor, Song, TimelineOut],
 ) -> None:
     actor, song, timeline = director_inputs
+    menu = _director_menu(song, timeline)
     member, _ = await _cast_member(run_world, actor, "Performer")
     async with run_world.factory() as session, session.begin():
         parent = await StoryboardService(session).create(
@@ -854,7 +937,7 @@ async def test_director_reports_a_replaced_parent_with_the_cast_lost_during_the_
 
     (claimed,) = await run_world.drive(
         FakeLlm(
-            _draft("c3", "c6", "c7", cast=(CastDraft(member="m1", look=None),)),
+            _draft_at(menu, 20_000, 40_000, 60_000, cast=(CastDraft(member="m1", look=None),)),
             before_call=delete_parent_and_member,
         )
     )
@@ -1058,7 +1141,6 @@ async def test_director_uses_asset_analysis_and_the_default_performer(
     run_world: RunWorld,
     director_inputs: tuple[Actor, Song, TimelineOut],
 ) -> None:
-    from src.core.audio_analysis import AudioAnalysis, AudioBeat
     from src.core.enums import AudioAnalysisSource
     from src.core.library_ref import AssetRef
     from src.db.models.studio import StudioArtist
@@ -1066,6 +1148,16 @@ async def test_director_uses_asset_analysis_and_the_default_performer(
     from src.db.repositories.studio_track_audio import StudioTrackAudioRepository
 
     actor, song, timeline = director_inputs
+    analysis = AudioAnalysis(
+        bpm=68.1,
+        time_signature=4,
+        key=None,
+        beats=(AudioBeat(t_ms=9000, bar=1), AudioBeat(t_ms=14000, bar=5)),
+        sections=(),
+        dropped_beats=0,
+        dropped_sections=0,
+        partial=False,
+    )
     async with run_world.factory() as session, session.begin():
         row = await StudioTrackAudioRepository(session).get(
             song.audio_id, user_id=actor.user_id, product_id=PRODUCT
@@ -1074,16 +1166,7 @@ async def test_director_uses_asset_analysis_and_the_default_performer(
         await LibraryAudioAnalysisRepository(session).upsert(
             AssetRef(row.source, row.asset_id),
             AudioAnalysisSource.APEX,
-            AudioAnalysis(
-                bpm=68.1,
-                time_signature=4,
-                key=None,
-                beats=(AudioBeat(t_ms=9000, bar=1), AudioBeat(t_ms=14000, bar=5)),
-                sections=(),
-                dropped_beats=0,
-                dropped_sections=0,
-                partial=False,
-            ),
+            analysis,
         )
         member = await StudioCastMemberRepository(session).insert(
             user_id=actor.user_id,
@@ -1105,7 +1188,10 @@ async def test_director_uses_asset_analysis_and_the_default_performer(
             brief="Storyboard", audio_version_id=song.audio_id, timeline_id=timeline.id
         ),
     )
-    llm = FakeLlm(_draft("c4", "c7", "c8", cast=(CastDraft(member="m1", look=None),)))
+    menu = _director_menu(song, timeline, analysis)
+    llm = FakeLlm(
+        _draft_at(menu, 20_000, 40_000, 60_000, cast=(CastDraft(member="m1", look=None),))
+    )
     (claimed,) = await run_world.drive(llm)
     assert [
         (cut.t_ms, cut.reasons) for cut in claimed.context.cuts if "downbeat" in cut.reasons
@@ -1122,6 +1208,7 @@ async def test_director_cuts_on_the_downbeats_of_a_beats_only_import(
     hold_world: HoldWorld,
     director_inputs: tuple[Actor, Song, TimelineOut],
 ) -> None:
+    from src.api.services.suno_analysis import normalize_analysis
     from src.core.library_ref import AssetRef
     from src.db.repositories.studio_track_audio import StudioTrackAudioRepository
 
@@ -1150,6 +1237,7 @@ async def test_director_cuts_on_the_downbeats_of_a_beats_only_import(
         ).import_for_audio(suno_audio.id, actor.user_id, PRODUCT)
         await session.commit()
     assert (imported.partial, imported.sections) == (True, ())
+    analysis = normalize_analysis(fixture_analysis("analysis_beats_only"), DURATION_MS)
 
     job = await run_world.submit(
         actor,
@@ -1161,7 +1249,8 @@ async def test_director_cuts_on_the_downbeats_of_a_beats_only_import(
             cast_member_ids=(),
         ),
     )
-    llm = FakeLlm(_draft("c4", "c7", "c8"))
+    menu = _director_menu(song, timeline, analysis)
+    llm = FakeLlm(_draft_at(menu, 20_000, 40_000, 60_000))
     (claimed,) = await run_world.drive(llm)
 
     # The downbeat at 100 ms merges into the first section's start; the next stands alone.

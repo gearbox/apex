@@ -2,14 +2,24 @@
 
 from __future__ import annotations
 
+from itertools import pairwise
 from uuid import UUID, uuid4
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 from msgspec.structs import replace
 
 from src.core.audio_analysis import AudioAnalysis, AudioAnalysisSection, AudioBeat
 from src.core.enums import StudioSectionKind
-from src.studio.director.cuts import CUT_MENU_MAX, build_cut_menu, prepare_cut_menu
+from src.studio.constraints import STORYBOARD_SHOT_MAX_MS, STORYBOARD_SHOT_MIN_MS
+from src.studio.director.cuts import (
+    CUT_FILL_GAP_MS,
+    CUT_FILL_TARGET_MS,
+    CUT_MENU_MAX,
+    build_cut_menu,
+    prepare_cut_menu,
+)
 from src.studio.documents import LyricsDocument, PlanDocument, PlanSection
 from src.studio.storyboard import (
     Scene,
@@ -277,3 +287,201 @@ def test_thinning_drops_only_downbeat_only_cuts() -> None:
     assert any(
         cut.t_ms == 50_000 and "analysis_section:Break" in cut.reasons for cut in menu.points
     )
+
+
+def _coverable(points: tuple[int, ...], duration_ms: int) -> bool:
+    """Whether dynamic programming can chain the first cut to the last with valid shot lengths."""
+    reachable = {points[0]}
+    for point in points[1:]:
+        if any(
+            STORYBOARD_SHOT_MIN_MS <= point - prior <= STORYBOARD_SHOT_MAX_MS for prior in reachable
+        ):
+            reachable.add(point)
+    return duration_ms in reachable
+
+
+def _section_plan(*ids: UUID) -> PlanDocument:
+    return PlanDocument(
+        title="Instrumental",
+        sections=tuple(
+            PlanSection(id=section_id, kind=StudioSectionKind.INSTRUMENTAL) for section_id in ids
+        ),
+    )
+
+
+def test_fill_cuts_make_a_60_second_single_section_instrumental_coverable() -> None:
+    section_id = uuid4()
+    menu = prepare_cut_menu(
+        TimelineDocument(sections=(SectionSpan(section_id=section_id, start_ms=0, end_ms=60_000),)),
+        _section_plan(section_id),
+        None,
+        None,
+        60_000,
+    )
+    assert [point.t_ms for point in menu.points] == list(range(0, 60_001, 4_000))
+    assert all("fill" in point.reasons for point in menu.points[1:-1])
+    assert _coverable(tuple(point.t_ms for point in menu.points), 60_000)
+
+
+def test_fill_cuts_keep_a_45_second_section_start_exact() -> None:
+    section_id = uuid4()
+    menu = prepare_cut_menu(
+        TimelineDocument(
+            sections=(SectionSpan(section_id=section_id, start_ms=45_000, end_ms=180_000),)
+        ),
+        _section_plan(section_id),
+        None,
+        None,
+        180_000,
+    )
+    times = [point.t_ms for point in menu.points]
+    assert 45_000 in times
+    assert next(point for point in menu.points if point.t_ms == 45_000).reasons == (
+        "section:instrumental",
+    )
+    assert all(following - prior <= CUT_FILL_GAP_MS for prior, following in pairwise(times))
+    assert any(point.t_ms < 45_000 and "fill" in point.reasons for point in menu.points)
+    assert any(point.t_ms > 45_000 and "fill" in point.reasons for point in menu.points)
+    assert _coverable(tuple(times), 180_000)
+
+
+def test_fill_cuts_cover_a_40_second_instrumental_bridge_between_lyric_lines() -> None:
+    section_id = uuid4()
+    menu = prepare_cut_menu(
+        TimelineDocument(
+            sections=(SectionSpan(section_id=section_id, start_ms=0, end_ms=60_000),),
+            lines=(
+                LineSpan(section_id=section_id, line_index=0, start_ms=1_000, end_ms=2_000),
+                LineSpan(section_id=section_id, line_index=1, start_ms=42_000, end_ms=44_000),
+            ),
+        ),
+        _section_plan(section_id),
+        LyricsDocument(language="en"),
+        None,
+        60_000,
+    )
+    times = [point.t_ms for point in menu.points]
+    assert menu.line_keys[1_000] in {point.key for point in menu.points}
+    assert menu.line_keys[42_000] in {point.key for point in menu.points}
+    assert all(following - prior <= CUT_FILL_GAP_MS for prior, following in pairwise(times))
+    assert _coverable(tuple(times), 60_000)
+
+
+def test_fill_constants_are_shot_safe() -> None:
+    assert CUT_FILL_TARGET_MS * 2 == CUT_FILL_GAP_MS
+    assert CUT_FILL_GAP_MS <= STORYBOARD_SHOT_MAX_MS
+
+
+def test_thinning_then_fill_covers_gaps_and_counts_only_thinned_points() -> None:
+    section_id = uuid4()
+    duration_ms = 600_000
+    lines = tuple(
+        LineSpan(
+            section_id=section_id,
+            line_index=index,
+            start_ms=700 + index * 1_300,
+            end_ms=1_000 + index * 1_300,
+        )
+        for index in range(348)
+    )
+    analysis = _analysis(*(AudioBeat(t_ms=4_000 * index, bar=1) for index in range(1, 150)))
+    menu = prepare_cut_menu(
+        TimelineDocument(
+            sections=(SectionSpan(section_id=section_id, start_ms=0, end_ms=duration_ms),),
+            lines=lines,
+        ),
+        _section_plan(section_id),
+        LyricsDocument(language="en"),
+        analysis,
+        duration_ms,
+    )
+    times = [point.t_ms for point in menu.points]
+    assert menu.thinned > 0
+    assert any("fill" in point.reasons for point in menu.points)
+    assert all(following - prior <= CUT_FILL_GAP_MS for prior, following in pairwise(times))
+    assert menu.thinned == 149 - sum("downbeat" in point.reasons for point in menu.points)
+    assert _coverable(tuple(times), duration_ms)
+
+
+@given(
+    duration_ms=st.integers(min_value=STORYBOARD_SHOT_MIN_MS, max_value=15 * 60_000),
+    section_count=st.integers(min_value=1, max_value=64),
+    gapped=st.booleans(),
+    line_flags=st.lists(st.booleans(), min_size=64, max_size=64),
+    analysis_enabled=st.booleans(),
+    beat_offsets=st.lists(st.integers(min_value=0, max_value=9_999), max_size=16),
+    analysis_offsets=st.lists(
+        st.tuples(
+            st.integers(min_value=0, max_value=9_999),
+            st.integers(min_value=0, max_value=9_999),
+        ),
+        max_size=8,
+    ),
+)
+def test_cut_menus_are_complete_for_generated_timelines(
+    duration_ms: int,
+    section_count: int,
+    gapped: bool,
+    line_flags: list[bool],
+    analysis_enabled: bool,
+    beat_offsets: list[int],
+    analysis_offsets: list[tuple[int, int]],
+) -> None:
+    ids = tuple(UUID(int=index + 1) for index in range(section_count))
+    plan = _section_plan(*ids)
+    sections: list[SectionSpan] = []
+    lines: list[LineSpan] = []
+    bins = section_count * (2 if gapped else 1)
+    for index, section_id in enumerate(ids):
+        partition = index * (2 if gapped else 1)
+        start = duration_ms * partition // bins
+        end = duration_ms * (partition + 1) // bins
+        if not gapped:
+            end = duration_ms * (index + 1) // section_count
+        sections.append(SectionSpan(section_id=section_id, start_ms=start, end_ms=end))
+        if line_flags[index]:
+            line_start = start + (end - start) // 3
+            line_end = max(line_start + 1, start + (2 * (end - start)) // 3)
+            lines.append(
+                LineSpan(
+                    section_id=section_id,
+                    line_index=0,
+                    start_ms=line_start,
+                    end_ms=line_end,
+                )
+            )
+
+    lyrics = LyricsDocument(language="en") if lines else None
+    analysis = None
+    if analysis_enabled:
+        beats = tuple(
+            AudioBeat(t_ms=offset * duration_ms // 10_000, bar=1 if index % 2 == 0 else 2)
+            for index, offset in enumerate(sorted(set(beat_offsets)))
+        )
+        analysis_sections = tuple(
+            AudioAnalysisSection(
+                start_ms=start,
+                end_ms=max(start + 1, end),
+                label=f"A{index}",
+            )
+            for index, (start_offset, end_offset) in enumerate(analysis_offsets)
+            if (start := start_offset * duration_ms // 10_000) < duration_ms
+            for end in (end_offset * duration_ms // 10_000,)
+        )
+        analysis = _analysis(*beats, sections=analysis_sections)
+
+    menu = prepare_cut_menu(
+        TimelineDocument(sections=tuple(sections), lines=tuple(lines)),
+        plan,
+        lyrics,
+        analysis,
+        duration_ms,
+    )
+    times = tuple(point.t_ms for point in menu.points)
+    assert all(following - prior <= CUT_FILL_GAP_MS for prior, following in pairwise(times))
+    assert _coverable(times, duration_ms)
+    assert {section.start_ms for section in sections} <= set(times)
+    assert [point.key for point in menu.points] == [f"c{index}" for index in range(len(times))]
+    assert all(prior < following for prior, following in pairwise(times))
+    unfilled_size = sum("fill" not in point.reasons for point in menu.points)
+    assert len(menu.points) <= unfilled_size + duration_ms // 2_667

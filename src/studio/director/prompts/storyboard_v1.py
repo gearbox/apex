@@ -29,6 +29,8 @@ empty. Otherwise set refusal to null.
 - Each shot's until field names a cut key. Shots start at c0, chain forward and must end at the
   final cut. Choose each shot to last from 0.5 to 30 seconds. Use cut keys for every shot.
 - Prefer downbeats or section cuts at energy changes, and line cuts where a lyric image matters.
+- `fill` cuts are even time points where the music offers no cut for a while. Prefer musical cuts
+  (downbeats, sections, lines); use `fill` cuts only to keep each shot within 30 seconds.
 - Keep a scene inside one plan section unless the music runs through. Use its s-key if relevant.
 - Maintain visual continuity in the cast and setting. Describe what the camera sees. Show the
   lyric's imagery through visuals and give a concise camera note where appropriate.

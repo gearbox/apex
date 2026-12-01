@@ -897,6 +897,10 @@ def test_the_prompt_versions_are_v2() -> None:
         assert f'PROMPT_VERSION: Final = "{version}"' in text, name
     director = (SRC / "studio/director/prompts/storyboard_v1.py").read_text()
     assert 'PROMPT_VERSION: Final = "storyboard-v1"' in director
+    assert (
+        "`fill` cuts are even time points where the music offers no cut for a while. Prefer musical cuts"
+        in director
+    )
     for path in (SRC / "studio/services/run_kinds").glob("*.py"):
         assert not re.search(r"prompts\.(?:plan|lyrics|revise_lyrics)_v1\b", path.read_text()), path
     for path in (PLANNER / "graphs").glob("*.py"):

@@ -1987,9 +1987,12 @@ The director sees the song plan, timed lyrics, available audio analysis, artist,
 selected memories and cast text (names, descriptions, appearance notes, look names and reference
 labels), and the brief. It selects from server-provided cuts made from section and lyric-line
 starts, analysis section starts, downbeats, and the audio endpoints. Nearby points merge with
-their reasons, preserving reviewed section boundaries. The cut menu is internal to the director.
-Downbeat-only points are thinned toward a 400-point target. All other points are retained, so
-a timeline with more than 400 required points can exceed the target.
+their reasons, preserving reviewed section boundaries. A `fill` reason marks an even, server-owned
+time point added where music offers no cut for a while. The director's cut notes include each
+point's reasons; the model chooses from the menu and cannot invent a time. Downbeat-only points are
+thinned toward a 400-point target. Then fill points split any remaining gap over 8 seconds, aiming
+for 4-second spacing. All other points are retained, so a timeline with more than 400 required
+points can exceed the target.
 
 The run has a 180-second default deadline and a three-call cap. On success,
 `Run.result_storyboard_id` points to a complete storyboard with `origin: "director"`.
