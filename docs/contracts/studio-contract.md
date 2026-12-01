@@ -1471,7 +1471,7 @@ Suno's redirect back is a top-level browser navigation, which carries no `Author
 1. `POST /v1/integrations/suno/authorize` with the user's bearer token, body `{"return_to"?: "/some/app/path", "generate"?: boolean}` (`return_to` is a same-origin path, `400 invalid_return_to` otherwise; `generate: true` also asks to allow spending Suno credits, §18), **with `credentials: "include"`**: the response sets an `apex_oauth_tx` cookie that binds the flow to this browser. Send it to the **same host as the callback** (`SUNO_REDIRECT_URI`), or the cookie will not come back. → `200 {"authorization_url": "https://…"}` (`503 suno_unavailable` if Suno cannot be reached).
 2. Navigate the browser there (`window.location.assign`). The user approves on suno.com.
 
-Suno sends the browser back to Apex, which always answers with a redirect to your app: `<app>` + `return_to` (default **`/studio/integrations`**) with a **fragment**:
+Suno sends the browser back to Apex, which always answers with a redirect to your app: `<app>` + `return_to` (default **`/app/studio/integrations`**) with a **fragment**:
 
 | Fragment | Meaning |
 |---|---|

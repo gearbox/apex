@@ -67,7 +67,7 @@ __all__ = [
 
 logger = structlog.get_logger(__name__)
 
-SUNO_LINK_RETURN_PATH: Final = "/studio/integrations"
+SUNO_LINK_RETURN_PATH: Final = "/app/studio/integrations"
 """Where the callback sends the browser when the flow named no ``return_to``."""
 SUNO_LINK_COOKIE_PATH: Final = "/v1/integrations/suno"
 """The binding cookie's path: the authorize and callback routes."""
