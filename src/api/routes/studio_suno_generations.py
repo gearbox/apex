@@ -16,7 +16,7 @@ unless ``SUNO_GENERATION_ENABLED``, the Suno link and the studio are on and the 
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import TYPE_CHECKING, Annotated
 from uuid import UUID
 
 from litestar import Controller, Response, delete, get, post
@@ -32,7 +32,7 @@ from litestar.status_codes import (
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.dependencies.auth import get_current_user_id
-from src.api.routes.suno_import_response import IMPORT_ERRORS, answer_song_import
+from src.api.routes.suno_import_response import IMPORT_RESPONSES, answer_song_import
 from src.api.schemas.errors import ErrorEnvelope
 from src.api.schemas.integrations import SunoSongImportOut
 from src.api.schemas.pagination import CursorPage
@@ -100,7 +100,12 @@ class StudioSunoGenerationController(Controller):
     @post(
         "/tracks/{track_id:uuid}/suno-generations",
         status_code=HTTP_202_ACCEPTED,
-        responses=_SUBMIT_ERRORS,
+        responses={
+            **_SUBMIT_ERRORS,
+            200: ResponseSpec(
+                data_container=SunoGenerationOut, description="The key replays an earlier submit."
+            ),
+        },
     )
     async def submit_generation(
         self,
@@ -172,7 +177,7 @@ class StudioSunoGenerationController(Controller):
         "/suno-songs/{song_id:uuid}/keep",
         status_code=HTTP_201_CREATED,
         responses={
-            **IMPORT_ERRORS,
+            **IMPORT_RESPONSES,
             404: ResponseSpec(
                 data_container=ErrorEnvelope,
                 description="not_found (the song) or suno_song_not_found.",
@@ -187,7 +192,7 @@ class StudioSunoGenerationController(Controller):
         data: SunoSongKeepRequest,
         session: AsyncSession,
         suno_song_keep_service: SunoSongKeepService,
-    ) -> Response[SunoSongImportOut] | Response[Any]:
+    ) -> Response[SunoSongImportOut]:
         """Keep a song: download it into its track as an audio version linked to the plan and
         lyrics it was made from, with Suno's timing as a timeline (never current).
 

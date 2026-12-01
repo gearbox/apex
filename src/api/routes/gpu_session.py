@@ -253,7 +253,7 @@ class GpuSessionController(Controller):
             raise NotFoundException(detail=f"Operation {operation_id} not found")
         return OperationResponse.from_model(operation)
 
-    @post("/{session_id:uuid}/pause")
+    @post("/{session_id:uuid}/pause", status_code=HTTP_200_OK)
     async def pause(
         self,
         current_user_id: UUID,
@@ -297,7 +297,7 @@ class GpuSessionController(Controller):
             status_code=HTTP_200_OK,
         )
 
-    @post("/{session_id:uuid}/resume")
+    @post("/{session_id:uuid}/resume", status_code=HTTP_200_OK)
     async def resume(
         self,
         current_user_id: UUID,
@@ -331,7 +331,7 @@ class GpuSessionController(Controller):
             status_code=HTTP_200_OK,
         )
 
-    @post("/{session_id:uuid}/stop")
+    @post("/{session_id:uuid}/stop", status_code=HTTP_200_OK)
     async def stop(
         self,
         current_user_id: UUID,

@@ -268,7 +268,7 @@ class AuthController(Controller):
             cookies=[content_cookie],
         )
 
-    @post("/login")
+    @post("/login", status_code=HTTP_200_OK)
     async def login(
         self,
         data: Annotated[LoginRequest, Body()],
@@ -325,7 +325,7 @@ class AuthController(Controller):
         else:
             return response
 
-    @post("/refresh")
+    @post("/refresh", status_code=HTTP_200_OK)
     async def refresh_tokens(
         self,
         data: Annotated[RefreshTokenRequest, Body()],
@@ -390,7 +390,7 @@ class AuthController(Controller):
         else:
             return response
 
-    @post("/logout")
+    @post("/logout", status_code=HTTP_200_OK)
     async def logout(
         self,
         request: Request[Any, Any, Any],

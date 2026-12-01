@@ -1,6 +1,20 @@
 # Backend API Reference — Apex REST API
 
-> _Last updated: 2026-11-30 — **Studio Storyboards (migration 066).** Save timed shot lists,
+> _Last updated: 2026-12-01 — **OpenAPI documents every success.**_ Suno authorize, import and keep
+> responses now have named schemas (`SunoAuthorizeOut`, `SunoSongImportOut`); Suno timing imports
+> use `SunoTimelineImportOut`. OpenAPI now documents every replay or alternate success for
+> `POST /v1/integrations/suno/authorize`, `POST /v1/studio/tracks/{id}/imports/suno-song`,
+> `POST /v1/studio/suno-songs/{id}/keep`, `POST /v1/studio/audio/{id}/timelines/imports/suno`,
+> `POST /v1/studio/tracks/{id}/suno-generations`, `POST /v1/studio/tracks/{id}/runs`,
+> `POST /v1/studio/tracks/{id}/versions`, `POST /v1/studio/tracks/{id}/imports/suno`,
+> `POST /v1/studio/audio/{id}/timelines`, `PUT /v1/studio/projects/{id}`,
+> `POST /v1/studio/audio/{id}/storyboards` and
+> `POST /v1/studio/audio/{id}/analysis/imports/suno`. Eleven non-Studio POSTs now document `200`,
+> the status they have always returned: auth login/refresh/logout, user password/logout-all, Stripe
+> and NowPayments webhooks, admin account adjustment, and GPU session pause/resume/stop.
+> **Frontend must re-run `gen:api`. No runtime behaviour changed.**
+>
+> _Prior (2026-11-30) — **Studio Storyboards (migration 066).** Save timed shot lists,
 > import Suno beat and section analysis, or queue a director run for a complete timeline.
 > See the Studio Storyboards section below._
 >

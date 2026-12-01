@@ -372,6 +372,7 @@ class AdminController(Controller):
 
     @post(
         "/accounts/{account_id:uuid}/adjust",
+        status_code=HTTP_200_OK,
         dependencies={"admin_user": Provide(get_billing_adjust_admin)},
     )
     async def adjust_account(

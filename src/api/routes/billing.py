@@ -417,7 +417,7 @@ class BillingWebhookController(Controller):
     path = "/v1/billing/webhooks"
     tags: Sequence[str] | None = ("Billing Webhooks",)
 
-    @post("/stripe")
+    @post("/stripe", status_code=HTTP_200_OK)
     async def stripe_webhook(
         self,
         request: Request[Any, Any, Any],
@@ -448,7 +448,7 @@ class BillingWebhookController(Controller):
         await event_bus.publish_balance(balance_event)
         return Response(content={"received": True}, status_code=HTTP_200_OK)
 
-    @post("/nowpayments")
+    @post("/nowpayments", status_code=HTTP_200_OK)
     async def nowpayments_webhook(
         self,
         request: Request[Any, Any, Any],

@@ -23,6 +23,7 @@ from litestar.status_codes import (
 
 from src.api.responses import error_response
 from src.api.schemas.errors import ErrorEnvelope
+from src.api.schemas.integrations import SunoSongImportOut
 from src.api.services.user_content import (
     UserContentAudioError,
     UserContentError,
@@ -35,14 +36,17 @@ if TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from src.api.schemas.integrations import SunoSongImportOut
     from src.api.services.suno_import import SunoSongImport
 
-__all__ = ["IMPORT_ERRORS", "answer_song_import"]
+__all__ = ["IMPORT_RESPONSES", "answer_song_import"]
 
 logger = structlog.get_logger(__name__)
 
-IMPORT_ERRORS: Final = {
+IMPORT_RESPONSES: Final = {
+    200: ResponseSpec(
+        data_container=SunoSongImportOut,
+        description="The track already has this song: nothing written, Suno not called.",
+    ),
     402: ResponseSpec(data_container=ErrorEnvelope, description="suno_insufficient_credits."),
     403: ResponseSpec(
         data_container=ErrorEnvelope,
@@ -102,7 +106,7 @@ def _upload_failure(error: UserContentError) -> Response[Any]:
 
 async def answer_song_import(
     importing: AbstractAsyncContextManager[SunoSongImport], session: AsyncSession
-) -> Response[SunoSongImportOut] | Response[Any]:
+) -> Response[SunoSongImportOut]:
     """Run an import, committing inside its block (a failed commit deletes what was uploaded):
     ``201`` for a new audio version, ``200`` for a replay, and the upload's refusals as the
     upload route answers them (nothing committed)."""
