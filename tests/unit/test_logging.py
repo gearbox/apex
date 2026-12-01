@@ -314,6 +314,25 @@ class TestNothingElseRendersTracebacks:
 
 
 # ---------------------------------------------------------------------------
+# The unit suite's own guard
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def app_logging_setup_in_a_module_fixture() -> object:
+    """What ``create_app()`` would call if a module-scoped fixture built the app."""
+    return importlib.import_module("src.api.app").configure_logging
+
+
+def test_a_module_scoped_fixture_cannot_reconfigure_logging(
+    app_logging_setup_in_a_module_fixture: object,
+) -> None:
+    """Else an app built there strands every cached logger, and ``capture_logs()`` records
+    nothing in later tests (see ``tests/unit/conftest.py::_suppress_configure_logging``)."""
+    assert app_logging_setup_in_a_module_fixture is not configure_logging
+
+
+# ---------------------------------------------------------------------------
 # Third-party logger levels
 # ---------------------------------------------------------------------------
 

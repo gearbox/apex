@@ -9,7 +9,6 @@ Phase A client-side extraction surfaces that must survive the cleanup.
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
-from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import httpx
@@ -47,17 +46,12 @@ def _app_env() -> Generator[None]:
 
 
 def _build_app() -> Any:
-    """``create_app()`` without reconfiguring the global structlog processors.
-
-    ``tests/unit/api/conftest.py`` suppresses ``configure_logging`` with a function-scoped
-    autouse fixture, which is not yet active while a module-scoped fixture builds the app,
-    so the patch is repeated here. Typed ``Any`` because httpx's ``ASGITransport`` is typed
-    for a bare ASGI callable, not ``Litestar``.
+    """The full app. Typed ``Any`` because httpx's ``ASGITransport`` is typed for a bare
+    ASGI callable, not ``Litestar``.
     """
     from src.api.app import create_app
 
-    with patch("src.api.app.configure_logging"):
-        return create_app()
+    return create_app()
 
 
 @pytest.fixture(scope="module")

@@ -35,7 +35,7 @@ def _nested_transaction() -> MagicMock:
     return transaction
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture(autouse=True, scope="package")
 def _suppress_configure_logging() -> Generator[None]:
     """Prevent create_app()/lifespan() from reconfiguring structlog in any unit test.
 
@@ -53,6 +53,10 @@ def _suppress_configure_logging() -> Generator[None]:
     ``create_app()`` touch the global config. Logging configuration itself is tested by
     ``tests/unit/test_logging.py``, which calls ``src.core.logging.configure_logging``
     directly and is unaffected by patching the name imported into ``src.api.app``.
+
+    Package-scoped on purpose: pytest sets up a module-scoped fixture before any
+    function-scoped autouse one, so a function-scoped patch is not yet active while such a
+    fixture builds the app.
     """
     with patch("src.api.app.configure_logging"):
         yield
@@ -340,7 +344,7 @@ def video_profile_events() -> Generator[list[dict[str, Any]]]:
     Not ``structlog.testing.capture_logs()``: with ``cache_logger_on_first_use`` the
     module-level logger in ``profile_log`` stays bound to whichever processors list was
     live on its first real call, so ``capture_logs()`` silently misses its events
-    depending on test order (see tests/unit/api/conftest.py). Events are shaped like
+    depending on test order (see ``_suppress_configure_logging``). Events are shaped like
     ``capture_logs()`` entries: ``{"event": name, **kwargs}``.
     """
     events: list[dict[str, Any]] = []
