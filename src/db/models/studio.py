@@ -77,6 +77,10 @@ from src.core.enums import (
     StudioRunStage,
     StudioRunStatus,
     StudioStoryboardOrigin,
+    StudioTakeErrorCode,
+    StudioTakeMode,
+    StudioTakePromptSource,
+    StudioTakeStatus,
     StudioTimelineOrigin,
     StudioTrackAudioOrigin,
     StudioUsageKind,
@@ -98,10 +102,14 @@ __all__ = [
     "CAST_PERFORMER_FK",
     "RUN_ONE_ACTIVE_PER_TRACK",
     "RUN_USER_IDEMPOTENCY",
+    "SHOT_PICK_HOLDER_KIND",
+    "SHOT_PICK_HOLD_FK",
+    "SHOT_PICK_TAKE_FK",
     "STORYBOARD_PARENT_FK",
     "STORYBOARD_TIMELINE_FK",
     "SUNO_GENERATION_USER_IDEMPOTENCY",
     "SUNO_SONG_EXTERNAL_REF",
+    "TAKE_USER_IDEMPOTENCY",
     "TIMELINE_PARENT_FK",
     "TRACK_AUDIO_CURRENT_STORYBOARD_FK",
     "TRACK_AUDIO_CURRENT_TIMELINE_FK",
@@ -115,6 +123,8 @@ __all__ = [
     "StudioDocumentVersion",
     "StudioProjectProfile",
     "StudioRun",
+    "StudioShotPick",
+    "StudioShotTake",
     "StudioStoryboard",
     "StudioSunoGeneration",
     "StudioSunoSong",
@@ -150,6 +160,14 @@ SUNO_GENERATION_USER_IDEMPOTENCY = "uq_studio_suno_generations_user_idempotency"
 """``UNIQUE (user_id, idempotency_key)``: a replayed submit is the same generation."""
 SUNO_SONG_EXTERNAL_REF = "uq_studio_suno_songs_owner_external_ref"
 """One row per Suno song and owner: a violation means a submit wrote its songs twice."""
+TAKE_USER_IDEMPOTENCY = "uq_studio_shot_takes_idempotency"
+"""``UNIQUE (user_id, idempotency_key, shot_id)``: one request makes one take per shot."""
+SHOT_PICK_HOLDER_KIND = "studio.shot_pick"
+"""``holder_kind`` of the library hold behind every shot pick (``holder_id`` = the pick row)."""
+SHOT_PICK_HOLD_FK = "fk_studio_shot_picks_hold"
+"""The pick → hold foreign key (``NO ACTION``): the hold cannot be deleted under its pick."""
+SHOT_PICK_TAKE_FK = "fk_studio_shot_picks_take"
+"""The pick → take foreign key (``NO ACTION``): a picked take cannot be deleted while picked."""
 
 
 def _in_list(column: str, members: type[StrEnum]) -> str:
@@ -548,6 +566,8 @@ class StudioTrackAudio(Base):
         UniqueConstraint("track_id", "version_number", name="uq_studio_track_audio_number"),
         # The target of the track's current-audio pointer (composite, so it is the same track's).
         UniqueConstraint("id", "track_id", name="uq_studio_track_audio_id_track"),
+        # The target of the shot takes' and picks' composite owner FKs (S4b).
+        UniqueConstraint("id", "user_id", "product_id", name="uq_studio_track_audio_id_owner"),
         ForeignKeyConstraint(
             ["plan_version_id", "track_id"],
             ["studio_document_versions.id", "studio_document_versions.track_id"],
@@ -776,6 +796,233 @@ class StudioStoryboard(Base):
 
     def __repr__(self) -> str:
         return f"<StudioStoryboard {self.id} audio={self.audio_version_id} v{self.version_number}>"
+
+
+class StudioShotTake(Base):
+    """One take of a storyboard shot: a Wan video generation built from the shot (S4b).
+
+    A take belongs to an **audio version and a shot id**, not to a storyboard version, and records
+    the ``fingerprint`` of what it was rendered from (S4b-1): any storyboard version of that audio
+    whose shot has the same id and fingerprint can use it. ``storyboard_id`` is provenance only.
+
+    The row owns three states only (S4b-6): ``queued`` (no job; the submitter worker has not sent
+    it yet), ``submitted`` (``job_id`` is set) and ``failed`` (before a job existed). Everything
+    after ``submitted`` is the **job's** status, read through the join and never copied here. The
+    job is linked ``ON DELETE SET NULL``: a take whose job was deleted through the library reads
+    as expired.
+
+    ``prompt`` is the exact text sent and is user content: never logged. ``reference_ids`` are the
+    cast references chosen when the take was queued, in the order the prompt names them
+    ("Image 1-3 are ..."): the submitter re-resolves them, in this order, when it sends the take.
+    ``attempts`` counts the submitter's claims (the claim generation its guarded updates compare).
+    """
+
+    __tablename__ = "studio_shot_takes"
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=new_id)
+    product_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    # Indexed: the users ON DELETE CASCADE finds this table's rows by user_id.
+    user_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    audio_version_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    """The FK is composite (see ``__table_args__``): it also pins ``user_id`` / ``product_id``."""
+    shot_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    storyboard_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(
+            "studio_storyboards.id", name="fk_studio_shot_takes_storyboard", ondelete="SET NULL"
+        ),
+        nullable=True,
+    )
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+
+    status: Mapped[str] = mapped_column(String(12), nullable=False)
+    job_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("generation_jobs.id", name="fk_studio_shot_takes_job", ondelete="SET NULL"),
+        nullable=True,
+    )
+    error_code: Mapped[str | None] = mapped_column(String(60), nullable=True)
+
+    mode: Mapped[str] = mapped_column(String(8), nullable=False)
+    prompt: Mapped[str] = mapped_column(Text, nullable=False)
+    prompt_source: Mapped[str] = mapped_column(String(10), nullable=False)
+    reference_ids: Mapped[list[UUID]] = mapped_column(
+        ARRAY(PG_UUID(as_uuid=True)), nullable=False, server_default=text("'{}'::uuid[]")
+    )
+    reference_count: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    duration_s: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    resolution: Mapped[str] = mapped_column(String(8), nullable=False)
+    aspect_ratio: Mapped[str] = mapped_column(String(8), nullable=False)
+    quoted_tokens: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    attempts: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default=text("0"))
+    next_attempt_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP")
+    )
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = _updated_at()
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["audio_version_id", "user_id", "product_id"],
+            [
+                "studio_track_audio.id",
+                "studio_track_audio.user_id",
+                "studio_track_audio.product_id",
+            ],
+            name="fk_studio_shot_takes_audio_owner",
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint("user_id", "idempotency_key", "shot_id", name=TAKE_USER_IDEMPOTENCY),
+        # The target of a pick's composite FK: a pick names a take of its own audio and shot.
+        UniqueConstraint(
+            "id", "audio_version_id", "shot_id", name="uq_studio_shot_takes_id_audio_shot"
+        ),
+        CheckConstraint(_in_list("status", StudioTakeStatus), name="ck_studio_shot_takes_status"),
+        CheckConstraint(_in_list("mode", StudioTakeMode), name="ck_studio_shot_takes_mode"),
+        CheckConstraint(
+            _in_list("prompt_source", StudioTakePromptSource),
+            name="ck_studio_shot_takes_prompt_source",
+        ),
+        CheckConstraint(
+            "error_code IS NULL OR " + _in_list("error_code", StudioTakeErrorCode),
+            name="ck_studio_shot_takes_error_code_value",
+        ),
+        CheckConstraint(
+            "char_length(prompt) BETWEEN 1 AND 4096", name="ck_studio_shot_takes_prompt_length"
+        ),
+        CheckConstraint(
+            "reference_count BETWEEN 0 AND 8", name="ck_studio_shot_takes_reference_count"
+        ),
+        CheckConstraint(
+            "cardinality(reference_ids) = reference_count",
+            name="ck_studio_shot_takes_reference_ids",
+        ),
+        CheckConstraint("duration_s > 0", name="ck_studio_shot_takes_duration"),
+        CheckConstraint("quoted_tokens >= 0", name="ck_studio_shot_takes_quoted_tokens"),
+        CheckConstraint("attempts >= 0", name="ck_studio_shot_takes_attempts"),
+        CheckConstraint(
+            "(mode = 't2v') = (reference_count = 0)", name="ck_studio_shot_takes_mode_refs"
+        ),
+        # A job is linked once the take is sent. It may vanish later (SET NULL), so a submitted
+        # take without one stays valid; a queued or failed take never had one.
+        CheckConstraint(
+            "status NOT IN ('queued', 'failed') OR job_id IS NULL",
+            name="ck_studio_shot_takes_job_by_status",
+        ),
+        CheckConstraint(
+            "(status = 'failed') = (error_code IS NOT NULL)", name="ck_studio_shot_takes_error_code"
+        ),
+        # The submitter's claim: due queued takes, oldest first.
+        Index(
+            "ix_studio_shot_takes_due",
+            "next_attempt_at",
+            postgresql_where=text("status = 'queued'"),
+        ),
+        # The per-user in-flight count and the queue limit.
+        Index(
+            "ix_studio_shot_takes_active_owner",
+            "user_id",
+            "product_id",
+            postgresql_where=text("status IN ('queued', 'submitted')"),
+        ),
+        Index(
+            "ix_studio_shot_takes_shot",
+            "audio_version_id",
+            "shot_id",
+            text("created_at DESC"),
+        ),
+        # A job belongs to at most one take; the SET NULL cascade and the joins find it here.
+        Index(
+            "uq_studio_shot_takes_job",
+            "job_id",
+            unique=True,
+            postgresql_where=text("job_id IS NOT NULL"),
+        ),
+        Index(
+            "ix_studio_shot_takes_storyboard",
+            "storyboard_id",
+            postgresql_where=text("storyboard_id IS NOT NULL"),
+        ),
+    )
+
+    def __repr__(self) -> str:
+        return f"<StudioShotTake {self.id} audio={self.audio_version_id} {self.status}>"
+
+
+class StudioShotPick(Base):
+    """The take chosen for a shot of an audio version (S4b-12): one per ``(audio, shot)``.
+
+    A pick holds the take's output file against retention through ``hold_id`` (the library's own
+    pin, ``holder_kind = SHOT_PICK_HOLDER_KIND``), so **every path that removes a pick releases its
+    hold** in the same transaction: unpick, re-pick, an audio or a track delete. The take key is
+    ``NO ACTION``: a picked take cannot be deleted. The audio cascade removes takes and picks in one
+    statement, and the service releases the holds first or in the same transaction (a cascade runs
+    no Python).
+    """
+
+    __tablename__ = "studio_shot_picks"
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=new_id)
+    product_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    user_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    audio_version_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    shot_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    take_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    """The FK is composite (see ``__table_args__``): the take is this audio's and this shot's."""
+    hold_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("library_asset_holds.id", name=SHOT_PICK_HOLD_FK, ondelete="NO ACTION"),
+        nullable=False,
+        unique=True,
+    )
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = _updated_at()
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["audio_version_id", "user_id", "product_id"],
+            [
+                "studio_track_audio.id",
+                "studio_track_audio.user_id",
+                "studio_track_audio.product_id",
+            ],
+            name="fk_studio_shot_picks_audio_owner",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["take_id", "audio_version_id", "shot_id"],
+            [
+                "studio_shot_takes.id",
+                "studio_shot_takes.audio_version_id",
+                "studio_shot_takes.shot_id",
+            ],
+            name=SHOT_PICK_TAKE_FK,
+            ondelete="NO ACTION",
+        ),
+        UniqueConstraint("audio_version_id", "shot_id", name="uq_studio_shot_picks_shot"),
+        # The take delete checks it for a pick; so does the audio cascade.
+        Index("ix_studio_shot_picks_take", "take_id"),
+    )
+
+    def __repr__(self) -> str:
+        return f"<StudioShotPick {self.id} audio={self.audio_version_id} shot={self.shot_id}>"
 
 
 class StudioDocumentVersion(Base):
