@@ -377,6 +377,28 @@ class StudioCastReferenceRepository:
         )
         return [_reference_row(row) for row in result.all()]
 
+    async def list_by_ids(
+        self, reference_ids: Collection[UUID], *, user_id: UUID, product_id: str
+    ) -> Mapping[UUID, CastReferenceRow]:
+        """The references among ``reference_ids`` that exist and are the owner's, by id.
+
+        Ids that are gone (the reference was deleted) are simply absent: a shot take re-resolves
+        the references it was queued with, in its own stored order, and fails if one is missing.
+        """
+        if not reference_ids:
+            return {}
+        result = await self._session.execute(
+            select(*_REFERENCE_COLUMNS)
+            .join(LibraryAssetHold, LibraryAssetHold.id == StudioCastReference.hold_id)
+            .where(
+                StudioCastReference.id.in_(reference_ids),
+                StudioCastReference.user_id == user_id,
+                StudioCastReference.product_id == product_id,
+            )
+        )
+        rows = [_reference_row(row) for row in result.all()]
+        return {row.id: row for row in rows}
+
     async def list_covers(
         self, member_ids: Collection[UUID], *, user_id: UUID, product_id: str
     ) -> Mapping[UUID, CastReferenceRow]:
