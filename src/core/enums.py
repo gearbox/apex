@@ -1177,6 +1177,40 @@ class StudioStoryboardOrigin(StrEnum):
     DIRECTOR = "director"
 
 
+class StudioTakeStatus(StrEnum):
+    """What a take owns of its own state (S4b-6). Everything after ``submitted`` is the job's."""
+
+    QUEUED = "queued"
+    SUBMITTED = "submitted"
+    FAILED = "failed"
+
+
+class StudioTakeMode(StrEnum):
+    """How a take is rendered: from the shot cast's reference images, or from text alone."""
+
+    R2V = "r2v"
+    T2V = "t2v"
+
+
+class StudioTakePromptSource(StrEnum):
+    """Who wrote the prompt a take sent: the server template, the user, or the "AI" rewrite."""
+
+    TEMPLATE = "template"
+    EDITED = "edited"
+    AI = "ai"
+
+
+class StudioTakeErrorCode(StrEnum):
+    """Why a take failed before a job existed (``studio_shot_takes.error_code``)."""
+
+    INSUFFICIENT_TOKENS = "insufficient_tokens"
+    MODEL_NOT_ALLOWED = "model_not_allowed"
+    REFERENCE_MISSING = "reference_missing"
+    SUBMIT_TIMEOUT = "submit_timeout"
+    INVALID_REQUEST = "invalid_request"
+    INTERNAL_ERROR = "internal_error"
+
+
 class StudioTimedLyricsFormat(StrEnum):
     """A lyric file a realized timeline can be exported as."""
 

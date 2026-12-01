@@ -82,6 +82,9 @@ __all__ = [
     "SUNO_MODEL_PATTERN",
     "SUNO_SONGS_PER_GENERATION",
     "SUNO_VARIETY_MAX",
+    "TAKE_MAX_REFERENCES",
+    "TAKE_MAX_SHOTS_PER_REQUEST",
+    "TAKE_PROMPT_MAX_CHARS",
     "TOO_LONG",
     "TOO_MANY",
     "collect_count_issues",
@@ -329,3 +332,11 @@ STORYBOARD_SHOT_MAX_MS: Final = 30_000
 STORYBOARD_MAX_SHOTS: Final = 300
 STORYBOARD_MAX_BYTES: Final = 256 * 1024
 MAX_STORYBOARDS_PER_AUDIO: Final = 50
+
+# -- shot takes (S4b) ---------------------------------------------------------------------------
+TAKE_PROMPT_MAX_CHARS: Final = 4096
+"""The longest video prompt a take sends (Wan's own limit, ``ModelMeta.max_prompt_length``)."""
+TAKE_MAX_REFERENCES: Final = 8
+"""Wan's reference-to-video takes at most this many images; a shot's cast shares them (S4b-9)."""
+TAKE_MAX_SHOTS_PER_REQUEST: Final = 300
+"""Most shots one render request may name (a storyboard holds at most this many)."""

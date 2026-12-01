@@ -490,6 +490,8 @@ class LibraryRepository:
                 GenerationOutput.is_thumbnail.is_(False),
                 GenerationJob.status == JobStatus.COMPLETED,
                 GenerationJob.is_deleted.is_(False),
+                # A generic flag: the library does not know who hid the job, or why (S4b-4).
+                GenerationJob.hidden_from_library.is_(False),
             )
         )
 
@@ -636,16 +638,19 @@ class LibraryRepository:
             ``(job_count, frame_count)`` — jobs that used this asset as
             input, and extracted-frame uploads sourced from this asset.
         """
+        # Jobs hidden from the library are not counted: the lineage lists the ones that are shown.
         if source == LibraryAssetSource.UPLOAD:
             job_count_query = select(func.count(GenerationJob.id)).where(
-                GenerationJob.input_image_id == asset_id
+                GenerationJob.input_image_id == asset_id,
+                GenerationJob.hidden_from_library.is_(False),
             )
             frame_count_query = select(func.count(UserImage.id)).where(
                 UserImage.source_upload_id == asset_id
             )
         else:
             job_count_query = select(func.count(GenerationJob.id)).where(
-                GenerationJob.source_output_id == asset_id
+                GenerationJob.source_output_id == asset_id,
+                GenerationJob.hidden_from_library.is_(False),
             )
             frame_count_query = select(func.count(UserImage.id)).where(
                 UserImage.source_output_id == asset_id
@@ -692,6 +697,7 @@ class LibraryRepository:
                 job_filter,
                 GenerationJob.status == JobStatus.COMPLETED,
                 GenerationJob.is_deleted.is_(False),
+                GenerationJob.hidden_from_library.is_(False),
                 GenerationOutput.user_id == user_id,
                 GenerationOutput.product_id == product_id,
                 GenerationOutput.is_thumbnail.is_(False),
