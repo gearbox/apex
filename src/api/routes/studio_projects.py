@@ -88,7 +88,17 @@ class StudioProjectController(Controller):
         """The studio profile of a library project."""
         return await studio_project_service.get_profile(project_id, current_user_id, product_id)
 
-    @put("/{project_id:uuid}", status_code=HTTP_200_OK, responses=_ERRORS)
+    @put(
+        "/{project_id:uuid}",
+        status_code=HTTP_200_OK,
+        responses={
+            **_ERRORS,
+            201: ResponseSpec(
+                data_container=ProjectProfileOut,
+                description="Studio was enabled on the project: profile created.",
+            ),
+        },
+    )
     async def put_project(
         self,
         current_user_id: UUID,

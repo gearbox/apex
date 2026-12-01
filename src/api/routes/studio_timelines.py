@@ -76,7 +76,16 @@ class StudioTimelineController(Controller):
     guards = [studio_feature_guard, auth_guard]  # noqa: RUF012
     dependencies = {"current_user_id": Provide(get_current_user_id)}  # noqa: RUF012
 
-    @post("/audio/{audio_id:uuid}/timelines", status_code=HTTP_201_CREATED, responses=_ERRORS)
+    @post(
+        "/audio/{audio_id:uuid}/timelines",
+        status_code=HTTP_201_CREATED,
+        responses={
+            **_ERRORS,
+            200: ResponseSpec(
+                data_container=TimelineOut, description="The same timeline already exists."
+            ),
+        },
+    )
     async def create_timeline(
         self,
         current_user_id: UUID,

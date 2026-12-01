@@ -74,7 +74,16 @@ class StudioRunController(Controller):
     guards = [studio_feature_guard, studio_runs_guard, auth_guard]  # noqa: RUF012
     dependencies = {"current_user_id": Provide(get_current_user_id)}  # noqa: RUF012
 
-    @post("/tracks/{track_id:uuid}/runs", status_code=HTTP_202_ACCEPTED, responses=_ERRORS)
+    @post(
+        "/tracks/{track_id:uuid}/runs",
+        status_code=HTTP_202_ACCEPTED,
+        responses={
+            **_ERRORS,
+            200: ResponseSpec(
+                data_container=RunOut, description="The key replays an earlier submit."
+            ),
+        },
+    )
     async def submit_run(
         self,
         current_user_id: UUID,

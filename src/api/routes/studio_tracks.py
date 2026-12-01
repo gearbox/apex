@@ -135,7 +135,17 @@ class StudioTrackController(Controller):
             track_id, kind, current_user_id, product_id, limit=limit, cursor=cursor
         )
 
-    @post("/tracks/{track_id:uuid}/versions", status_code=HTTP_201_CREATED, responses=_ERRORS)
+    @post(
+        "/tracks/{track_id:uuid}/versions",
+        status_code=HTTP_201_CREATED,
+        responses={
+            **_ERRORS,
+            200: ResponseSpec(
+                data_container=VersionCreateOut,
+                description="Same content under the same parent: the existing version.",
+            ),
+        },
+    )
     async def create_version(
         self,
         current_user_id: UUID,
@@ -218,7 +228,14 @@ class StudioTrackController(Controller):
 
     # -- import ------------------------------------------------------------------------------
 
-    @post("/tracks/{track_id:uuid}/imports/suno", status_code=HTTP_201_CREATED, responses=_ERRORS)
+    @post(
+        "/tracks/{track_id:uuid}/imports/suno",
+        status_code=HTTP_201_CREATED,
+        responses={
+            **_ERRORS,
+            200: ResponseSpec(data_container=SunoImportOut, description="Nothing written."),
+        },
+    )
     async def import_suno(
         self,
         current_user_id: UUID,

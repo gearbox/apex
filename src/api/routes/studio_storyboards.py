@@ -7,6 +7,7 @@ from uuid import UUID
 
 from litestar import Controller, Response, delete, get, post, put
 from litestar.di import Provide
+from litestar.openapi.datastructures import ResponseSpec
 from litestar.params import Parameter
 from litestar.status_codes import (
     HTTP_200_OK,
@@ -41,7 +42,15 @@ class StudioStoryboardController(Controller):
     guards = [studio_feature_guard, auth_guard]  # noqa: RUF012
     dependencies = {"current_user_id": Provide(get_current_user_id)}  # noqa: RUF012
 
-    @post("/audio/{audio_id:uuid}/storyboards", status_code=HTTP_201_CREATED)
+    @post(
+        "/audio/{audio_id:uuid}/storyboards",
+        status_code=HTTP_201_CREATED,
+        responses={
+            200: ResponseSpec(
+                data_container=StoryboardOut, description="The same storyboard already exists."
+            ),
+        },
+    )
     async def create_storyboard(
         self,
         current_user_id: UUID,
@@ -118,7 +127,19 @@ class SunoAnalysisImportController(Controller):
     guards = [studio_feature_guard, suno_link_guard, auth_guard]  # noqa: RUF012
     dependencies = {"current_user_id": Provide(get_current_user_id)}  # noqa: RUF012
 
-    @post("/audio/{audio_id:uuid}/analysis/imports/suno", status_code=HTTP_201_CREATED)
+    @post(
+        "/audio/{audio_id:uuid}/analysis/imports/suno",
+        status_code=HTTP_201_CREATED,
+        responses={
+            200: ResponseSpec(
+                data_container=AudioAnalysisOut, description="A replacement or a replay."
+            ),
+            202: ResponseSpec(
+                data_container=AudioAnalysisOut,
+                description="Partial: Suno is still working on some parts.",
+            ),
+        },
+    )
     async def import_analysis(
         self,
         current_user_id: UUID,
