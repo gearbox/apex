@@ -888,7 +888,7 @@ class SunoAnalysisProcessing(StudioError):
 class SunoAnalysisUnavailable(StudioError):
     code = "suno_analysis_unavailable"
     status_code = 422
-    message = "Suno has no analysis for this song."
+    message = "Suno has no usable beats or sections for this song."
 
 
 class SunoAnalysisMismatch(StudioError):

@@ -446,6 +446,134 @@ async def test_analysis_whose_sections_run_failed_is_stored_with_its_beats(
     assert (await client.get(path, headers=headers)).json() == stored
 
 
+async def test_complete_description_only_analysis_is_unavailable_and_not_stored(
+    hold_world: HoldWorld,
+    song: Song,
+    client: AsyncTestClient[Litestar],
+    suno_fake: FakeSunoClient,
+) -> None:
+    from src.db.repositories.studio_track_audio import StudioTrackAudioRepository
+
+    audio_id = await _suno_audio(hold_world, song.user)
+    path = f"/v1/studio/audio/{audio_id}/analysis"
+    suno_fake.analysis = SunoAnalysis(status="complete")
+
+    response = await client.post(f"{path}/imports/suno", headers=bearer(song.user.id))
+
+    assert (response.status_code, response.json()["error"]) == (
+        422,
+        "suno_analysis_unavailable",
+    )
+    assert (await client.get(path, headers=bearer(song.user.id))).status_code == 404
+    async with hold_world.factory() as session:
+        audio = await StudioTrackAudioRepository(session).get(
+            audio_id, user_id=song.user.id, product_id=PRODUCT
+        )
+        assert audio is not None
+        assert (
+            await session.scalar(
+                select(LibraryAudioAnalysis.id).where(
+                    LibraryAudioAnalysis.upload_id == audio.asset_id
+                )
+            )
+            is None
+        )
+
+
+async def test_unusable_import_does_not_replace_an_existing_analysis(
+    hold_world: HoldWorld,
+    song: Song,
+    client: AsyncTestClient[Litestar],
+    suno_fake: FakeSunoClient,
+) -> None:
+    from src.db.repositories.studio_track_audio import StudioTrackAudioRepository
+
+    audio_id = await _suno_audio(hold_world, song.user)
+    path = f"/v1/studio/audio/{audio_id}/analysis"
+    headers = bearer(song.user.id)
+    suno_fake.analysis = SunoAnalysis(
+        status="complete",
+        beats=(SunoBeat(0.1, 1),),
+    )
+    stored = await client.post(f"{path}/imports/suno", headers=headers)
+    assert stored.status_code == 201, stored.text
+    async with hold_world.factory() as session:
+        audio = await StudioTrackAudioRepository(session).get(
+            audio_id, user_id=song.user.id, product_id=PRODUCT
+        )
+        assert audio is not None
+        original = (
+            await session.execute(
+                select(LibraryAudioAnalysis.id, text("xmin::text")).where(
+                    LibraryAudioAnalysis.upload_id == audio.asset_id
+                )
+            )
+        ).one()
+
+    suno_fake.analysis = SunoAnalysis(status="complete")
+    unavailable = await client.post(f"{path}/imports/suno", headers=headers)
+
+    assert (unavailable.status_code, unavailable.json()["error"]) == (
+        422,
+        "suno_analysis_unavailable",
+    )
+    assert (await client.get(path, headers=headers)).json() == stored.json()
+    async with hold_world.factory() as session:
+        assert (
+            await session.execute(
+                select(LibraryAudioAnalysis.id, text("xmin::text")).where(
+                    LibraryAudioAnalysis.upload_id == audio.asset_id
+                )
+            )
+        ).one() == original
+
+
+async def test_processing_analysis_with_only_dropped_beats_stays_processing(
+    hold_world: HoldWorld,
+    song: Song,
+    client: AsyncTestClient[Litestar],
+    suno_fake: FakeSunoClient,
+) -> None:
+    audio_id = await _suno_audio(hold_world, song.user)
+    path = f"/v1/studio/audio/{audio_id}/analysis"
+    suno_fake.analysis = SunoAnalysis(
+        status="processing",
+        beats=(SunoBeat(61.0, 1),),
+    )
+
+    response = await client.post(f"{path}/imports/suno", headers=bearer(song.user.id))
+
+    assert (response.status_code, response.json()["error"], response.headers["Retry-After"]) == (
+        409,
+        "suno_analysis_processing",
+        "30",
+    )
+    assert (await client.get(path, headers=bearer(song.user.id))).status_code == 404
+
+
+async def test_complete_analysis_with_only_dropped_beats_is_unavailable(
+    hold_world: HoldWorld,
+    song: Song,
+    client: AsyncTestClient[Litestar],
+    suno_fake: FakeSunoClient,
+) -> None:
+    audio_id = await _suno_audio(hold_world, song.user)
+    path = f"/v1/studio/audio/{audio_id}/analysis"
+    suno_fake.analysis = SunoAnalysis(
+        status="complete",
+        duration_s=60.0,
+        beats=(SunoBeat(61.0, 1),),
+    )
+
+    response = await client.post(f"{path}/imports/suno", headers=bearer(song.user.id))
+
+    assert (response.status_code, response.json()["error"]) == (
+        422,
+        "suno_analysis_unavailable",
+    )
+    assert (await client.get(path, headers=bearer(song.user.id))).status_code == 404
+
+
 async def test_analysis_network_call_has_no_request_transaction(
     hold_world: HoldWorld,
     song: Song,

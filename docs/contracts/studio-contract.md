@@ -1884,7 +1884,7 @@ with `partial: false`.
 | `analysis_not_found` | 404 | No cached analysis for this audio |
 | `audio_not_from_suno` | 409 | The audio version has no Suno source |
 | `suno_analysis_processing` | 409 | Suno has neither part ready yet. Retry after 30 seconds |
-| `suno_analysis_unavailable` | 422 | Suno has no analysis for this song |
+| `suno_analysis_unavailable` | 422 | Suno has no analysis, or it finished without usable beats or sections |
 | `suno_analysis_mismatch` | 422 | Suno reports a duration more than 1 s from the file's. Nothing is stored |
 
 Shared Suno errors and retry headers are as in §17.

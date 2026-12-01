@@ -145,7 +145,7 @@ class SunoAnalysisImportService:
             AudioVersionNotFound: The audio version is not the caller's, or was deleted meanwhile.
             AudioNotFromSuno: The audio version has no Suno song.
             SunoAnalysisProcessing: Neither beats nor sections are ready yet.
-            SunoAnalysisUnavailable: Suno has no analysis for the song.
+            SunoAnalysisUnavailable: Suno has no usable beats or sections for the song.
             SunoAnalysisMismatch: Suno's duration is more than 1 s from the file's.
         """
         audio = await self._audio.get(audio_id, user_id=user_id, product_id=product_id)
@@ -173,6 +173,10 @@ class SunoAnalysisImportService:
             raise SunoAnalysisMismatch
 
         content = normalize_analysis(analysis, audio.duration_ms)
+        if not content.beats and not content.sections:
+            if analysis.status == "processing":
+                raise SunoAnalysisProcessing
+            raise SunoAnalysisUnavailable
         # The file and its source are immutable. Lock the audio to keep its hold alive while
         # saving, or return 404 if the caller deleted it during the fetch.
         if await self._audio.lock(audio_id, user_id=user_id, product_id=product_id) is None:
