@@ -1,13 +1,11 @@
 """Litestar application factory and configuration."""
 
-import re
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Any
 
 import structlog
 from litestar import Litestar, Request, Response, Router
-from litestar.config.cors import CORSConfig
 from litestar.datastructures import UploadFile
 from litestar.exceptions import HTTPException
 from litestar.middleware import DefineMiddleware
@@ -25,6 +23,7 @@ from litestar.status_codes import (
     HTTP_500_INTERNAL_SERVER_ERROR,
 )
 
+from src.api.cors import build_cors_config
 from src.api.dependencies.common import (
     dependencies,
     get_legal_registry,
@@ -117,7 +116,6 @@ from src.api.services.unified_jobs import JobInProgressError
 from src.core.config import Settings, get_settings
 from src.core.external_providers import ExternalProviderError
 from src.core.logging import configure_logging
-from src.core.product_registry import PRODUCT_REGISTRY
 from src.studio.errors import StudioError
 
 logger = structlog.get_logger(__name__)
@@ -595,28 +593,7 @@ def create_app() -> Litestar:
     settings = get_settings()
     configure_logging(settings)
 
-    # CORS — derive allowed origins from the product registry so we never
-    # hard-code brand strings here. Wildcard is invalid with credentials.
-    _domains = sorted({d for pc in PRODUCT_REGISTRY.values() for d in pc.domains})
-    _escaped = "|".join(re.escape(d) for d in _domains)
-    if settings.debug:
-        _origin_regex = rf"^(https://([a-z0-9-]+\.)?({_escaped})|http://localhost(:\d+)?)$"
-    else:
-        _origin_regex = rf"^https://([a-z0-9-]+\.)?({_escaped})$"
-
-    cors_config = CORSConfig(
-        allow_origins=[],  # must be empty — origin matching is done by allow_origin_regex
-        allow_origin_regex=_origin_regex,
-        allow_credentials=True,
-        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=[
-            "Authorization",
-            "Content-Type",
-            "X-Product-Id",
-            "Idempotency-Key",
-            "X-Request-Id",
-        ],
-    )
+    cors_config = build_cors_config(debug=settings.debug)
 
     # OpenAPI documentation — off by default; see Settings.enable_docs.
     openapi_config = _build_openapi_config(settings) if settings.enable_docs else None

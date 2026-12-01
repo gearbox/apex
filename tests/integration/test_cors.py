@@ -7,14 +7,12 @@ origin is ever emitted (which would invalidate credentials).
 
 from __future__ import annotations
 
-import re
-
 import pytest
 from litestar import Litestar, get
-from litestar.config.cors import CORSConfig
 from litestar.testing import TestClient
 
-from src.core.product_registry import PRODUCT_REGISTRY, SYNTHARA_CONFIG, VEX_CONFIG
+from src.api.cors import build_cors_config
+from src.core.product_registry import SYNTHARA_CONFIG, VEX_CONFIG
 
 # Derived from the real registry rather than hardcoded, so this file never
 # needs to spell out the product's actual domain.
@@ -26,35 +24,12 @@ _SYNTHARA_DOMAIN = next(iter(SYNTHARA_CONFIG.domains))
 # ---------------------------------------------------------------------------
 
 
-def _build_cors_config(debug: bool = False) -> CORSConfig:
-    """Mirror the logic in src/api/app.py create_app()."""
-    domains = sorted({d for pc in PRODUCT_REGISTRY.values() for d in pc.domains})
-    escaped = "|".join(re.escape(d) for d in domains)
-    if debug:
-        origin_regex = rf"^(https://([a-z0-9-]+\.)?({escaped})|http://localhost(:\d+)?)$"
-    else:
-        origin_regex = rf"^https://([a-z0-9-]+\.)?({escaped})$"
-    return CORSConfig(
-        allow_origins=[],  # must be empty — origin matching is done by allow_origin_regex
-        allow_origin_regex=origin_regex,
-        allow_credentials=True,
-        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=[
-            "Authorization",
-            "Content-Type",
-            "X-Product-Id",
-            "Idempotency-Key",
-            "X-Request-Id",
-        ],
-    )
-
-
 def _make_app(debug: bool = False) -> Litestar:
     @get("/test")
     async def dummy() -> dict[str, str]:
         return {"ok": "1"}
 
-    return Litestar(route_handlers=[dummy], cors_config=_build_cors_config(debug))
+    return Litestar(route_handlers=[dummy], cors_config=build_cors_config(debug=debug))
 
 
 # ---------------------------------------------------------------------------

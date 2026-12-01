@@ -67,6 +67,7 @@ The backend serves two distinct products from the same codebase:
 ├── src/
 │   ├── api/
 │   │   ├── app.py              # Litestar app factory (create_app)
+│   │   ├── cors.py             # CORS policy (origins, allowed and exposed headers); create_app and tests share it
 │   │   ├── dependencies/       # DI providers
 │   │   │   ├── common.py       # Singleton lifecycle + service container
 │   │   │   └── auth.py         # Auth dependencies (user_id, admin_user)

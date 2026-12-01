@@ -12,6 +12,7 @@ from src.api.middleware.rate_limit import (
     init_rate_limiter,
 )
 from src.core.config import Settings
+from src.core.product_registry import VEX_CONFIG
 
 # Default headers to satisfy ProductMiddleware in unit tests
 _PRODUCT_HEADERS = {"X-Product-Id": "vex"}
@@ -206,6 +207,34 @@ async def test_rate_limit_headers_on_429(override_limiter_defaults: None) -> Non
         assert body["error"] == "rate_limited"
         assert body["status_code"] == HTTP_429_TOO_MANY_REQUESTS
         assert "retry_after" in body["detail"]
+
+
+@pytest.mark.asyncio
+async def test_cross_origin_responses_expose_the_rate_limit_headers(
+    override_limiter_defaults: None,  # noqa: ARG001
+) -> None:
+    """A 429 made by the middleware and an allowed response both name Retry-After and the
+    X-RateLimit-* headers in Access-Control-Expose-Headers, or browser JavaScript on the app's
+    origin reads them as missing."""
+    origin = f"https://{next(iter(VEX_CONFIG.domains))}"
+    headers = {**_PRODUCT_HEADERS, "Origin": origin}
+    required = {"retry-after", "x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset"}
+
+    def exposed(value: str | None) -> set[str]:
+        return {header.strip().lower() for header in (value or "").split(",") if header.strip()}
+
+    async with AsyncTestClient(app=application) as client:
+        first = await client.post("/v1/auth/register", json={}, headers=headers)
+        assert first.status_code != HTTP_429_TOO_MANY_REQUESTS
+        assert "x-ratelimit-remaining" in first.headers
+        assert required <= exposed(first.headers.get("access-control-expose-headers"))
+        for _ in range(4):
+            await client.post("/v1/auth/register", json={}, headers=headers)
+        last_response = await client.post("/v1/auth/register", json={}, headers=headers)
+    assert last_response.status_code == HTTP_429_TOO_MANY_REQUESTS
+    assert "retry-after" in last_response.headers
+    assert last_response.headers["access-control-allow-origin"] == origin
+    assert required <= exposed(last_response.headers.get("access-control-expose-headers"))
 
 
 @pytest.mark.asyncio

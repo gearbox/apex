@@ -1,8 +1,13 @@
 # Backend API Reference — Apex REST API
 
-> _Last updated: 2026-12-01 — **OpenAPI documents every success.**_ Suno authorize, import and keep
-> responses now have named schemas (`SunoAuthorizeOut`, `SunoSongImportOut`); Suno timing imports
-> use `SunoTimelineImportOut`. OpenAPI now documents every replay or alternate success for
+> _Last updated: 2026-12-01 — **CORS exposes `Retry-After` and `X-RateLimit-*`.**_ Browsers can read
+> these headers cross-origin. No status, body, or header value changed; the frontend's `429`
+> handling and Suno waits now use the server's values from now on.
+
+> _Prior (2026-12-01) — **OpenAPI documents every success.**_ Suno authorize, import and keep
+> responses now have named schemas (`SunoAuthorizeOut`, `SunoSongImportOut`); the Suno timing
+> import (already `SunoTimelineImportOut`) also documents its `200` replay. OpenAPI now documents
+> every replay or alternate success for
 > `POST /v1/integrations/suno/authorize`, `POST /v1/studio/tracks/{id}/imports/suno-song`,
 > `POST /v1/studio/suno-songs/{id}/keep`, `POST /v1/studio/audio/{id}/timelines/imports/suno`,
 > `POST /v1/studio/tracks/{id}/suno-generations`, `POST /v1/studio/tracks/{id}/runs`,
@@ -426,7 +431,12 @@ JWT tokens embed a `product_id` claim. Tokens issued for one product are rejecte
 
 - **Local dev:** `http://localhost:8000`
 - **Production:** Determined by `Origin`/`Host` header per-product (no single base URL)
-- **CORS:** Backend allows `*` origins in dev; tighten for production
+- **CORS:** The product registry's domains and their subdomains are allowed over `https`; in
+  `DEBUG`, `http://localhost:<port>` is also allowed. Credentials are allowed. The request headers
+  `Authorization`, `Content-Type`, `X-Product-Id`, `Idempotency-Key`, and `X-Request-Id` are
+  allowed. Browser JavaScript may read `Retry-After`, `X-RateLimit-Limit`,
+  `X-RateLimit-Remaining`, and `X-RateLimit-Reset` on cross-origin responses. The policy lives in
+  `src/api/cors.py`.
 
 ---
 
