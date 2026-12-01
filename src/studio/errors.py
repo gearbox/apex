@@ -31,6 +31,7 @@ __all__ = [
     "AudioHasTimelines",
     "AudioInUseByRun",
     "AudioNotFromSuno",
+    "AudioTooShortForStoryboard",
     "AudioVersionIsCurrent",
     "AudioVersionLimitReached",
     "AudioVersionNotFound",
@@ -916,6 +917,15 @@ class AudioHasNoTimeline(StudioError):
     code = "audio_has_no_timeline"
     status_code = 409
     message = "The audio version has no current timeline."
+
+
+class AudioTooShortForStoryboard(StudioError):
+    code = "audio_too_short_for_storyboard"
+    status_code = 409
+    message = "The audio is too short for a storyboard shot."
+
+    def __init__(self, min_ms: int) -> None:
+        super().__init__({"min_ms": min_ms})
 
 
 class TrackHasNoAudio(StudioError):

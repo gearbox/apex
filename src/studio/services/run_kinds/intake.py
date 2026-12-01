@@ -25,9 +25,10 @@ from src.db.repositories.studio import (
 )
 from src.db.repositories.studio_cast import StudioCastMemberRepository
 from src.db.repositories.studio_track_audio import StudioTrackAudioRepository
-from src.studio.constraints import MEMORY_CONTEXT_BUDGET
+from src.studio.constraints import MEMORY_CONTEXT_BUDGET, STORYBOARD_SHOT_MIN_MS
 from src.studio.errors import (
     AudioHasNoTimeline,
+    AudioTooShortForStoryboard,
     AudioVersionNotFound,
     CastMemberNotFound,
     DocumentIssue,
@@ -290,6 +291,8 @@ class StoryboardIntake:
             )
             if audio is None:
                 raise AudioVersionNotFound
+        if audio.duration_ms < STORYBOARD_SHOT_MIN_MS:
+            raise AudioTooShortForStoryboard(STORYBOARD_SHOT_MIN_MS)
         timeline_id = request.timeline_id or audio.current_timeline_id
         if timeline_id is None:
             raise AudioHasNoTimeline

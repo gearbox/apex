@@ -78,6 +78,7 @@ CASES: list[tuple[Callable[[], Exception], int, str]] = [
     (lambda: e.CastLimitReached("references", 12), 409, "cast_limit_reached"),
     (lambda: e.CastMemberInUse(2), 409, "cast_member_in_use"),
     (e.AudioVersionNotFound, 404, "audio_version_not_found"),
+    (lambda: e.AudioTooShortForStoryboard(500), 409, "audio_too_short_for_storyboard"),
     (e.VersionNotFound, 404, "version_not_found"),
     (lambda: e.VersionKindMismatch("plan_version_id", "plan"), 422, "version_kind_mismatch"),
     (lambda: e.AudioVersionLimitReached(20), 409, "audio_version_limit_reached"),
@@ -201,6 +202,8 @@ def test_detail_carries_issues_and_counts() -> None:
         assert client.get("/boom").json()["detail"] == {"count": 2}
     with _client(lambda: e.SunoVocalsOnInstrumental("vocal_gender")) as client:
         assert client.get("/boom").json()["detail"] == {"field": "vocal_gender"}
+    with _client(lambda: e.AudioTooShortForStoryboard(500)) as client:
+        assert client.get("/boom").json()["detail"] == {"min_ms": 500}
     for factory in (e.TimelineNotFound, e.TimelineIsCurrent, e.TimelineHasChildren):
         with _client(factory) as client:
             assert client.get("/boom").json()["detail"] is None

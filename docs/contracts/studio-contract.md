@@ -1981,7 +1981,13 @@ An empty array selects no cast. A listed id that is not one of your cast members
 `422 document_invalid` (`cast_member_ids[i]`, `cast_member_not_found`), and a member named a
 second time is `duplicate_cast` at that position. Intake checks the audio, complete timeline, linked plan and
 optional lyrics, cast and memory pins before reserving a token. Missing default audio or timeline
-returns `409 track_has_no_audio` or `409 audio_has_no_timeline`.
+returns `409 track_has_no_audio` or `409 audio_has_no_timeline`. Audio shorter than 500 ms returns
+`409 audio_too_short_for_storyboard` with `detail.min_ms: 500`, before a run row or reservation is
+created.
+
+| Error | Status | Condition |
+|---|---|---|
+| `audio_too_short_for_storyboard` | 409 | Audio is shorter than the 500 ms minimum shot. `detail.min_ms` is 500 |
 
 The director sees the song plan, timed lyrics, available audio analysis, artist, concept,
 selected memories and cast text (names, descriptions, appearance notes, look names and reference

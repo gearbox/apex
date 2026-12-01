@@ -39,6 +39,7 @@ from src.studio.director.drafts import CastDraft, SceneDraft, ShotDraft, Storybo
 from src.studio.errors import (
     AudioHasNoTimeline,
     AudioInUseByRun,
+    AudioTooShortForStoryboard,
     DocumentIssue,
     StoryboardHasChildren,
     StoryboardIsCurrent,
@@ -1181,6 +1182,49 @@ async def test_director_intake_refuses_bad_inputs_before_reserving(
                 audio_version_id=song.audio_id,
             ),
         )
+    assert await run_world.count_runs(actor) == 0
+    assert await run_world.balance(actor) == 10
+
+
+async def test_director_intake_refuses_audio_shorter_than_one_shot_before_reserving(
+    run_world: RunWorld,
+    hold_world: HoldWorld,
+) -> None:
+    from src.studio.timeline import LineSpan, SectionSpan, TimelineDocument
+
+    actor = await run_world.add_actor(artist=True)
+    async with run_world.factory() as session:
+        user = await session.get(User, actor.user_id)
+    assert user is not None
+    song = await committed_song(hold_world, user, duration_ms=300)
+    timeline_document = TimelineDocument(
+        sections=(
+            SectionSpan(section_id=song.verse, start_ms=0, end_ms=100),
+            SectionSpan(section_id=song.chorus, start_ms=100, end_ms=200),
+            SectionSpan(section_id=song.solo, start_ms=200, end_ms=300),
+        ),
+        lines=(
+            LineSpan(section_id=song.verse, line_index=0, start_ms=1, end_ms=20),
+            LineSpan(section_id=song.verse, line_index=1, start_ms=21, end_ms=40),
+            LineSpan(section_id=song.chorus, line_index=0, start_ms=101, end_ms=120),
+            LineSpan(section_id=song.chorus, line_index=1, start_ms=121, end_ms=140),
+        ),
+    )
+    timeline, _ = await create_timeline(hold_world, song, timeline_document, make_current=True)
+    assert timeline.is_complete
+
+    with pytest.raises(AudioTooShortForStoryboard) as error:
+        await run_world.submit(
+            actor,
+            song.track_id,
+            request=StoryboardRunRequest(
+                brief="Storyboard",
+                audio_version_id=song.audio_id,
+                timeline_id=timeline.id,
+            ),
+        )
+
+    assert (error.value.status_code, error.value.detail) == (409, {"min_ms": 500})
     assert await run_world.count_runs(actor) == 0
     assert await run_world.balance(actor) == 10
 
