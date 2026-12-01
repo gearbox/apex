@@ -24,7 +24,7 @@ from src.api.services.pricing import PricingService
 from src.api.services.studio_takes.events import StudioTakeEvents
 from src.api.services.studio_takes.request import StudioTakeService
 from src.core.config import Settings
-from src.core.enums import JobStatus, StudioStoryboardOrigin
+from src.core.enums import JobStatus, StudioStoryboardOrigin, VideoResolution
 from src.core.uid import new_id
 from src.db.models.billing import PricingRule, TokenAccount, TokenTransaction
 from src.db.models.storage import GenerationJob
@@ -50,6 +50,8 @@ if TYPE_CHECKING:
 __all__ = [
     "PRODUCT",
     "SHOT_LENGTHS_MS",
+    "FakeWanProvider",
+    "SubmitterRig",
     "TakeWorld",
     "make_settings",
     "seed_wan_pricing",
@@ -73,6 +75,11 @@ def make_settings(**overrides: Any) -> Settings:
 async def seed_wan_pricing(factory: async_sessionmaker[AsyncSession], *, created_by: UUID) -> None:
     """Per-second rules for Wan's t2v and r2v at every resolution (removed by ``TakeWorld``)."""
     async with factory() as session, session.begin():
+        if (
+            await session.scalar(select(PricingRule.id).where(PricingRule.notes == PRICE_NOTE))
+            is not None
+        ):
+            return  # another world of this test already seeded them
         for generation_type in ("t2v", "r2v"):
             for resolution, step in (("480p", 0), ("720p", 1), ("1080p", 3)):
                 session.add(
@@ -408,3 +415,198 @@ class TakeWorld:
                 .execution_options(populate_existing=True)
             )
             return refreshed.scalar_one(), output
+
+
+# -- the submitter: a fake Wan provider behind the real GenerationService ---------------------------
+
+
+class FakeWanProvider:
+    """Stands in for ``WanGenerationProvider``: writes the job and the reservation like it does.
+
+    ``behaviour`` decides what a send does: ``"ok"`` (accept), ``"throttle"`` (the provider's own
+    ``RATE_LIMITED``), ``"invalid"`` (an ``INVALID_REQUEST``), ``"crash_after_accept"`` (the job and
+    the debit are written, then the provider raises - what a failure after Wan accepted the task
+    looks like to the orchestrator), ``"boom"`` (an unexpected error before anything is written).
+    """
+
+    supports_image_sizing = False
+
+    def __init__(self) -> None:
+        self.behaviour = "ok"
+        self.requests: list[Any] = []
+        self.sources: list[list[tuple[str, UUID]]] = []
+
+    def validate(self, request: Any) -> None:  # noqa: ARG002
+        return None
+
+    async def refresh_job(self, session: Any, job: Any) -> None:  # noqa: ARG002
+        return None
+
+    async def submit(
+        self,
+        request: Any,
+        *,
+        user_id: UUID,
+        session: AsyncSession,
+        billing_service: BillingService,
+        account_id: UUID,
+        token_cost: int,
+        product_id: str,
+        source_media: Any = (),
+        **_: object,
+    ) -> Any:
+        from src.api.services.generation.base import ProviderSubmitResult
+        from src.api.services.generation.provider_failures import (
+            ProviderFailure,
+            ProviderFailureKind,
+            ProviderSubmissionFailedError,
+        )
+        from src.core.enums import Provider
+        from src.db.repositories.job import JobRepository
+
+        self.requests.append(request)
+        self.sources.append([(s.ref.source.value, s.ref.asset_id) for s in source_media])
+        if self.behaviour == "boom":
+            raise RuntimeError("the provider exploded")
+        job_id = new_id()
+        job = await JobRepository(session).create(
+            id=job_id,
+            user_id=user_id,
+            name="Take",
+            prompt=request.prompt,
+            generation_type=request.generation_type,
+            status=JobStatus.QUEUED,
+            provider=Provider.ALIBABA,
+            model=request.model.value,
+            aspect_ratio=request.aspect_ratio.value if request.aspect_ratio else None,
+            product_id=product_id,
+        )
+        reserve = await billing_service.check_and_reserve(
+            account_id,
+            token_cost,
+            job_id,
+            metadata={"type": "generation", "provider": "alibaba"},
+            description="Generation charge",
+            session=session,
+            product_id=product_id,
+        )
+        job.token_cost = token_cost
+        job.debit_transaction_id = reserve.txn.id
+        await session.flush()
+        if self.behaviour == "crash_after_accept":
+            raise RuntimeError("the connection dropped after the task was accepted")
+        if self.behaviour in ("throttle", "invalid"):
+            kind = (
+                ProviderFailureKind.RATE_LIMITED
+                if self.behaviour == "throttle"
+                else ProviderFailureKind.INVALID_REQUEST
+            )
+            raise ProviderSubmissionFailedError(
+                failure=ProviderFailure(
+                    kind=kind, provider=Provider.ALIBABA, sanitized_message="refused"
+                ),
+                job_id=job_id,
+                balance_event=reserve.event,
+            )
+        return ProviderSubmitResult(
+            job=job,
+            balance_after=reserve.txn.balance_after,
+            receipt_held=False,
+            balance_event=reserve.event,
+        )
+
+
+@dataclass
+class SubmitterRig:
+    """The real ``GenerationService`` over a fake Wan provider, and a submitter on top of it."""
+
+    world: TakeWorld
+    provider: FakeWanProvider
+    generation: Any
+    submitter: Any
+
+    @classmethod
+    async def create(cls, world: TakeWorld) -> SubmitterRig:
+        from src.api.services.generation.rate_limiter import ModelRateLimiter
+        from src.api.services.generation.service import GenerationService
+        from src.api.services.studio_takes.submitter import StudioTakeSubmitter
+        from src.core.enums import Provider
+
+        provider = FakeWanProvider()
+        async with world.sessions()() as session, session.begin():
+            await session.execute(
+                text(
+                    "UPDATE generation_models SET is_enabled = true WHERE model_key = 'wan3.0-video'"
+                )
+            )
+        generation = GenerationService(
+            providers={Provider.ALIBABA: provider},  # type: ignore[dict-item]
+            billing_service=BillingService(),
+            pricing_service=PricingService(),
+            rate_limiter=ModelRateLimiter(),
+            event_bus=world.bus,  # type: ignore[arg-type]
+            retention_days=7,
+        )
+        submitter = StudioTakeSubmitter(
+            sessions=world.sessions(),
+            generation=generation,
+            events=StudioTakeEvents(world.bus),  # type: ignore[arg-type]
+            settings=world.settings,
+        )
+        return cls(world, provider, generation, submitter)
+
+    def with_settings(self, **overrides: Any) -> None:
+        """Rebuild the submitter on settings with ``overrides`` (the world's too)."""
+        from src.api.services.studio_takes.submitter import StudioTakeSubmitter
+
+        self.world.settings = make_settings(**overrides)
+        self.submitter = StudioTakeSubmitter(
+            sessions=self.world.sessions(),
+            generation=self.generation,
+            events=StudioTakeEvents(self.world.bus),  # type: ignore[arg-type]
+            settings=self.world.settings,
+        )
+
+    async def close(self) -> None:
+        async with self.world.sessions()() as session, session.begin():
+            await session.execute(
+                text(
+                    "UPDATE generation_models SET is_enabled = false WHERE model_key = 'wan3.0-video'"
+                )
+            )
+
+    async def queue(self, world: TakeWorld | None = None, *shots: UUID) -> list[StudioShotTake]:
+        """Queue takes through the real request path (``shots`` empty: every missing shot)."""
+        from src.api.schemas.studio_takes import TakeCreate
+
+        world = world or self.world
+        scope = "shots" if shots else "missing"
+        async with world.sessions()() as session:
+            service = world.service(session)
+            quote = await service.quote(
+                world.storyboard_id,
+                scope=scope,
+                shot_ids=shots,
+                resolution=VideoResolution.RES_720P,
+                user_id=world.user_id,
+                product_id=PRODUCT,
+            )
+            write = await service.render(
+                world.storyboard_id,
+                TakeCreate(scope=scope, shot_ids=shots, expected_tokens=quote.total_tokens),  # type: ignore[arg-type]
+                idempotency_key=f"rig-{uuid4().hex}",
+                user_id=world.user_id,
+                product_id=PRODUCT,
+            )
+            await session.commit()
+        return list(write.rows)
+
+    async def rows(self, world: TakeWorld | None = None) -> dict[UUID, StudioShotTake]:
+        world = world or self.world
+        async with world.sessions()() as session:
+            rows = await session.execute(
+                select(StudioShotTake)
+                .where(StudioShotTake.user_id == world.user_id)
+                .execution_options(populate_existing=True)
+            )
+            return {row.id: row for row in rows.scalars().all()}
