@@ -134,8 +134,8 @@ services:
       STUDIO_CHAT_ENABLED: ${STUDIO_CHAT_ENABLED:-false}
       LLM_MODELS: ${LLM_MODELS:-}
       LLM_DEFAULT_MODEL: ${LLM_DEFAULT_MODEL:-grok}
-      # Planner runs: set STUDIO_LLM_MODEL_BY_KIND={"plan":"qwen"} in the env file / stack
-      # environment (the templates do); unset, every run kind uses LLM_DEFAULT_MODEL.
+      # Structured planner runs: set STUDIO_LLM_MODEL_BY_KIND in the env file / stack environment
+      # (the templates route all run kinds to qwen); unset, every run kind uses LLM_DEFAULT_MODEL.
       STUDIO_LLM_MODEL_BY_KIND: ${STUDIO_LLM_MODEL_BY_KIND:-}
       # Artist chat: grok by default; set STUDIO_CHAT_MODEL=qwen to switch (both stream).
       STUDIO_CHAT_MODEL: ${STUDIO_CHAT_MODEL:-grok}

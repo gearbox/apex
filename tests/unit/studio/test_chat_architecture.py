@@ -120,6 +120,7 @@ _ALLOWED_FIELDS = frozenset(
         "truncated",
         "duration_ms",
         "status_code",
+        "failure",  # the LLM adapter's closed failure label (read_timeout, transport, http_<n>)
         "finish_reason",
         "delivered",
         "attempt",

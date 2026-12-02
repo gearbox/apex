@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -365,10 +366,10 @@ class TestRetry:
             httpx.Response(429),
             httpx.Response(500),
             httpx.Response(503),
-            httpx.ReadTimeout("slow"),
+            httpx.ConnectTimeout("no route"),
             httpx.ConnectError("down"),
         ],
-        ids=["429", "500", "503", "timeout", "connect"],
+        ids=["429", "500", "503", "connect-timeout", "connect"],
     )
     async def test_one_retry_then_success(self, first: httpx.Response | Exception) -> None:
         rec = Recorder(first, ok())
@@ -392,7 +393,7 @@ class TestRetry:
         with pytest.raises(LlmUnavailable, match=r"http_502"):
             await _adapter(rec).complete(MESSAGES, schema=PlanDraft, schema_name="x")
 
-        rec = Recorder(httpx.Response(502), httpx.ReadTimeout("slow"))
+        rec = Recorder(httpx.Response(502), httpx.ConnectError("down"))
         with pytest.raises(LlmUnavailable, match=r"transport"):
             await _adapter(rec).complete(MESSAGES, schema=PlanDraft, schema_name="x")
 
@@ -403,10 +404,19 @@ class TestRetry:
             await _adapter(rec, sleeps=sleeps).complete(MESSAGES, schema=PlanDraft, schema_name="x")
         assert len(sleeps) == 1  # between the two attempts only
 
-    async def test_a_timeout_twice_is_unavailable(self) -> None:
-        rec = Recorder(httpx.ReadTimeout("a"), httpx.ReadTimeout("b"))
-        with pytest.raises(LlmUnavailable):
+    async def test_a_read_timeout_is_final(self) -> None:
+        sleeps: list[float] = []
+        rec = Recorder(httpx.ReadTimeout("slow"), ok())
+        with pytest.raises(LlmUnavailable, match=r"read_timeout"):
+            await _adapter(rec, sleeps=sleeps).complete(MESSAGES, schema=PlanDraft, schema_name="x")
+        assert len(rec.requests) == 1
+        assert sleeps == []
+
+    async def test_a_read_timeout_on_the_retry_is_final_too(self) -> None:
+        rec = Recorder(httpx.Response(503), httpx.ReadTimeout("slow"))
+        with pytest.raises(LlmUnavailable, match=r"read_timeout"):
             await _adapter(rec).complete(MESSAGES, schema=PlanDraft, schema_name="x")
+        assert len(rec.requests) == 2
 
     async def test_retry_after_is_honoured_and_capped(self) -> None:
         sleeps: list[float] = []
@@ -428,7 +438,25 @@ class TestRetry:
 
 
 class TestLogging:
-    async def test_a_call_logs_only_metadata(self) -> None:
+    @pytest.mark.parametrize(
+        ("script", "failure"),
+        [
+            ((httpx.ReadTimeout("slow"),), "read_timeout"),
+            ((httpx.ConnectError("down"), httpx.ConnectError("down")), "transport"),
+            ((httpx.Response(503), httpx.Response(503)), "http_503"),
+        ],
+        ids=["read-timeout", "transport", "http-503"],
+    )
+    async def test_a_failed_call_logs_why(
+        self, script: tuple[httpx.Response | Exception, ...], failure: str
+    ) -> None:
+        rec = Recorder(*script)
+        with capture_logs() as logs, pytest.raises(LlmUnavailable):
+            await _adapter(rec).complete(MESSAGES, schema=PlanDraft, schema_name="x")
+        calls = [log for log in logs if log["event"] == "llm.call"]
+        assert calls[-1]["failure"] == failure
+
+    async def test_a_successful_call_logs_no_failure(self) -> None:
         rec = Recorder(ok())
         with capture_logs() as logs:
             await _adapter(rec).complete(
@@ -439,9 +467,40 @@ class TestLogging:
         entry = calls[0]
         assert entry["model_key"] == "test"
         assert entry["status_code"] == 200
+        assert entry["failure"] is None
         assert entry["prompt_tokens"] == 11
         assert entry["attempt"] == 1
         assert "duration_ms" in entry
         rendered = json.dumps(logs, default=str)
         assert LEAK not in rendered
         assert API_KEY not in rendered
+
+    async def test_a_call_cancelled_by_the_callers_deadline_is_logged(self) -> None:
+        entered = asyncio.Event()
+        requests: list[httpx.Request] = []
+
+        class WaitingTransport(httpx.AsyncBaseTransport):
+            async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+                requests.append(request)
+                entered.set()
+                await asyncio.Event().wait()
+                raise AssertionError("the waiting request should be cancelled")
+
+        async with httpx.AsyncClient(transport=WaitingTransport()) as client:
+            adapter = OpenAICompatibleLlmAdapter(
+                _entry(), SecretStr(API_KEY), client, model_key="test"
+            )
+            with capture_logs() as logs:
+                task = asyncio.create_task(
+                    adapter.complete(MESSAGES, schema=PlanDraft, schema_name="x")
+                )
+                await asyncio.wait_for(entered.wait(), timeout=1)
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+
+        calls = [log for log in logs if log["event"] == "llm.call"]
+        assert len(calls) == 1
+        assert calls[0]["failure"] == "cancelled"
+        assert calls[0]["status_code"] is None
+        assert len(requests) == 1
