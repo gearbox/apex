@@ -85,8 +85,9 @@ async def test_every_shot_is_listed_in_document_order_with_its_takes(take_world:
     assert by_id[first.id].status.value == "submitted"
     assert by_id[first.id].job_status == "completed"
     assert by_id[first.id].usable is True
-    assert by_id[first.id].output is not None
-    assert by_id[first.id].output.content_url.startswith("/v1/content/outputs/")
+    output = by_id[first.id].output
+    assert output is not None
+    assert output.content_url.startswith("/v1/content/outputs/")
     assert by_id[queued.id].status.value == "queued"
     assert by_id[queued.id].job_status is None
     assert by_id[queued.id].usable is False

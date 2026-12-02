@@ -425,7 +425,7 @@ def build_app(
     *,
     config: ProductConfig = VEX_CONFIG,
     extra_dependencies: Mapping[str, Provide] | None = None,
-    extra_exception_handlers: Mapping[type[Exception], Any] | None = None,
+    extra_exception_handlers: Mapping[int | type[Exception], Any] | None = None,
 ) -> Litestar:
     """The given controllers behind the real guards, handlers and per-request DI.
 

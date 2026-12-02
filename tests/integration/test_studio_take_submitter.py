@@ -452,8 +452,8 @@ async def test_an_unexpected_failure_ends_the_take_after_the_fifth_claim(
     for expected in range(1, MAX_ATTEMPTS + 1):
         await _due_now(take_world)
         await rig.submitter.tick()
-        row = (await rig.rows())[take.id]
-        assert row.attempts == expected
+        assert (await rig.rows())[take.id].attempts == expected
+    row = (await rig.rows())[take.id]
     assert (row.status, row.error_code) == ("failed", "internal_error")
     assert len(rig.provider.requests) == MAX_ATTEMPTS
 
