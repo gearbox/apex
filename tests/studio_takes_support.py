@@ -23,7 +23,6 @@ from src.api.services.library import LibraryService
 from src.api.services.pricing import PricingService
 from src.api.services.studio_takes.events import StudioTakeEvents
 from src.api.services.studio_takes.request import StudioTakeService
-from src.core.config import Settings
 from src.core.enums import JobStatus, StudioStoryboardOrigin, VideoResolution
 from src.core.uid import new_id
 from src.db.models.billing import PricingRule, TokenAccount, TokenTransaction
@@ -37,11 +36,13 @@ from tests.cast_support import cast_service, create_body, ref_in
 from tests.library_holds_support import make_holds, make_output
 from tests.studio_runs_support import RecordingBus
 from tests.timeline_support import committed_song, create_timeline
+from tests.unit.helpers import hermetic_settings
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
     from src.api.schemas.studio import CastMemberOut
+    from src.core.config import Settings
     from src.db.models.storage import GenerationOutput
     from src.db.models.user import User
     from tests.library_holds_support import HoldWorld
@@ -67,9 +68,7 @@ RULE_PER_SECOND = 3
 
 
 def make_settings(**overrides: Any) -> Settings:
-    return Settings(  # type: ignore[call-arg]
-        _env_file=None, jwt_secret_key="x" * 40, studio_enabled=True, **overrides
-    )
+    return hermetic_settings(jwt_secret_key="x" * 40, studio_enabled=True, **overrides)
 
 
 async def seed_wan_pricing(factory: async_sessionmaker[AsyncSession], *, created_by: UUID) -> None:
