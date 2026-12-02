@@ -9,7 +9,7 @@ A compose default must not contain JSON: older Compose releases (seen on 2.17; f
 as ``${VAR:-}`` and ``Settings`` reads a blank value as the field's default (``JsonFromEnv``).
 
 Deployment defaults keep the artist chat on ``grok`` (memory drafts follow the chat model).
-Plan runs go to ``qwen`` through ``STUDIO_LLM_MODEL_BY_KIND``, which the env templates set.
+Structured run kinds go to ``qwen`` through ``STUDIO_LLM_MODEL_BY_KIND``, which the env templates set.
 """
 
 from __future__ import annotations
@@ -232,11 +232,16 @@ def test_memory_draft_model_follows_the_chat_model() -> None:
 
 
 @pytest.mark.parametrize("template", _ENV_TEMPLATES, ids=lambda p: p.name)
-def test_env_templates_route_plan_to_qwen_and_chat_like_compose(template: Path) -> None:
+def test_env_templates_route_structured_runs_to_qwen_and_chat_like_compose(template: Path) -> None:
     compose = compose_defaults(_COMPOSE_FILES[0])
     values = _template_values(template)
 
-    assert json.loads(values["STUDIO_LLM_MODEL_BY_KIND"]) == {"plan": "qwen"}
+    assert json.loads(values["STUDIO_LLM_MODEL_BY_KIND"]) == {
+        "plan": "qwen",
+        "lyrics": "qwen",
+        "revise_lyrics": "qwen",
+        "storyboard": "qwen",
+    }
     assert "qwen" in json.loads(values["LLM_MODELS"])
     for name in ("STUDIO_CHAT_MODEL", "LLM_DEFAULT_MODEL"):
         assert values[name] == compose[name], name

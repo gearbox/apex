@@ -5,7 +5,7 @@ come from a registry entry, so adding a provider is configuration. Nothing here 
 vendor.
 
 Privacy: request and response **bodies are never logged** and never put in an exception; a call logs
-the registry key, status code, duration, token counts and the attempt number only.
+the registry key, status code, closed failure label, duration, token counts and the attempt number only.
 """
 
 from __future__ import annotations
@@ -47,7 +47,12 @@ __all__ = ["OpenAICompatibleLlmAdapter"]
 logger = structlog.get_logger(__name__)
 
 _MAX_ATTEMPTS: Final = 2
-"""One call plus one transport retry (timeout, connection error, 429, 5xx)."""
+"""One call plus one retry of a failure that is worth repeating (connection error, 429, 5xx).
+
+A **read timeout** is never repeated: the provider has the request and is still working on it,
+so a second attempt re-runs the same slow generation, is paid for again, and cannot finish inside
+a caller's deadline that the first attempt has already half spent.
+"""
 _DEFAULT_BACKOFF_SECONDS: Final = 0.5
 _MAX_RETRY_AFTER_SECONDS: Final = 10.0
 _JSON_OBJECT_INSTRUCTION: Final = "Return only a JSON object that matches this JSON Schema:"
@@ -355,13 +360,20 @@ class OpenAICompatibleLlmAdapter:
             response = await self._client.post(
                 self._url, json=body, headers=headers, timeout=self._entry.timeout_s
             )
+        except httpx.ReadTimeout:
+            self._log(None, started, attempt, usage=None, failure="read_timeout")
+            raise LlmUnavailable("LLM provider unavailable (read_timeout)") from None
         except (httpx.TimeoutException, httpx.TransportError):
-            self._log(None, started, attempt, usage=None)
+            self._log(None, started, attempt, usage=None, failure="transport")
             return _Retry("transport", _DEFAULT_BACKOFF_SECONDS)
+        except asyncio.CancelledError:
+            # The caller's deadline stopped this request mid-flight: still one request sent.
+            self._log(None, started, attempt, usage=None, failure="cancelled")
+            raise
         status = response.status_code
         if status == httpx.codes.OK:
             return self._payload(response, attempt, started)
-        self._log(status, started, attempt, usage=None)
+        self._log(status, started, attempt, usage=None, failure=f"http_{status}")
         if not _is_retryable(status):
             raise LlmRejected(status)
         retry_after = _retry_after(response)
@@ -413,12 +425,19 @@ class OpenAICompatibleLlmAdapter:
     # -- logging -----------------------------------------------------------------------------
 
     def _log(
-        self, status: int | None, started: float, attempt: int, usage: LlmUsage | None
+        self,
+        status: int | None,
+        started: float,
+        attempt: int,
+        usage: LlmUsage | None,
+        *,
+        failure: str | None = None,
     ) -> None:
         logger.info(
             "llm.call",
             model_key=self._model_key,
             status_code=status,
+            failure=failure,
             duration_ms=int((time.perf_counter() - started) * 1000),
             prompt_tokens=usage.prompt_tokens if usage else None,
             completion_tokens=usage.completion_tokens if usage else None,

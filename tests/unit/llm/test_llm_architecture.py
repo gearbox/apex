@@ -150,6 +150,7 @@ _LOG_FIELDS = frozenset(
     {
         "model_key",
         "status_code",
+        "failure",  # why a call failed: read_timeout / transport / http_<status> / cancelled
         "duration_ms",
         "prompt_tokens",
         "completion_tokens",
