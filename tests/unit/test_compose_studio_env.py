@@ -77,6 +77,17 @@ _SUNO_VARS = (
     "EXTERNAL_TOKEN_ACTIVE_KEY",
 )
 _STUDIO_VARS += _SUNO_VARS
+_TAKE_VARS = (
+    "STUDIO_TAKES_IN_FLIGHT_PER_USER",
+    "STUDIO_TAKES_QUEUED_PER_USER",
+    "STUDIO_TAKES_PER_SHOT",
+    "STUDIO_TAKE_SUBMIT_INTERVAL_SECONDS",
+    "STUDIO_TAKE_SUBMIT_BATCH",
+    "STUDIO_TAKE_WORKER_IN_PROCESS",
+    "STUDIO_TAKE_QUEUE_DEADLINE_SECONDS",
+    "STUDIO_TAKE_LEASE_SECONDS",
+)
+_STUDIO_VARS += _TAKE_VARS
 _JSON_VARS = (
     "LLM_MODELS",
     "STUDIO_LLM_MODEL_BY_KIND",
@@ -221,6 +232,32 @@ def test_every_suno_compose_default_is_the_settings_default(
     for name in _SUNO_VARS:
         field = name.lower()
         assert getattr(loaded, field) == getattr(expected, field), name
+
+
+@pytest.mark.parametrize("compose_path", _COMPOSE_FILES, ids=lambda p: p.name)
+def test_every_take_compose_default_is_the_settings_default(
+    compose_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The shot-take settings are forwarded with the code's own defaults, so a blank never wins."""
+    expected = hermetic_settings()
+    defaults = compose_defaults(compose_path)
+    for name in _TAKE_VARS:
+        monkeypatch.setenv(name, defaults[name].strip('"'))
+
+    loaded = hermetic_settings()
+
+    for name in _TAKE_VARS:
+        field = name.lower()
+        assert getattr(loaded, field) == getattr(expected, field), name
+
+
+@pytest.mark.parametrize("template", _ENV_TEMPLATES, ids=lambda p: p.name)
+def test_env_templates_that_name_the_take_settings_use_the_code_defaults(template: Path) -> None:
+    values = _template_values(template)
+    expected = hermetic_settings()
+    for name in _TAKE_VARS:
+        if name in values:
+            assert str(getattr(expected, name.lower())).lower() == values[name].lower(), name
 
 
 def test_memory_draft_model_follows_the_chat_model() -> None:

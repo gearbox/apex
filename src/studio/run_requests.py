@@ -11,7 +11,7 @@ pointers are now.
 
 from __future__ import annotations
 
-from typing import Annotated, cast
+from typing import Annotated, ClassVar, cast
 from uuid import UUID
 
 import msgspec
@@ -33,6 +33,8 @@ __all__ = [
     "ReviseTargets",
     "RunInputs",
     "RunRequest",
+    "ShotPromptRunInputs",
+    "ShotPromptRunRequest",
     "StoryboardRunInputs",
     "StoryboardRunRequest",
     "normalize_run_request",
@@ -123,7 +125,36 @@ class StoryboardRunRequest(
     auto_fill: bool = True
 
 
-RunRequest = PlanRunRequest | LyricsRunRequest | ReviseLyricsRunRequest | StoryboardRunRequest
+class ShotPromptRunRequest(
+    Struct, forbid_unknown_fields=True, kw_only=True, tag="shot_prompt", tag_field="kind"
+):
+    """Rewrite one shot's video prompt for a take (S4b-11).
+
+    The result is **text** (``Run.result_text``): the user sends it as a take's prompt with
+    ``prompt_source = "ai"``; nothing is saved by the run itself.
+    """
+
+    storyboard_id: UUID
+    shot_id: UUID
+    instruction: Annotated[str, Meta(max_length=500)] | None = None
+    """What to change or emphasize. Sent to the configured LLM provider."""
+    current_prompt: Annotated[str, Meta(min_length=1, max_length=4096)] | None = None
+    """The prompt the user has edited so far; default: the server's template for the shot. Sent to
+    the configured LLM provider."""
+
+    # This run uses no artist memories. The shared run code reads these two from every request, so
+    # a request names its answer (a ``ClassVar`` is no field: a client cannot send it).
+    memory_ids: ClassVar[tuple[UUID, ...]] = ()
+    auto_fill: ClassVar[bool] = False
+
+
+RunRequest = (
+    PlanRunRequest
+    | LyricsRunRequest
+    | ReviseLyricsRunRequest
+    | StoryboardRunRequest
+    | ShotPromptRunRequest
+)
 """Tagged union decoded from the ``kind`` discriminant."""
 
 
@@ -148,7 +179,15 @@ class StoryboardRunInputs(Struct, frozen=True, kw_only=True):
     aspect_ratio: AspectRatio
 
 
-type ResolvedRunInputs = RunInputs | StoryboardRunInputs
+class ShotPromptRunInputs(Struct, frozen=True, kw_only=True):
+    """What a ``shot_prompt`` run reads: a storyboard's shot, and the audio the storyboard is of."""
+
+    storyboard_id: UUID
+    shot_id: UUID
+    audio_version_id: UUID
+
+
+type ResolvedRunInputs = RunInputs | StoryboardRunInputs | ShotPromptRunInputs
 
 
 # -- normalization -----------------------------------------------------------------------------
@@ -216,6 +255,19 @@ def _normalized_revision(
     )
 
 
+def _normalized_shot_prompt(
+    request: ShotPromptRunRequest, issues: list[DocumentIssue]
+) -> ShotPromptRunRequest:
+    current = None
+    if request.current_prompt is not None:
+        current = normalize_block(request.current_prompt)
+        if current is None:
+            issues.append(DocumentIssue("current_prompt", "empty_after_normalization"))
+    return msgspec.structs.replace(
+        request, instruction=normalize_block(request.instruction), current_prompt=current
+    )
+
+
 def normalize_run_request[R: RunRequest](request: R) -> R:
     """The request as it is stored and hashed: text NFC-normalized, and re-checked (RD6).
 
@@ -235,6 +287,8 @@ def normalize_run_request[R: RunRequest](request: R) -> R:
         normalized = _normalized_brief(request, issues)
     elif isinstance(request, LyricsRunRequest):
         normalized = _normalized_lyrics(request, issues)
+    elif isinstance(request, ShotPromptRunRequest):
+        normalized = _normalized_shot_prompt(request, issues)
     else:
         normalized = _normalized_revision(request, issues)
     collect_text_issues(normalized, issues)

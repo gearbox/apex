@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from src.studio.services.run_kinds.lyrics import LyricsHandler
 from src.studio.services.run_kinds.plan import PlanHandler
 from src.studio.services.run_kinds.revise_lyrics import ReviseLyricsHandler
+from src.studio.services.run_kinds.shot_prompt import ShotPromptHandler
 from src.studio.services.run_kinds.storyboard import StoryboardHandler
 
 if TYPE_CHECKING:
@@ -26,5 +27,6 @@ def default_handlers() -> dict[StudioRunKind, RunHandler]:
         LyricsHandler(),
         ReviseLyricsHandler(),
         StoryboardHandler(),
+        ShotPromptHandler(),
     )
     return {handler.kind: handler for handler in handlers}

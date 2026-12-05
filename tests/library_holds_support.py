@@ -63,7 +63,7 @@ from src.studio.services.version import DocumentVersionService
 from tests.legal_support import TEST_LEGAL_DIGEST, TEST_LEGAL_REGISTRY
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from litestar.types import ASGIApp, Receive, Scope, Send
     from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -424,6 +424,8 @@ def build_app(
     controllers: Sequence[type],
     *,
     config: ProductConfig = VEX_CONFIG,
+    extra_dependencies: Mapping[str, Provide] | None = None,
+    extra_exception_handlers: Mapping[int | type[Exception], Any] | None = None,
 ) -> Litestar:
     """The given controllers behind the real guards, handlers and per-request DI.
 
@@ -470,6 +472,7 @@ def build_app(
             "studio_timeline_service": dep(provide_timeline_service),
             "studio_storyboard_service": dep(get_studio_storyboard_service),
             "suno_analysis_import_service": dep(get_suno_analysis_import_service),
+            **(extra_dependencies or {}),
         },
         exception_handlers={
             HTTPException: http_exception_handler,
@@ -477,6 +480,7 @@ def build_app(
             AssetHeldError: asset_held_handler,
             JobInProgressError: job_in_progress_handler,
             LegalAcceptanceRequiredError: legal_acceptance_required_handler,
+            **(extra_exception_handlers or {}),
             Exception: global_exception_handler,
         },
         middleware=[_scope_for(config)],

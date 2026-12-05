@@ -135,6 +135,7 @@ class TestRunSettings:
             StudioRunKind.LYRICS: 1,
             StudioRunKind.REVISE_LYRICS: 1,
             StudioRunKind.STORYBOARD: 1,
+            StudioRunKind.SHOT_PROMPT: 1,
         }
         assert settings.studio_run_deadline_seconds == 180
         assert settings.studio_run_max_concurrent == 4

@@ -231,6 +231,17 @@ services:
       # Memory drafts follow the chat model unless set.
       STUDIO_MEMORY_DRAFT_MODEL: ${STUDIO_MEMORY_DRAFT_MODEL:-${STUDIO_CHAT_MODEL:-grok}}
 
+      # Studio shot takes (S4b): sent to Wan through the ordinary generation path by a worker. They
+      # need STUDIO_ENABLED and the Wan provider (MODEL_STUDIO_*); see docs/CONFIGURATION.md.
+      STUDIO_TAKES_IN_FLIGHT_PER_USER: ${STUDIO_TAKES_IN_FLIGHT_PER_USER:-3}
+      STUDIO_TAKES_QUEUED_PER_USER: ${STUDIO_TAKES_QUEUED_PER_USER:-60}
+      STUDIO_TAKES_PER_SHOT: ${STUDIO_TAKES_PER_SHOT:-20}
+      STUDIO_TAKE_SUBMIT_INTERVAL_SECONDS: ${STUDIO_TAKE_SUBMIT_INTERVAL_SECONDS:-3}
+      STUDIO_TAKE_SUBMIT_BATCH: ${STUDIO_TAKE_SUBMIT_BATCH:-10}
+      STUDIO_TAKE_WORKER_IN_PROCESS: ${STUDIO_TAKE_WORKER_IN_PROCESS:-true}
+      STUDIO_TAKE_QUEUE_DEADLINE_SECONDS: ${STUDIO_TAKE_QUEUE_DEADLINE_SECONDS:-3600}
+      STUDIO_TAKE_LEASE_SECONDS: ${STUDIO_TAKE_LEASE_SECONDS:-120}
+
       # Suno link (a user's own suno.com account) - see docs/CONFIGURATION.md. Off by default;
       # when on, the client, redirect URI, download hosts and token keys are required.
       SUNO_LINK_ENABLED: ${SUNO_LINK_ENABLED:-false}

@@ -69,13 +69,18 @@ __all__ = [
     "PlanRequired",
     "PlanVersionNotFound",
     "ProjectHasTracks",
+    "QuoteChanged",
     "RealizedPlanRequired",
     "RunInProgress",
     "RunLimitReached",
     "RunNotCancellable",
     "RunNotFound",
     "RunRateLimited",
+    "ShotNotFound",
+    "ShotPromptTooLong",
+    "ShotTakeLimit",
     "StoryboardHasChildren",
+    "StoryboardInUseByRun",
     "StoryboardInvalid",
     "StoryboardIsCurrent",
     "StoryboardLimitReached",
@@ -96,6 +101,13 @@ __all__ = [
     "SunoSongPending",
     "SunoVocalsOnInstrumental",
     "SunoVoiceAndVocalGender",
+    "TakeExpired",
+    "TakeInProgress",
+    "TakeIsPicked",
+    "TakeNotFound",
+    "TakeNotReady",
+    "TakesInProgress",
+    "TakesQueueFull",
     "TimelineHasChildren",
     "TimelineHasStoryboards",
     "TimelineInUseByRun",
@@ -970,10 +982,123 @@ class TimelineInUseByRun(StudioError):
 class AudioInUseByRun(StudioError):
     code = "audio_in_use_by_run"
     status_code = 409
-    message = "An active storyboard run uses this audio version."
+    message = "An active run uses this audio version."
 
 
 class StoryboardInvalid(StudioError):
     code = "storyboard_invalid"
     status_code = 422
     message = "The director could not produce a valid storyboard."
+
+
+# --- shot takes (S4b) -------------------------------------------------------------------------
+
+
+class ShotNotFound(StudioError):
+    """The storyboard has no shot with this id."""
+
+    code = "shot_not_found"
+    status_code = 404
+    message = "Shot not found in this storyboard."
+
+
+class TakeNotFound(StudioError):
+    """No such take for the caller (unknown, another user's or product's, or another audio's)."""
+
+    code = "take_not_found"
+    status_code = 404
+    message = "Take not found."
+
+
+class QuoteChanged(StudioError):
+    """The price changed between the quote and the render; ``detail.total_tokens`` is the new one."""
+
+    code = "quote_changed"
+    status_code = 409
+    message = "The price changed since the quote; confirm the new price."
+
+    def __init__(self, total_tokens: int) -> None:
+        super().__init__({"total_tokens": total_tokens})
+
+
+class TakesQueueFull(StudioError):
+    """The user already has the most takes they may have queued or rendering (``detail.limit``)."""
+
+    code = "takes_queue_full"
+    status_code = 409
+    message = "Too many takes are queued or rendering; wait for some to finish."
+
+    def __init__(self, limit: int) -> None:
+        super().__init__({"limit": limit})
+
+
+class ShotTakeLimit(StudioError):
+    """A shot already has the most takes it may keep (``detail.limit``): delete some first."""
+
+    code = "shot_take_limit"
+    status_code = 409
+    message = "A shot has the maximum number of takes; delete some first."
+
+    def __init__(self, limit: int) -> None:
+        super().__init__({"limit": limit})
+
+
+class ShotPromptTooLong(StudioError):
+    """The take prompt is longer than the video model takes. Never truncated: the user edits it."""
+
+    code = "shot_prompt_too_long"
+    status_code = 422
+    message = "The prompt is too long for a video take; shorten it."
+
+    def __init__(self, shot_id: str) -> None:
+        super().__init__({"shot_id": shot_id})
+
+
+class TakeNotReady(StudioError):
+    """The take has no finished video yet (queued, rendering, failed), so it cannot be picked, or
+    shown in the library before its job exists."""
+
+    code = "take_not_ready"
+    status_code = 409
+    message = "The take is not ready."
+
+
+class TakeExpired(StudioError):
+    """The take's video is gone (retention or a deleted job): it cannot be picked."""
+
+    code = "take_expired"
+    status_code = 409
+    message = "The take's video has expired."
+
+
+class TakeIsPicked(StudioError):
+    """A picked take cannot be deleted: unpick it first."""
+
+    code = "take_is_picked"
+    status_code = 409
+    message = "The take is picked for its shot; pick another or none first."
+
+
+class TakeInProgress(StudioError):
+    """A queued or rendering take cannot be deleted (it is paid for, or about to be)."""
+
+    code = "take_in_progress"
+    status_code = 409
+    message = "The take is queued or rendering."
+
+
+class TakesInProgress(StudioError):
+    """An audio version or track with a queued or rendering take cannot be deleted: the cascade
+    would remove paid work while it is in flight (the S2b G1 lesson)."""
+
+    code = "takes_in_progress"
+    status_code = 409
+    message = "Takes are queued or rendering; wait for them to finish."
+
+
+class StoryboardInUseByRun(StudioError):
+    """An active shot-prompt run reads this storyboard: deleting it would lose the paid result."""
+
+    code = "storyboard_in_use_by_run"
+    status_code = 409
+    message = "A run in progress is working on this storyboard."

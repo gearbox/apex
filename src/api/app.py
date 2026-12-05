@@ -76,6 +76,7 @@ from src.api.routes.studio_storyboards import (
     SunoAnalysisImportController,
 )
 from src.api.routes.studio_suno_generations import StudioSunoGenerationController
+from src.api.routes.studio_takes import StudioTakeController
 from src.api.routes.studio_timelines import StudioTimelineController
 from src.api.routes.studio_track_audio import StudioTrackAudioController
 from src.api.routes.studio_tracks import StudioTrackController
@@ -650,6 +651,7 @@ def create_app() -> Litestar:
             StudioProjectController,
             StudioRunController,
             StudioSunoGenerationController,
+            StudioTakeController,
             StudioTimelineController,
             StudioStoryboardController,
             SunoAnalysisImportController,

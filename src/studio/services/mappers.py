@@ -305,6 +305,7 @@ def run_out(row: StudioRun) -> RunOut:
         result_plan_version_id=row.result_plan_version_id,
         result_lyrics_version_id=row.result_lyrics_version_id,
         result_storyboard_id=row.result_storyboard_id,
+        result_text=row.result_text,
         cast_member_ids_used=[
             UUID(member["id"]) for member in (row.context_snapshot or {}).get("cast", ())
         ],

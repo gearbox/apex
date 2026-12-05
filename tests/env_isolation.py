@@ -55,6 +55,15 @@ COMPOSE_FORWARDED_ENV: tuple[str, ...] = (
     "SUNO_STREAM_HOST_SUFFIXES",
     "EXTERNAL_TOKEN_KEYS",
     "EXTERNAL_TOKEN_ACTIVE_KEY",
+    # Studio shot takes (S4b): the queue limits and the submitter worker.
+    "STUDIO_TAKES_IN_FLIGHT_PER_USER",
+    "STUDIO_TAKES_QUEUED_PER_USER",
+    "STUDIO_TAKES_PER_SHOT",
+    "STUDIO_TAKE_SUBMIT_INTERVAL_SECONDS",
+    "STUDIO_TAKE_SUBMIT_BATCH",
+    "STUDIO_TAKE_WORKER_IN_PROCESS",
+    "STUDIO_TAKE_QUEUE_DEADLINE_SECONDS",
+    "STUDIO_TAKE_LEASE_SECONDS",
 )
 
 # `      NAME: ${NAME:-default}` - the default may itself be `${OTHER:-value}`.

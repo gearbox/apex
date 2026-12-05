@@ -41,6 +41,7 @@ __all__ = [
     "RunRefused",
     "RunRejected",
     "RunWarning",
+    "ShotPromptReady",
     "StoryboardReady",
     "cap_warnings",
     "join_warnings",
@@ -212,7 +213,16 @@ class StoryboardReady:
     storyboard: StoryboardDocument
 
 
-type RunOutcome = PlanReady | LyricsReady | StoryboardReady | RunRefused | RunRejected
+@dataclass(frozen=True, slots=True)
+class ShotPromptReady:
+    """The rewrite passed the server's checks; ``prompt`` is what the run's ``result_text`` holds."""
+
+    prompt: str
+
+
+type RunOutcome = (
+    PlanReady | LyricsReady | StoryboardReady | ShotPromptReady | RunRefused | RunRejected
+)
 
 
 @dataclass(frozen=True, slots=True)

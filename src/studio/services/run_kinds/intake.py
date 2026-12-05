@@ -24,6 +24,7 @@ from src.db.repositories.studio import (
     StudioTrackRepository,
 )
 from src.db.repositories.studio_cast import StudioCastMemberRepository
+from src.db.repositories.studio_storyboard import StudioStoryboardRepository
 from src.db.repositories.studio_track_audio import StudioTrackAudioRepository
 from src.studio.constraints import MEMORY_CONTEXT_BUDGET, STORYBOARD_SHOT_MIN_MS
 from src.studio.errors import (
@@ -36,6 +37,8 @@ from src.studio.errors import (
     LyricsVersionNotFound,
     PlanRequired,
     PlanVersionNotFound,
+    ShotNotFound,
+    StoryboardNotFound,
     StudioDocumentInvalid,
     StudioNotFound,
     TrackHasNoAudio,
@@ -48,12 +51,16 @@ from src.studio.run_requests import (
     ReviseLyricsRunRequest,
     RunInputs,
     RunRequest,
+    ShotPromptRunInputs,
+    ShotPromptRunRequest,
     StoryboardRunInputs,
     StoryboardRunRequest,
     normalize_run_request,
 )
 from src.studio.services.mappers import decode_lyrics, decode_plan, memory_snapshot
 from src.studio.services.storyboard import require_complete_timeline
+from src.studio.storyboard import decode_stored_storyboard
+from src.studio.takes import find_shot
 from src.studio.validation import is_instrumental, normalize_lyrics
 
 if TYPE_CHECKING:
@@ -354,11 +361,40 @@ class StoryboardIntake:
         return requested
 
 
+class ShotPromptIntake:
+    """``shot_prompt``: the storyboard (of this track) and the shot it names."""
+
+    kind = StudioRunKind.SHOT_PROMPT
+
+    def normalize(self, request: RunRequest) -> RunRequest:
+        return normalize_run_request(request)
+
+    async def resolve_inputs(
+        self, context: IntakeContext, request: RunRequest
+    ) -> ShotPromptRunInputs:
+        if not isinstance(request, ShotPromptRunRequest):
+            raise TypeError("shot prompt intake given another kind's request")
+        found = await StudioStoryboardRepository(context.session).get(
+            request.storyboard_id, user_id=context.user_id, product_id=context.product_id
+        )
+        # Another track's storyboard is not this run's to read: the same 404 as an unknown one.
+        if found is None or found[0].track_id != context.track_id:
+            raise StoryboardNotFound
+        row = found[0]
+        document = decode_stored_storyboard(row.schema_version, row.content)
+        if find_shot(document, request.shot_id) is None:
+            raise ShotNotFound
+        return ShotPromptRunInputs(
+            storyboard_id=row.id, shot_id=request.shot_id, audio_version_id=row.audio_version_id
+        )
+
+
 _INTAKES: dict[type, RunIntake] = {
     PlanRunRequest: PlanIntake(),
     LyricsRunRequest: LyricsIntake(),
     ReviseLyricsRunRequest: ReviseLyricsIntake(),
     StoryboardRunRequest: StoryboardIntake(),
+    ShotPromptRunRequest: ShotPromptIntake(),
 }
 
 

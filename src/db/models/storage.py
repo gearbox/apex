@@ -240,6 +240,15 @@ class GenerationJob(Base):
         default=False,
         server_default=text("false"),
     )
+    # A generic flag: the library listing leaves the outputs of such a job out. The library does
+    # not know why a job is hidden (the studio hides the takes it renders, S4b-4); a direct read
+    # of the output by its owner is unaffected.
+    hidden_from_library: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=text("false"),
+    )
     generation_type: Mapped[GenerationType] = mapped_column(String(20), index=True, nullable=False)
 
     # Generation parameters

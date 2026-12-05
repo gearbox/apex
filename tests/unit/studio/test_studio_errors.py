@@ -109,6 +109,7 @@ CASES: list[tuple[Callable[[], Exception], int, str]] = [
     (e.TimelineInUseByRun, 409, "timeline_in_use_by_run"),
     (e.AudioInUseByRun, 409, "audio_in_use_by_run"),
     (e.StoryboardInvalid, 422, "storyboard_invalid"),
+    (e.StoryboardInUseByRun, 409, "storyboard_in_use_by_run"),
     # Suno generation (S2b)
     (e.SunoGenerationLimit, 429, "suno_generation_limit"),
     (e.SunoGenerationBusy, 409, "suno_generation_busy"),
@@ -119,6 +120,18 @@ CASES: list[tuple[Callable[[], Exception], int, str]] = [
     (lambda: e.SunoVocalsOnInstrumental("voice_id"), 422, "suno_vocals_on_instrumental"),
     (e.SunoSongPending, 409, "suno_song_pending"),
     (e.SunoGenerationInProgress, 409, "suno_generation_in_progress"),
+    # shot takes (S4b)
+    (e.ShotNotFound, 404, "shot_not_found"),
+    (e.TakeNotFound, 404, "take_not_found"),
+    (lambda: e.QuoteChanged(12), 409, "quote_changed"),
+    (lambda: e.TakesQueueFull(60), 409, "takes_queue_full"),
+    (lambda: e.ShotTakeLimit(20), 409, "shot_take_limit"),
+    (lambda: e.ShotPromptTooLong("shot"), 422, "shot_prompt_too_long"),
+    (e.TakeNotReady, 409, "take_not_ready"),
+    (e.TakeExpired, 409, "take_expired"),
+    (e.TakeIsPicked, 409, "take_is_picked"),
+    (e.TakeInProgress, 409, "take_in_progress"),
+    (e.TakesInProgress, 409, "takes_in_progress"),
 ]
 
 

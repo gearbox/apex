@@ -36,6 +36,7 @@ STUDIO_FILES = sorted(
         SRC / "db/repositories/studio_track_audio.py",
         SRC / "db/repositories/studio_timeline.py",
         SRC / "db/repositories/studio_suno.py",
+        SRC / "db/repositories/studio_takes.py",
         *SRC.glob("api/routes/studio_*.py"),
         SRC / "api/schemas/studio.py",
         SRC / "api/schemas/studio_runs.py",
@@ -183,6 +184,8 @@ def test_the_studio_repository_never_flushes_or_commits() -> None:
         SRC / "db/repositories/studio_timeline.py",
         SRC / "studio/services/timeline.py",
         SRC / "db/repositories/studio_suno.py",
+        SRC / "db/repositories/studio_takes.py",
+        SRC / "studio/takes.py",
     ],
     ids=lambda p: str(p.relative_to(SRC)),
 )
@@ -256,7 +259,7 @@ def test_versions_are_numbered_from_counters_not_max() -> None:
 
 def test_every_studio_controller_runs_the_feature_guard_first() -> None:
     controllers = sorted(SRC.glob("api/routes/studio_*.py"))
-    assert len(controllers) == 11
+    assert len(controllers) == 12
     for path in controllers:
         text = path.read_text()
         if path.name == "studio_runs.py":  # the run switch sits between the feature guard and auth

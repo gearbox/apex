@@ -26,3 +26,10 @@ class StoryboardDraft(Struct, frozen=True, forbid_unknown_fields=True, kw_only=T
     refusal: str | None
     style: str
     scenes: tuple[SceneDraft, ...]
+
+
+class ShotPromptDraft(Struct, frozen=True, forbid_unknown_fields=True, kw_only=True):
+    """The model's rewrite of one shot's video prompt: a refusal, or the prompt."""
+
+    refusal: str | None
+    prompt: str
