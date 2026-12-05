@@ -8,8 +8,8 @@ worker, which sends the same body under the same idempotency key.
 The audio stream is the one answer whose body is not buffered: the token goes to Suno's API only,
 and a redirect is followed without it (``stream.py``) or not at all.
 
-Logs carry the event ``suno.call``, the path **template**, the status, the duration and our own
-error code. Never a song id, a title, a URL, a token or anything Suno answered.
+Logs carry the event ``suno.call``, the path **template**, the status, the duration, our error
+code and validated provider machine identifiers. Never a song id, title, URL, token or message.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from __future__ import annotations
 import re
 import time
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from enum import StrEnum
@@ -36,6 +37,7 @@ from src.integrations.suno.errors import (
     SunoFeatureNotOnPlan,
     SunoIdempotencyConflict,
     SunoInsufficientCredits,
+    SunoInsufficientScope,
     SunoRateLimited,
     SunoRequestRefused,
     SunoSongNotFound,
@@ -82,6 +84,7 @@ logger = structlog.get_logger(__name__)
 
 _RATE_LIMIT_MARKERS: Final = frozenset({"rate_limited", "quota_exceeded", "daily_limit_exceeded"})
 _CREDIT_MARKERS: Final = frozenset({"insufficient_credits", "quota_exhausted"})
+_SCOPE_MARKERS: Final = frozenset({"insufficient_scope"})
 _NOT_FOUND_MARKERS: Final = frozenset({"not_found", "invalid_asset"})
 _DOWNLOAD_REFUSED_MARKERS: Final = frozenset(
     {"plan_required", "no_permission", "feature_not_on_plan", "forbidden"}
@@ -93,6 +96,7 @@ _CLIP_ID: Final = re.compile(r"\A[A-Za-z0-9-]{1,64}\Z")
 """A song id Apex can store and import."""
 _SUNO_CODE: Final = re.compile(r"\A[a-z][a-z0-9_]{0,39}\Z")
 """Suno's own machine code is passed on only when it looks like one."""
+_REQUEST_ID: Final = re.compile(r"\A[0-9a-fA-F-]{8,64}\Z")
 _AUDIO_TYPE: Final = re.compile(r"\Aaudio/[a-z0-9.+-]{1,60}\Z")
 _CONTENT_RANGE: Final = re.compile(r"\Abytes \d{1,18}-\d{1,18}/(\d{1,18}|\*)\Z")
 _STREAMABLE_STATUSES: Final = frozenset({200, 206})
@@ -126,6 +130,12 @@ _TEMPLATES: Final[Mapping[_Operation, str]] = {
 # Reads of the account itself: a 403 means Suno has not enabled it for connected apps, and a 404
 # means the path changed, never that a song is missing.
 _ACCOUNT_READS: Final = frozenset({_Operation.LIBRARY, _Operation.ACCOUNT, _Operation.VOICES})
+
+
+@dataclass(frozen=True, slots=True)
+class _Refusal:
+    error: SunoError
+    suno_code: str | None
 
 
 class HttpSunoClient:
@@ -373,11 +383,19 @@ class HttpSunoClient:
         try:
             await response.aread()
         except (httpx.HTTPError, httpx.StreamError):
-            error: SunoError = SunoUnavailable()
+            refusal = _Refusal(SunoUnavailable(), None)
         else:
-            error = self._refusal(response, _Operation.STREAM)
-        self._log("GET", _TEMPLATES[_Operation.STREAM], response.status_code, started, error)
-        raise error
+            refusal = self._refusal(response, _Operation.STREAM)
+        self._log(
+            "GET",
+            _TEMPLATES[_Operation.STREAM],
+            response.status_code,
+            started,
+            refusal.error,
+            suno_code=refusal.suno_code,
+            suno_request_id=_request_id(response),
+        )
+        raise refusal.error
 
     def _check_audio(self, response: httpx.Response, started: float) -> None:
         """Only audio, unencoded, is passed on."""
@@ -438,8 +456,16 @@ class HttpSunoClient:
 
         if not response.is_success:
             refusal = self._refusal(response, operation, sent_voice=sent_voice)
-            self._log(method, template, response.status_code, started, refusal)
-            raise refusal
+            self._log(
+                method,
+                template,
+                response.status_code,
+                started,
+                refusal.error,
+                suno_code=refusal.suno_code,
+                suno_request_id=_request_id(response),
+            )
+            raise refusal.error
         try:
             answer = msgspec.json.decode(response.content, type=answer_type, strict=True)
         except msgspec.DecodeError as exc:
@@ -452,17 +478,28 @@ class HttpSunoClient:
     @staticmethod
     def _refusal(
         response: httpx.Response, operation: _Operation, *, sent_voice: bool = False
-    ) -> SunoError:
+    ) -> _Refusal:
         """The error for a non-2xx answer, from its status and its machine fields only."""
-        status = response.status_code
         try:
             body = msgspec.json.decode(response.content, type=WireErrorBody, strict=True)
         except msgspec.DecodeError:
             body = WireErrorBody()
+        code = body.code if body.code and _SUNO_CODE.fullmatch(body.code) else None
+        return _Refusal(
+            HttpSunoClient._classify(response, operation, body, sent_voice=sent_voice), code
+        )
+
+    @staticmethod
+    def _classify(
+        response: httpx.Response, operation: _Operation, body: WireErrorBody, *, sent_voice: bool
+    ) -> SunoError:
+        status = response.status_code
         markers = {value for value in (body.code, body.reason) if value}
 
         if status == 401:
             return SunoUnauthorized()
+        if status == 403 and body.code in _SCOPE_MARKERS:
+            return SunoInsufficientScope()
         if status == 429 or markers & _RATE_LIMIT_MARKERS:
             return SunoRateLimited(retry_after=_retry_after(response.headers.get("retry-after")))
         if status >= 500:
@@ -495,8 +532,14 @@ class HttpSunoClient:
         status: int | None,
         started: float,
         error: SunoError | None,
+        *,
+        suno_code: str | None = None,
+        suno_request_id: str | None = None,
     ) -> None:
         log = logger.info if error is None else logger.warning
+        machine_fields = (
+            {} if error is None else {"suno_code": suno_code, "suno_request_id": suno_request_id}
+        )
         log(
             "suno.call",
             method=method,
@@ -504,7 +547,13 @@ class HttpSunoClient:
             status=status,
             duration_ms=round((time.monotonic() - started) * 1000),
             error=None if error is None else error.code,
+            **machine_fields,
         )
+
+
+def _request_id(response: httpx.Response) -> str | None:
+    value = response.headers.get("x-request-id")
+    return value if value and _REQUEST_ID.fullmatch(value) else None
 
 
 def _creation_refusal(

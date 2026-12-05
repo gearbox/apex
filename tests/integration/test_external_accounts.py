@@ -29,9 +29,11 @@ from src.api.services.suno_link import LinkRedirect, SunoLinkService
 from src.core.enums import ExternalLinkStatus, ExternalProvider
 from src.core.external_providers import (
     ProviderInvalidGrantError,
+    ProviderScopeInsufficientError,
     ProviderUnauthorizedError,
 )
 from src.core.product_registry import SYNTHARA_CONFIG
+from src.core.suno_scopes import SUNO_LINK_REQUIRED_SCOPES
 from src.db.models.external_account import ExternalAccountLink
 from src.db.repositories.external_account import ExternalAccountLinkRepository
 from src.db.repositories.user import UserRepository
@@ -93,6 +95,61 @@ async def _expire_in(
             .where(ExternalAccountLink.user_id == user_id)
             .values(access_expires_at=now + timedelta(seconds=seconds))
         )
+
+
+async def test_incomplete_grant_is_read_only_reauth_and_reconnect_restores_it(
+    sessions: async_sessionmaker[AsyncSession], user: User
+) -> None:
+    oauth = FakeSunoOAuth()
+    accounts = make_accounts(sessions, oauth, required_scopes={SUNO: SUNO_LINK_REQUIRED_SCOPES})
+    await link(accounts, user.id, scope="library:read download")
+    before = await _row(sessions, user.id)
+    assert before is not None
+    calls = 0
+
+    async def call(_token: str) -> str:
+        nonlocal calls
+        calls += 1
+        return "unexpected"
+
+    status = await accounts.status(user.id, PRODUCT, SUNO)
+    assert status is not None and status.status is ExternalLinkStatus.REAUTH_REQUIRED
+    with pytest.raises(ReauthRequired):
+        await accounts.require_scope(user.id, PRODUCT, SUNO, "download")
+    with pytest.raises(ReauthRequired):
+        await accounts.call_with_token(user.id, PRODUCT, SUNO, call)
+    after = await _row(sessions, user.id)
+    assert after is not None and (after.status, after.updated_at) == ("active", before.updated_at)
+    assert calls == 0 and not oauth.refreshes
+    await link(accounts, user.id, scope=GRANTED_SCOPES)
+    status = await accounts.status(user.id, PRODUCT, SUNO)
+    assert status is not None and status.status is ExternalLinkStatus.ACTIVE
+    assert await accounts.call_with_token(user.id, PRODUCT, SUNO, call) == "unexpected"
+
+
+@pytest.mark.parametrize("first_unauthorized", [False, True])
+async def test_scope_refusal_is_committed_and_not_retried(
+    sessions: async_sessionmaker[AsyncSession], user: User, first_unauthorized: bool
+) -> None:
+    oauth = FakeSunoOAuth()
+    accounts = make_accounts(sessions, oauth, required_scopes={SUNO: SUNO_LINK_REQUIRED_SCOPES})
+    await link(accounts, user.id)
+    calls = 0
+
+    async def call(_token: str) -> str:
+        nonlocal calls
+        calls += 1
+        if first_unauthorized and calls == 1:
+            raise ProviderUnauthorizedError
+        raise ProviderScopeInsufficientError
+
+    with capture_logs() as logs, pytest.raises(ReauthRequired):
+        await accounts.call_with_token(user.id, PRODUCT, SUNO, call)
+    row = await _row(sessions, user.id)
+    assert row is not None and row.status == "reauth_required"
+    assert calls == (2 if first_unauthorized else 1)
+    assert len(oauth.refreshes) == (1 if first_unauthorized else 0)
+    assert any(event["event"] == "external_account.scope_insufficient" for event in logs)
 
 
 # ---------------------------------------------------------------------------

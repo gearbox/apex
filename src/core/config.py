@@ -33,7 +33,7 @@ from src.core.llm_models import (
 )
 from src.core.llm_tracing import TracingEnabledError, force_tracing_off
 from src.core.product_registry import PRODUCT_REGISTRY
-from src.core.suno_scopes import SUNO_SPEND_SCOPE
+from src.core.suno_scopes import SUNO_LINK_REQUIRED_SCOPES, SUNO_SPEND_SCOPE
 from src.core.topup_pricing import build_tiers
 
 
@@ -1217,9 +1217,8 @@ class Settings(BaseSettings):
         default="https://api.suno.com/v0", description="Base URL of Suno's REST API."
     )
     suno_scopes: str = Field(
-        default="api:v0 library:read download offline_access",
-        description="Scopes requested when a user connects. The callback needs library:read and "
-        "download among the granted ones.",
+        default="api:v0 library:read download offline_access profile:read",
+        description="Scopes requested when a user connects; must include SUNO_LINK_REQUIRED_SCOPES.",
     )
     suno_download_format: Literal["mp3", "wav"] = Field(
         default="mp3",
@@ -2587,6 +2586,11 @@ class Settings(BaseSettings):
         """
         if not self.suno_link_active:
             return self
+        missing = SUNO_LINK_REQUIRED_SCOPES - frozenset(self.suno_scopes.split())
+        if missing:
+            raise ValueError(
+                f"suno_scopes must include {' '.join(sorted(missing))} when the Suno link is on"
+            )
         if not self.suno_client_id.strip():
             raise ValueError("suno_client_id must be set when suno_link_enabled is on")
         if not self.suno_client_secret.get_secret_value().strip():

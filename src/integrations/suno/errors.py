@@ -15,6 +15,7 @@ from __future__ import annotations
 from src.core.external_providers import (
     ExternalProviderError,
     ProviderInvalidGrantError,
+    ProviderScopeInsufficientError,
     ProviderUnauthorizedError,
 )
 
@@ -28,6 +29,7 @@ __all__ = [
     "SunoIdempotencyConflict",
     "SunoImportLimit",
     "SunoInsufficientCredits",
+    "SunoInsufficientScope",
     "SunoInvalidGrant",
     "SunoProcessing",
     "SunoRateLimited",
@@ -69,6 +71,14 @@ class SunoUnauthorized(SunoError, ProviderUnauthorizedError):
     Never rendered: the account service refreshes once, retries once and turns a second refusal into
     ``suno_reauth_required``.
     """
+
+
+class SunoInsufficientScope(SunoError, ProviderScopeInsufficientError):
+    """The grant needs reconnecting; translated by the account service."""
+
+    code = "suno_reauth_required"
+    status_code = 409
+    message = "Connect your Suno account again."
 
 
 class SunoInvalidGrant(SunoError, ProviderInvalidGrantError):

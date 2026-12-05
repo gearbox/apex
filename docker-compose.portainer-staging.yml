@@ -245,7 +245,7 @@ services:
       SUNO_AUTH_SERVER_METADATA_URL: ${SUNO_AUTH_SERVER_METADATA_URL:-https://studio-api-prod.suno.com/.well-known/oauth-authorization-server/api/v2/external/oauth}
       SUNO_RESOURCE: ${SUNO_RESOURCE:-https://api.suno.com/mcp}
       SUNO_API_BASE_URL: ${SUNO_API_BASE_URL:-https://api.suno.com/v0}
-      SUNO_SCOPES: ${SUNO_SCOPES:-api:v0 library:read download offline_access}
+      SUNO_SCOPES: ${SUNO_SCOPES:-api:v0 library:read download offline_access profile:read}
       # JSON: empty here, never a JSON default (see the note above on older Compose).
       EXTERNAL_TOKEN_KEYS: ${EXTERNAL_TOKEN_KEYS:-}
       EXTERNAL_TOKEN_ACTIVE_KEY: ${EXTERNAL_TOKEN_ACTIVE_KEY:-}
