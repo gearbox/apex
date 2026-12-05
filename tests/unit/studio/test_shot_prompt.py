@@ -162,6 +162,7 @@ def test_the_prompt_shows_the_shot_the_cast_the_lyrics_and_the_base_prompt() -> 
     assert system.role == "system"
     assert str(MAX_PROMPT_CHARS) in system.content
     assert "exactly as written" in system.content
+    assert 'or several, like "Image 1 and Image 3"' in system.content
     for needle in (
         "Soft 35mm film",
         "Harbour",

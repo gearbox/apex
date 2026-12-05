@@ -10,11 +10,13 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import func, select, text
 
+from src.api.schemas.studio import CastReferencePatch
 from src.api.schemas.studio_takes import TakeCreate
 from src.api.services.billing_errors import InsufficientBalanceError
 from src.api.services.generation.service import GenerationService
 from src.api.services.pricing import PricingService
 from src.core.enums import VideoResolution
+from src.core.library_ref import LibraryAssetSource, format_asset_ref
 from src.db.models.studio import StudioShotTake
 from src.studio.errors import (
     IdempotencyConflict,
@@ -27,7 +29,10 @@ from src.studio.errors import (
     StudioDocumentInvalid,
     TakesQueueFull,
 )
+from src.studio.services.take_cast import load_cast_render_info
 from src.studio.storyboard import ShotCast
+from src.studio.takes import plan_shot
+from tests.cast_support import cast_service, create_body, ref_in
 from tests.studio_takes_support import (
     PRODUCT,
     TakeWorld,
@@ -112,6 +117,76 @@ async def _takes(world: TakeWorld) -> list[StudioShotTake]:
             .execution_options(populate_existing=True)
         )
         return list(rows.scalars().all())
+
+
+async def _shot_plan(world: TakeWorld, member_ids: set[UUID]):
+    async with world.sessions()() as session:
+        cast = await load_cast_render_info(
+            session, member_ids, user_id=world.user_id, product_id=PRODUCT
+        )
+    scene, shot = next(
+        (scene, shot)
+        for scene in world.document.scenes
+        for shot in scene.shots
+        if shot.id == world.shot_ids[0]
+    )
+    return plan_shot(world.document, scene, shot, cast, model_min=2, model_max=30)
+
+
+async def test_shared_reference_changes_prompt_and_quote_without_changing_fingerprint(
+    take_world: TakeWorld,
+) -> None:
+    shared = await take_world.hold.upload(take_world.user)
+    unique = await take_world.hold.upload(take_world.user)
+    async with take_world.sessions()() as session:
+        mira = await cast_service(session).create(
+            take_world.user_id,
+            PRODUCT,
+            create_body("Mira", references=[ref_in("Mira", shared)]),
+        )
+        lena = await cast_service(session).create(
+            take_world.user_id,
+            PRODUCT,
+            create_body("Lena", references=[ref_in("Lena", shared)]),
+        )
+        await session.commit()
+    document = take_world.with_cast(
+        take_world.shot_ids[0], ShotCast(cast_member_id=mira.id), ShotCast(cast_member_id=lena.id)
+    )
+    take_world.storyboard_id = await take_world.new_storyboard(document)
+    take_world.document = document
+    before_fingerprint = take_world.fingerprint(take_world.shot_ids[0])
+    before_plan = await _shot_plan(take_world, {mira.id, lena.id})
+    before_quote = await _quote(take_world, scope="shots", shot_ids=(take_world.shot_ids[0],))
+    (existing_take, _) = await take_world.take(take_world.shot_ids[0])
+
+    async with take_world.sessions()() as session:
+        await cast_service(session).change_reference(
+            lena.id,
+            lena.references[0].id,
+            take_world.user_id,
+            PRODUCT,
+            CastReferencePatch(asset=format_asset_ref(LibraryAssetSource.UPLOAD, unique.id)),
+        )
+        await session.commit()
+
+    after_fingerprint = take_world.fingerprint(take_world.shot_ids[0])
+    after_plan = await _shot_plan(take_world, {mira.id, lena.id})
+    after_quote = await _quote(take_world, scope="shots", shot_ids=(take_world.shot_ids[0],))
+    async with take_world.sessions()() as session:
+        listed = await take_world.service(session).shots(
+            take_world.storyboard_id, take_world.user_id, PRODUCT
+        )
+    kept = next(take for take in listed.shots[0].takes if take.id == existing_take.id)
+
+    assert before_plan.reference_ids and len(before_plan.reference_ids) == 1
+    assert len(after_plan.reference_ids) == 2
+    assert before_plan.prompt != after_plan.prompt
+    assert before_quote[1][0][1] == 1
+    assert after_quote[1][0][1] == 2
+    assert before_fingerprint == after_fingerprint == existing_take.fingerprint
+    assert listed.shots[0].fingerprint == before_fingerprint
+    assert kept.usable is True
 
 
 # -- the quote ---------------------------------------------------------------------------------
