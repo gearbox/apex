@@ -664,6 +664,10 @@ callback need `Authorization: Bearer <access_token>`; mutations are legal-enforc
 | POST | `/v1/studio/tracks/{id}/imports/suno-song` | `{song_id, documents?, timing?, confirm_download_credit?}` → 201 (200 replay) `{audio, documents, timing_status, timeline, timing_counts, reused_asset, documents_missing}`. 409 `suno_processing` / `suno_download_requires_credit`: send the same body again. `timing_status: "unmatched"`: no lyric line could be timed, so no timeline was saved |
 | POST | `/v1/studio/audio/{id}/timelines/imports/suno` | `{}` → 201 (200 replay) `{timeline, timing_counts}`; 409 `suno_timing_processing`, 422 `suno_timing_unavailable` / `suno_timing_unmatched` |
 
+A stored grant missing a required scope, including `profile:read`, reports `reauth_required`.
+Suno `insufficient_scope` responses return `409 suno_reauth_required` and persist that status until
+reconnect; other 403 responses on account reads remain `suno_access_not_enabled`.
+
 Errors: `suno_not_connected`, `suno_reauth_required` (409), `suno_access_not_enabled` (403),
 `suno_song_not_found` (404), `suno_song_not_ready` (409), `suno_song_has_no_lyrics` (422),
 `suno_download_requires_credit` (409), `suno_download_not_allowed` (403),

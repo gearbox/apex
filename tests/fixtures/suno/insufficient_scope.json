@@ -1,0 +1,1 @@
+{"error":"access token lacks a required scope: profile:read","code":"insufficient_scope"}

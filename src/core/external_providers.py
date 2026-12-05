@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 __all__ = [
     "ExternalProviderError",
     "ProviderInvalidGrantError",
+    "ProviderScopeInsufficientError",
     "ProviderUnauthorizedError",
     "TokenSet",
 ]
@@ -40,6 +41,10 @@ class ProviderInvalidGrantError(Exception):
 
 class ProviderUnauthorizedError(Exception):
     """The provider refused the access token (401). A caller may refresh once and retry once."""
+
+
+class ProviderScopeInsufficientError(Exception):
+    """The grant lacks a required scope; the user must connect again, not refresh."""
 
 
 class ExternalProviderError(Exception):

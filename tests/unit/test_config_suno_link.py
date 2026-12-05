@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from pydantic import SecretStr, ValidationError
 
+from src.core.suno_scopes import SUNO_LINK_REQUIRED_SCOPES
 from tests.unit.helpers import hermetic_settings
 
 pytestmark = pytest.mark.unit
@@ -44,7 +45,8 @@ def test_the_defaults_are_the_locked_ones() -> None:
     settings = hermetic_settings()
 
     assert settings.suno_link_enabled is False
-    assert settings.suno_scopes == "api:v0 library:read download offline_access"
+    assert settings.suno_scopes == "api:v0 library:read download offline_access profile:read"
+    assert set(settings.suno_scopes.split()) >= SUNO_LINK_REQUIRED_SCOPES
     assert settings.suno_resource == "https://api.suno.com/mcp"
     assert settings.suno_api_base_url == "https://api.suno.com/v0"
     assert settings.suno_auth_server_metadata_url == (
@@ -54,6 +56,11 @@ def test_the_defaults_are_the_locked_ones() -> None:
     assert settings.suno_download_format == "mp3"
     assert settings.suno_http_timeout_seconds == 20.0
     assert settings.suno_imports_per_user_per_hour == 30
+
+
+def test_missing_profile_scope_fails_when_link_active() -> None:
+    with pytest.raises(ValidationError, match=r"suno_scopes.*profile:read"):
+        _build(suno_scopes="api:v0 library:read download offline_access")
 
 
 @pytest.mark.parametrize(

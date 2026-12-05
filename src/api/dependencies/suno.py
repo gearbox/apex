@@ -27,6 +27,7 @@ from src.core.config import Settings  # noqa: TC001 - Litestar resolves it at ru
 from src.core.enums import ExternalProvider
 from src.core.host_suffixes import parse_host_suffixes
 from src.core.redis import get_redis_client
+from src.core.suno_scopes import SUNO_LINK_REQUIRED_SCOPES
 from src.integrations.suno.download import SunoDownloadFetcher
 from src.integrations.suno.http_client import HttpSunoClient
 from src.integrations.suno.oauth import SunoOAuthClient
@@ -110,7 +111,12 @@ def build_suno_stack(settings: Settings, sessions: async_sessionmaker[AsyncSessi
             download_http,
             host_suffixes=parse_host_suffixes(settings.suno_download_host_suffixes),
         ),
-        accounts=ExternalAccountService(sessions, cipher, {ExternalProvider.SUNO: oauth}),
+        accounts=ExternalAccountService(
+            sessions,
+            cipher,
+            {ExternalProvider.SUNO: oauth},
+            required_scopes={ExternalProvider.SUNO: SUNO_LINK_REQUIRED_SCOPES},
+        ),
     )
 
 

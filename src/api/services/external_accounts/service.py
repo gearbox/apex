@@ -36,7 +36,11 @@ from src.api.services.external_accounts.errors import (
     ScopeRequired,
 )
 from src.core.enums import ExternalLinkStatus, ExternalProvider
-from src.core.external_providers import ProviderInvalidGrantError, ProviderUnauthorizedError
+from src.core.external_providers import (
+    ProviderInvalidGrantError,
+    ProviderScopeInsufficientError,
+    ProviderUnauthorizedError,
+)
 from src.db.repositories.external_account import ExternalAccountLinkRepository
 from src.db.repositories.user import UserRepository
 
@@ -127,6 +131,7 @@ class ExternalAccountService:
         cipher: TokenCipher,
         oauth_clients: Mapping[ExternalProvider, ExternalOAuthClient],
         *,
+        required_scopes: Mapping[ExternalProvider, frozenset[str]] | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         """Args:
@@ -138,6 +143,7 @@ class ExternalAccountService:
         self._sessions = sessions
         self._cipher = cipher
         self._clients = oauth_clients
+        self._required_scopes = required_scopes or {}
         self._now = now
 
     async def link(
@@ -189,7 +195,7 @@ class ExternalAccountService:
         if row is None:
             return None
         return LinkStatus(
-            status=ExternalLinkStatus(row.status),
+            status=self._effective_status(row),
             scopes=row.scopes,
             connected_at=row.created_at,
         )
@@ -306,16 +312,32 @@ class ExternalAccountService:
         """
         token = await self._current_token(user_id, product_id, provider)
         try:
-            return await call(token.value)
-        except ProviderUnauthorizedError:
-            token = await self._refresh(user_id, product_id, provider, refused=token.version)
-        try:
-            return await call(token.value)
-        except ProviderUnauthorizedError:
-            self._log("external_account.refused_twice", user_id, provider)
+            try:
+                return await call(token.value)
+            except ProviderUnauthorizedError:
+                token = await self._refresh(user_id, product_id, provider, refused=token.version)
+            try:
+                return await call(token.value)
+            except ProviderUnauthorizedError:
+                self._log("external_account.refused_twice", user_id, provider)
+                raise ReauthRequired(provider) from None
+        except ProviderScopeInsufficientError:
+            await self._mark_reauth(user_id, product_id, provider)
+            self._log("external_account.scope_insufficient", user_id, provider)
             raise ReauthRequired(provider) from None
 
     # -- internals --------------------------------------------------------------------------
+
+    async def _mark_reauth(
+        self, user_id: UUID, product_id: str, provider: ExternalProvider
+    ) -> None:
+        async with self._sessions() as session, session.begin():
+            await ExternalAccountLinkRepository(session).set_status(
+                user_id=user_id,
+                product_id=product_id,
+                provider=provider,
+                status=ExternalLinkStatus.REAUTH_REQUIRED,
+            )
 
     async def _read(
         self, user_id: UUID, product_id: str, provider: ExternalProvider
@@ -397,11 +419,22 @@ class ExternalAccountService:
             self._cipher.open(row.access_token_enc, row.key_id, aad), row.updated_at
         )
 
-    @staticmethod
-    def _usable(row: ExternalAccountLink | None, provider: ExternalProvider) -> ExternalAccountLink:
+    def _effective_status(self, row: ExternalAccountLink) -> ExternalLinkStatus:
+        status = ExternalLinkStatus(row.status)
+        required = self._required_scopes.get(ExternalProvider(row.provider), frozenset())
+        if (
+            status is ExternalLinkStatus.REAUTH_REQUIRED
+            or not granted_scopes(row.scopes) >= required
+        ):
+            return ExternalLinkStatus.REAUTH_REQUIRED
+        return status
+
+    def _usable(
+        self, row: ExternalAccountLink | None, provider: ExternalProvider
+    ) -> ExternalAccountLink:
         if row is None:
             raise NotConnected(provider)
-        if row.status == ExternalLinkStatus.REAUTH_REQUIRED.value:
+        if self._effective_status(row) is ExternalLinkStatus.REAUTH_REQUIRED:
             raise ReauthRequired(provider)
         return row
 

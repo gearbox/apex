@@ -23,11 +23,11 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from src.core.config import Settings
 from src.integrations.suno.errors import SunoError
 from src.integrations.suno.http_client import HttpSunoClient
 from src.integrations.suno.oauth import SunoOAuthClient
 from src.integrations.suno.transport import build_suno_http_client
-from tests.unit.helpers import hermetic_settings
 
 if TYPE_CHECKING:
     import httpx
@@ -60,26 +60,39 @@ def _shape(value: Any, key: str | None = None) -> Any:
 
 def _write_tokens(path: Path, tokens: TokenSet) -> None:
     """Owner-only, and atomic: a half-written file would lose the rotated refresh token."""
+    previous_scope = json.loads(path.read_text()).get("scope")
     temporary = path.with_name(f".{path.name}.new")
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(descriptor, "w") as handle:
-        json.dump({"access_token": tokens.access, "refresh_token": tokens.refresh}, handle)
+        json.dump(
+            {
+                "access_token": tokens.access,
+                "refresh_token": tokens.refresh,
+                "scope": previous_scope if tokens.scope is None else tokens.scope,
+            },
+            handle,
+        )
     temporary.replace(path)
 
 
 def _inputs() -> tuple[Path, dict[str, str], str]:
     """The tokens file, the registered client and the current refresh token."""
     tokens_path = Path(os.environ[_TOKENS_ENV]).expanduser()
+    tokens = json.loads(tokens_path.read_text())
+    scope = tokens.get("scope")
+    assert isinstance(scope, str) and set(scope.split()) == set(Settings().suno_scopes.split()), (
+        "Live token file scope must exactly match the configured SUNO_SCOPES; obtain a new grant."
+    )
     client_path = Path(
         os.environ.get(_CLIENT_ENV) or tokens_path.with_name("suno_spike_client.json")
     ).expanduser()
     identity = json.loads(client_path.read_text())
-    return tokens_path, identity, json.loads(tokens_path.read_text())["refresh_token"]
+    return tokens_path, identity, tokens["refresh_token"]
 
 
 async def test_every_port_method_decodes_sunos_own_answers() -> None:
     tokens_path, identity, refresh_token = _inputs()
-    settings = hermetic_settings()
+    settings = Settings()
     last_body: list[Any] = []
 
     async def keep_shape(response: httpx.Response) -> None:
@@ -144,7 +157,7 @@ async def test_every_port_method_decodes_sunos_own_answers() -> None:
 
 async def test_analysis_shape_for_a_complete_song() -> None:
     tokens_path, identity, refresh_token = _inputs()
-    settings = hermetic_settings()
+    settings = Settings()
     last_body: list[Any] = []
 
     async def keep_analysis_shape(response: httpx.Response) -> None:
