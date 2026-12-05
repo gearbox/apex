@@ -110,7 +110,7 @@ __all__ = [
     "STORYBOARD_TIMELINE_FK",
     "SUNO_GENERATION_USER_IDEMPOTENCY",
     "SUNO_SONG_EXTERNAL_REF",
-    "TAKE_USER_IDEMPOTENCY",
+    "TAKE_REQUEST_USER_IDEMPOTENCY",
     "TIMELINE_PARENT_FK",
     "TRACK_AUDIO_CURRENT_STORYBOARD_FK",
     "TRACK_AUDIO_CURRENT_TIMELINE_FK",
@@ -129,6 +129,7 @@ __all__ = [
     "StudioStoryboard",
     "StudioSunoGeneration",
     "StudioSunoSong",
+    "StudioTakeRequest",
     "StudioTrack",
     "StudioTrackAudio",
     "StudioUsage",
@@ -164,8 +165,8 @@ SUNO_GENERATION_USER_IDEMPOTENCY = "uq_studio_suno_generations_user_idempotency"
 """``UNIQUE (user_id, idempotency_key)``: a replayed submit is the same generation."""
 SUNO_SONG_EXTERNAL_REF = "uq_studio_suno_songs_owner_external_ref"
 """One row per Suno song and owner: a violation means a submit wrote its songs twice."""
-TAKE_USER_IDEMPOTENCY = "uq_studio_shot_takes_idempotency"
-"""``UNIQUE (user_id, idempotency_key, shot_id)``: one request makes one take per shot."""
+TAKE_REQUEST_USER_IDEMPOTENCY = "uq_studio_take_requests_user_idempotency"
+"""``UNIQUE (user_id, idempotency_key)``: a replayed render request is the same request."""
 SHOT_PICK_HOLDER_KIND = "studio.shot_pick"
 """``holder_kind`` of the library hold behind every shot pick (``holder_id`` = the pick row)."""
 SHOT_PICK_HOLD_FK = "fk_studio_shot_picks_hold"
@@ -802,6 +803,35 @@ class StudioStoryboard(Base):
         return f"<StudioStoryboard {self.id} audio={self.audio_version_id} v{self.version_number}>"
 
 
+class StudioTakeRequest(Base):
+    """One render request, including an empty result, retained for idempotent replay (S4b).
+
+    There is no retention job: keeping this row is what reserves the key after its takes are
+    deleted or its storyboard is gone. ``storyboard_id`` is provenance only and deliberately has
+    no foreign key. The unique owner/key constraint is the serialization point for concurrent
+    submissions.
+    """
+
+    __tablename__ = "studio_take_requests"
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=new_id)
+    user_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    product_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    storyboard_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
+    created_at: Mapped[datetime] = _created_at()
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "idempotency_key", name=TAKE_REQUEST_USER_IDEMPOTENCY),
+    )
+
+
 class StudioShotTake(Base):
     """One take of a storyboard shot: a Wan video generation built from the shot (S4b).
 
@@ -872,8 +902,12 @@ class StudioShotTake(Base):
         DateTime(timezone=True), nullable=True
     )
 
-    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
-    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    request_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("studio_take_requests.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
     created_at: Mapped[datetime] = _created_at()
     updated_at: Mapped[datetime] = _updated_at()
 
@@ -888,7 +922,7 @@ class StudioShotTake(Base):
             name="fk_studio_shot_takes_audio_owner",
             ondelete="CASCADE",
         ),
-        UniqueConstraint("user_id", "idempotency_key", "shot_id", name=TAKE_USER_IDEMPOTENCY),
+        UniqueConstraint("request_id", "shot_id", name="uq_studio_shot_takes_request_shot"),
         # The target of a pick's composite FK: a pick names a take of its own audio and shot.
         UniqueConstraint(
             "id", "audio_version_id", "shot_id", name="uq_studio_shot_takes_id_audio_shot"

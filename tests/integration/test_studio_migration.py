@@ -74,6 +74,7 @@ _TABLES = (
     "studio_suno_generations",
     "studio_suno_songs",
     "studio_storyboards",  # added by 066, referencing the audio versions and timelines
+    "studio_take_requests",  # added by 067, request-level render idempotency records
     "studio_shot_takes",  # added by 067, referencing the audio versions and the storyboards
     "studio_shot_picks",  # also 067: the picks reference the takes and the holds
 )
