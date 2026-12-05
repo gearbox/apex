@@ -59,6 +59,11 @@ async def load_cast_render_info(
             appearance=member.appearance,
             reference_ids=tuple(references_of.get(member_id, ())),
             look_reference_ids=looks_of.get(member_id, {}),
+            reference_assets={
+                reference.id: (reference.source, reference.asset_id)
+                for reference in references
+                if reference.cast_member_id == member_id
+            },
         )
         for member_id, member in members.items()
     }

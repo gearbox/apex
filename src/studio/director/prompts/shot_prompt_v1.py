@@ -33,8 +33,8 @@ Otherwise set refusal to null.
 - Stay faithful to <shot>, <style>, <scene> and <cast>. Do not add characters, and do not add
   text on screen: no titles, captions, subtitles or logos.
 - <base_prompt> is the prompt to start from. Where it names reference images ("Image 1", "Image
-  2-3"), keep every such name **exactly as written** and attached to the same person: the numbers
-  say which reference picture is whom.
+  2-3", or several, like "Image 1 and Image 3"), keep each exactly as written and attached to the
+  same person: the numbers say which reference picture is whom.
 - <lyrics> are the lines sung during this shot. Use their imagery as inspiration; never quote them.
 """
 

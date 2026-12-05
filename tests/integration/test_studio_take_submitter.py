@@ -13,12 +13,13 @@ from sqlalchemy import func, select, text, update
 
 from src.api.services.studio_takes.submitter import MAX_ATTEMPTS, throttle_delay_seconds
 from src.core.enums import GenerationType, JobStatus, VideoResolution
+from src.core.library_ref import LibraryAssetSource
 from src.db.models.billing import TokenTransaction
 from src.db.models.storage import GenerationJob
 from src.db.models.studio import StudioShotTake
 from src.db.repositories.studio_takes import StudioTakeRepository
 from src.studio.storyboard import ShotCast
-from tests.cast_support import cast_service
+from tests.cast_support import cast_service, create_body, ref_in
 from tests.studio_takes_support import PRODUCT, SubmitterRig, TakeWorld
 
 if TYPE_CHECKING:
@@ -142,6 +143,56 @@ async def test_references_are_sent_in_their_stored_order(
         )
     expected = [by_id[ref].asset_id for ref in take.reference_ids]
     assert [asset for _, asset in rig.provider.sources[0]] == expected
+
+
+@pytest.mark.parametrize("member_count", [1, 2])
+async def test_shared_cast_assets_are_quoted_and_sent_once(
+    take_world: TakeWorld, rig: SubmitterRig, member_count: int
+) -> None:
+    shared = await take_world.hold.upload(take_world.user)
+    members = []
+    async with take_world.sessions()() as session:
+        for index in range(member_count):
+            references = (
+                [ref_in("Mira 1", shared), ref_in("Mira 2", shared)]
+                if member_count == 1
+                else [ref_in(f"Member {index}", shared)]
+            )
+            members.append(
+                await cast_service(session).create(
+                    take_world.user_id,
+                    PRODUCT,
+                    create_body(
+                        "Mira" if member_count == 1 else f"Member {index}", references=references
+                    ),
+                )
+            )
+        await session.commit()
+    document = take_world.with_cast(
+        take_world.shot_ids[0],
+        *(ShotCast(cast_member_id=member.id) for member in members),
+    )
+    take_world.storyboard_id = await take_world.new_storyboard(document)
+    take_world.document = document
+
+    async with take_world.sessions()() as session:
+        quote = await take_world.service(session).quote(
+            take_world.storyboard_id,
+            scope="shots",
+            shot_ids=(take_world.shot_ids[0],),
+            resolution=VideoResolution.RES_720P,
+            user_id=take_world.user_id,
+            product_id=PRODUCT,
+        )
+    assert quote.takes[0].reference_count == 1
+
+    (take,) = await rig.queue(None, take_world.shot_ids[0])
+    assert len(take.reference_ids) == 1
+    await rig.submitter.tick()
+
+    row = (await rig.rows())[take.id]
+    assert row.status == "submitted"
+    assert rig.provider.sources == [[(LibraryAssetSource.UPLOAD.value, shared.id)]]
 
 
 async def test_nothing_due_means_nothing_is_sent(rig: SubmitterRig) -> None:

@@ -7,8 +7,11 @@ from __future__ import annotations
 from uuid import UUID, uuid4
 
 import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 from msgspec.structs import replace
 
+from src.core.library_ref import LibraryAssetSource
 from src.studio.storyboard import Scene, Shot, ShotCast, StoryboardDocument
 from src.studio.takes import (
     CastRenderInfo,
@@ -16,6 +19,7 @@ from src.studio.takes import (
     compose_shot_prompt,
     find_shot,
     image_markers,
+    image_name,
     iter_shots,
     missing_image_markers,
     pick_references,
@@ -53,10 +57,25 @@ def _board(shot: Shot, **scene_changes: object) -> tuple[StoryboardDocument, Sce
     return board, scene, shot
 
 
-def _info(name: str, refs: int, *, appearance: str | None = None) -> CastRenderInfo:
+def _info(
+    name: str,
+    refs: int,
+    *,
+    appearance: str | None = None,
+    asset_ids: tuple[UUID, ...] | None = None,
+) -> CastRenderInfo:
     ids = tuple(uuid4() for _ in range(refs))
+    assets = asset_ids or tuple(uuid4() for _ in range(refs))
+    assert len(assets) == refs
     return CastRenderInfo(
-        name=name, appearance=appearance, reference_ids=ids, look_reference_ids={}
+        name=name,
+        appearance=appearance,
+        reference_ids=ids,
+        look_reference_ids={},
+        reference_assets={
+            ref_id: (LibraryAssetSource.UPLOAD, asset_id)
+            for ref_id, asset_id in zip(ids, assets, strict=True)
+        },
     )
 
 
@@ -194,7 +213,7 @@ def test_a_member_without_references_does_not_take_a_slot() -> None:
     cast = {ids[0]: _info("A", 0), ids[1]: _info("B", 9), ids[2]: _info("C", 9)}
     plans = pick_references(shot, cast)
     assert [len(plan.reference_ids) for plan in plans] == [0, 4, 4]
-    assert plans[0].first_image is None
+    assert plans[0].images == ()
 
 
 def test_references_keep_their_stored_order_and_images_are_numbered_across_members() -> None:
@@ -202,8 +221,133 @@ def test_references_keep_their_stored_order_and_images_are_numbered_across_membe
     cast = {ids[0]: _info("A", 3), ids[1]: _info("B", 2)}
     plans = pick_references(shot, cast)
     assert plans[0].reference_ids == cast[ids[0]].reference_ids[:3]
-    assert (plans[0].first_image, plans[0].last_image) == (1, 3)
-    assert (plans[1].first_image, plans[1].last_image) == (4, 5)
+    assert plans[0].images == (1, 2, 3)
+    assert plans[1].images == (4, 5)
+
+
+def test_two_references_to_one_asset_in_a_member_are_one_image() -> None:
+    shot = _shot(cast=(ShotCast(cast_member_id=MEMBER),))
+    shared = uuid4()
+    info = _info("Mira", 2, asset_ids=(shared, shared))
+    plan = pick_references(shot, {MEMBER: info})[0]
+
+    assert plan.images == (1,)
+    assert len(plan.reference_ids) == 1
+    assert plan.reference_ids == (info.reference_ids[0],)
+    board, scene, _ = _board(shot)
+    assert compose_shot_prompt(board, scene, shot, (plan,)).splitlines()[-1] == "Image 1 is Mira"
+
+
+def test_shared_assets_across_members_reuse_image_numbers() -> None:
+    shot, ids = _shot_with_members(2)
+    asset_a, asset_b = uuid4(), uuid4()
+    mira = _info("Mira", 1, asset_ids=(asset_a,))
+    lena = _info("Lena", 2, asset_ids=(asset_a, asset_b))
+    plans = pick_references(shot, {ids[0]: mira, ids[1]: lena})
+    board, scene, _ = _board(shot)
+    prompt = compose_shot_prompt(board, scene, shot, plans)
+
+    assert plans[0].images == (1,)
+    assert plans[1].images == (1, 2)
+    assert tuple(ref for plan in plans for ref in plan.reference_ids) == (
+        mira.reference_ids[0],
+        lena.reference_ids[1],
+    )
+    assert "Image 1 is Mira" in prompt
+    assert "Image 1–2 are Lena" in prompt
+
+
+def test_non_contiguous_shared_images_are_named_as_separate_markers() -> None:
+    shot, ids = _shot_with_members(3)
+    a, b, c, d = (uuid4() for _ in range(4))
+    cast = {
+        ids[0]: _info("Mira", 2, asset_ids=(a, b)),
+        ids[1]: _info("Lena", 1, asset_ids=(c,)),
+        ids[2]: _info("Kai", 2, asset_ids=(a, d)),
+    }
+    plans = pick_references(shot, cast)
+    board, scene, _ = _board(shot)
+    prompt = compose_shot_prompt(board, scene, shot, plans)
+
+    assert plans[2].images == (1, 4)
+    assert image_name(plans[2]) == "Image 1 and Image 4"
+    assert "Image 1 and Image 4 are Kai" in prompt
+    assert image_markers(prompt) == {"Image 1-2", "Image 3", "Image 1", "Image 4"}
+
+
+def test_duplicate_images_are_free_and_new_images_remain_within_the_share() -> None:
+    shot, ids = _shot_with_members(2)
+    shared = tuple(uuid4() for _ in range(4))
+    new = tuple(uuid4() for _ in range(4))
+    cast = {
+        ids[0]: _info("Mira", 8, asset_ids=(*shared, *(uuid4() for _ in range(4)))),
+        ids[1]: _info("Lena", 8, asset_ids=(*shared, *new)),
+    }
+    plans = pick_references(shot, cast)
+
+    assert plans[0].images == (1, 2, 3, 4)
+    assert plans[1].images == tuple(range(1, 9))
+    assert len(tuple(ref for plan in plans for ref in plan.reference_ids)) == 8
+
+
+@settings(max_examples=100, suppress_health_check=[HealthCheck.too_slow])
+@given(
+    member_assets=st.lists(
+        st.lists(st.integers(min_value=0, max_value=12), min_size=0, max_size=10),
+        min_size=0,
+        max_size=3,
+    )
+)
+def test_shared_asset_plans_preserve_numbering_invariants(
+    member_assets: list[list[int]],
+) -> None:
+    shot, member_ids = _shot_with_members(len(member_assets))
+    distinct_assets = {label: uuid4() for refs in member_assets for label in refs}
+    cast = {
+        member_id: _info(
+            f"M{index}", len(labels), asset_ids=tuple(distinct_assets[label] for label in labels)
+        )
+        for index, (member_id, labels) in enumerate(zip(member_ids, member_assets, strict=True))
+    }
+    plans = pick_references(shot, cast)
+    introduced = tuple(ref for plan in plans for ref in plan.reference_ids)
+    member_by_reference = {
+        reference_id: plan.member_id for plan in plans for reference_id in plan.reference_ids
+    }
+    introduced_assets = [
+        cast[member_by_reference[reference_id]].reference_assets[reference_id]
+        for reference_id in introduced
+    ]
+
+    assert len(introduced) <= 8
+    assert len(introduced_assets) == len(set(introduced_assets))
+    image_assets = dict(zip(range(1, len(introduced_assets) + 1), introduced_assets, strict=True))
+    for plan in plans:
+        assert all(1 <= image <= len(introduced) for image in plan.images)
+        member_asset_keys = set(cast[plan.member_id].reference_assets.values())
+        assert all(image_assets[image] in member_asset_keys for image in plan.images)
+
+    # With no shared assets, allocation is exactly the old fair contiguous prefix per member.
+    if len({label for refs in member_assets for label in refs}) == sum(map(len, member_assets)):
+        active = sum(bool(labels) for labels in member_assets)
+        shares = (
+            [
+                8 // active + (index < 8 % active)
+                for index, labels in enumerate(member_assets)
+                if labels
+            ]
+            if active
+            else []
+        )
+        rank = 0
+        next_image = 1
+        for labels, plan in zip(member_assets, plans, strict=True):
+            expected_count = min(len(labels), shares[rank]) if labels else 0
+            if labels:
+                rank += 1
+            assert plan.images == tuple(range(next_image, next_image + expected_count))
+            assert plan.reference_ids == cast[plan.member_id].reference_ids[:expected_count]
+            next_image += expected_count
 
 
 def test_a_look_selects_only_its_own_references() -> None:
@@ -237,6 +381,7 @@ def replace_info(info: CastRenderInfo, **changes: object) -> CastRenderInfo:
         appearance=info.appearance,
         reference_ids=info.reference_ids,
         look_reference_ids=changes.get("look_reference_ids", info.look_reference_ids),  # type: ignore[arg-type]
+        reference_assets=info.reference_assets,
     )
 
 
@@ -457,6 +602,11 @@ def test_a_rewrite_that_keeps_every_marker_misses_none() -> None:
 def test_a_dropped_marker_is_reported() -> None:
     source = "Image 1–3 are Mira, Image 4 is Jo."
     assert missing_image_markers(source, "Mira walks.") == {"Image 1-3", "Image 4"}
+
+
+def test_a_rewrite_that_drops_a_non_contiguous_marker_is_reported() -> None:
+    source = "Image 1 and Image 4 are Kai"
+    assert missing_image_markers(source, "Image 1 is Kai") == {"Image 4"}
 
 
 def test_a_renumbered_marker_counts_as_missing() -> None:

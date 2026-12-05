@@ -21,8 +21,9 @@ import math
 import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
-from uuid import UUID  # noqa: TC003 - runtime: dataclass annotations
+from uuid import UUID
 
+from src.core.library_ref import LibraryAssetSource
 from src.studio.constraints import TAKE_MAX_REFERENCES
 from src.studio.validation import normalize_block
 
@@ -31,7 +32,11 @@ if TYPE_CHECKING:
 
     from src.studio.storyboard import Scene, Shot, StoryboardDocument
 
+AssetKey = tuple[LibraryAssetSource, UUID]
+"""Plain identity of a library asset, independent of how its bytes are stored."""
+
 __all__ = [
+    "AssetKey",
     "CastRenderInfo",
     "ReferencePlan",
     "ShotRenderPlan",
@@ -59,13 +64,15 @@ class CastRenderInfo:
     """What a take needs to know of one cast member (read by the service, never by this module).
 
     ``reference_ids`` are the member's reference images in their stored order; each look names a
-    subset of them (``look_reference_ids``, also in the stored order).
+    subset of them (``look_reference_ids``, also in the stored order). ``reference_assets`` maps
+    each reference to the library asset it holds, so references to the same asset are one image.
     """
 
     name: str
     appearance: str | None
     reference_ids: tuple[UUID, ...]
     look_reference_ids: Mapping[UUID, tuple[UUID, ...]]
+    reference_assets: Mapping[UUID, AssetKey]
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,16 +82,11 @@ class ReferencePlan:
     member_id: UUID
     name: str
     appearance: str | None
+    """The member's chosen appearance text."""
     reference_ids: tuple[UUID, ...]
-    first_image: int | None
-    """The 1-based number of the member's first reference in the prompt, ``None`` without any."""
-
-    @property
-    def last_image(self) -> int | None:
-        """The number of the member's last reference."""
-        if self.first_image is None:
-            return None
-        return self.first_image + len(self.reference_ids) - 1
+    """The references this member introduced, in image order."""
+    images: tuple[int, ...]
+    """Distinct 1-based image numbers named for this member, in ascending order."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,10 +176,13 @@ def pick_references(shot: Shot, cast: Mapping[UUID, CastRenderInfo]) -> tuple[Re
 
     A member contributes the references of the look the shot names, else all of their own, in
     their stored order (a look without references contributes none). The model takes at most
-    :data:`~src.studio.constraints.TAKE_MAX_REFERENCES` images, so the slots are shared fairly
-    among the members **that have references**: each of ``k`` of them gets ``8 // k``, and the
-    remainder goes to the earliest. A member who has fewer than their share leaves the rest
-    unused. Images are numbered from 1 across the plans, in order.
+    :data:`~src.studio.constraints.TAKE_MAX_REFERENCES` distinct library assets, so the slots are
+    shared fairly among the members **that have references**, before deduplication: each of ``k``
+    of them gets ``8 // k``, and the remainder goes to the earliest. Walking members and their
+    chosen references in stored order, a repeated asset reuses its image number for free. A member
+    may introduce at most their share of new images; unused share is not redistributed. Each plan
+    names all distinct images its member uses, while ``reference_ids`` records only references that
+    introduced an image. Images are numbered from 1 in first-seen order.
 
     Raises:
         KeyError: A cast member of the shot is missing from ``cast`` (the service checks first).
@@ -196,36 +201,67 @@ def pick_references(shot: Shot, cast: Mapping[UUID, CastRenderInfo]) -> tuple[Re
     plans: list[ReferencePlan] = []
     next_image = 1
     rank = 0
+    image_for_asset: dict[AssetKey, int] = {}
     for member_id, info, chosen in candidates:
-        taken: tuple[UUID, ...] = ()
-        first_image: int | None = None
+        introduced: list[UUID] = []
+        images: list[int] = []
+        new_images = 0
+        share = 0
         if chosen:
-            taken = chosen[: shares[rank]]
+            share = shares[rank]
             rank += 1
-            first_image = next_image
-            next_image += len(taken)
+            for reference_id in chosen:
+                asset = info.reference_assets[reference_id]
+                image = image_for_asset.get(asset)
+                if image is not None:
+                    if image not in images:
+                        images.append(image)
+                    continue
+                if new_images >= share:
+                    continue
+                image = next_image
+                next_image += 1
+                image_for_asset[asset] = image
+                introduced.append(reference_id)
+                images.append(image)
+                new_images += 1
         plans.append(
             ReferencePlan(
                 member_id=member_id,
                 name=info.name,
                 appearance=info.appearance,
-                reference_ids=taken,
-                first_image=first_image,
+                reference_ids=tuple(introduced),
+                images=tuple(sorted(images)),
             )
         )
     return tuple(plans)
 
 
 def image_name(plan: ReferencePlan) -> str | None:
-    """The name the template gives the plan's images: ``Image 4`` or ``Image 1-3`` (``None``
-    without references). The one spelling of it: the template, the rewrite's context and the
-    checks all read the images by this name."""
-    if plan.first_image is None:
+    """The name the template gives the plan's images (``Image 4`` or ``Image 1-3``).
+
+    Non-contiguous runs are separate complete markers, joined with English list punctuation, so
+    the rewrite check can still parse every image number independently.
+    """
+    if not plan.images:
         return None
-    last = plan.last_image
-    if last == plan.first_image:
-        return f"Image {plan.first_image}"
-    return f"Image {plan.first_image}{_EN_DASH}{last}"
+    runs: list[tuple[int, int]] = []
+    first = last = plan.images[0]
+    for image in plan.images[1:]:
+        if image == last + 1:
+            last = image
+        else:
+            runs.append((first, last))
+            first = last = image
+    runs.append((first, last))
+    labels = [
+        f"Image {start}" if start == end else f"Image {start}{_EN_DASH}{end}" for start, end in runs
+    ]
+    if len(labels) == 1:
+        return labels[0]
+    if len(labels) == 2:
+        return f"{labels[0]} and {labels[1]}"
+    return f"{', '.join(labels[:-1])} and {labels[-1]}"
 
 
 def _cast_line(plan: ReferencePlan) -> str | None:
@@ -233,7 +269,7 @@ def _cast_line(plan: ReferencePlan) -> str | None:
     name = image_name(plan)
     if name is None:
         return f"{plan.name}: {appearance}" if appearance else None
-    verb = "is" if plan.last_image == plan.first_image else "are"
+    verb = "is" if len(plan.images) == 1 else "are"
     return f"{name} {verb} {plan.name}" + (f": {appearance}" if appearance else "")
 
 
