@@ -139,8 +139,10 @@ class JobRepository(BaseRepository[GenerationJob]):
         """Get a job by ID, optionally scoped to a user.
 
         When ``user_id`` is provided, soft-deleted jobs are excluded
-        (user-facing). When ``user_id`` is ``None``, all jobs are
-        returned including soft-deleted (internal/system use).
+        (user-facing). ``hidden_from_library`` does not prevent an owner
+        from reading a job by ID; studio take views and job polling use this
+        path. When ``user_id`` is ``None``, all jobs are returned including
+        soft-deleted (internal/system use).
 
         Args:
             job_id: Job ID to look up.
@@ -154,6 +156,7 @@ class JobRepository(BaseRepository[GenerationJob]):
         if user_id is None:
             return await self._session.get(GenerationJob, job_id)
 
+        # Hidden jobs remain readable by ID; this is used for take views and polling.
         result = await self._session.execute(
             select(GenerationJob).where(
                 GenerationJob.id == job_id,
@@ -176,9 +179,11 @@ class JobRepository(BaseRepository[GenerationJob]):
             user_id: Owner — rows of other users are excluded.
 
         Returns:
-            Mapping from id to GenerationJob for rows that exist, are owned
-            by ``user_id``, and are not soft-deleted. Missing/foreign ids
-            are simply absent from the result.
+        Mapping from id to GenerationJob for rows that exist, are owned
+        by ``user_id``, and are not soft-deleted. Missing/foreign ids
+        are simply absent from the result. Hidden jobs remain resolvable
+        because library lineage hydrates jobs for outputs it has already
+        filtered by visibility.
         """
         if not ids:
             return {}
@@ -265,8 +270,11 @@ class JobRepository(BaseRepository[GenerationJob]):
 
         query = select(GenerationJob).where(GenerationJob.user_id == user_id)
 
-        # Exclude soft-deleted jobs from user-facing listings
-        query = query.where(GenerationJob.is_deleted.is_(False))
+        # The jobs history mirrors the library: hidden studio jobs are not listed.
+        query = query.where(
+            GenerationJob.is_deleted.is_(False),
+            GenerationJob.hidden_from_library.is_(False),
+        )
 
         if status is not None:
             query = query.where(GenerationJob.status == status)
@@ -385,6 +393,8 @@ class JobRepository(BaseRepository[GenerationJob]):
     ) -> Sequence[GenerationJob]:
         """Return in-progress Aisha jobs whose GPU session is active.
 
+        This is a worker queue, so library-hidden jobs remain eligible.
+
         Eager-loads ``gpu_session`` so the poller can read tunnel_hostname
         on detached objects without triggering additional SQL.
 
@@ -450,6 +460,9 @@ class JobRepository(BaseRepository[GenerationJob]):
         - GET /v1/sessions/{id} response (in_flight_job_count field for
           frontend Pause-button gating)
 
+        This is an Aisha GPU-session count; take jobs use Alibaba and have no
+        ``gpu_session_id``.
+
         Args:
             gpu_session_id: Session whose in-flight jobs to count.
 
@@ -478,6 +491,9 @@ class JobRepository(BaseRepository[GenerationJob]):
         job of the model type being removed, but not by jobs on another model
         sharing the same session.
 
+        This is an Aisha GPU-session count; take jobs use Alibaba and have no
+        ``gpu_session_id``.
+
         Args:
             gpu_session_id: Session whose in-flight jobs to count.
             model_type: ModelType value to filter on.
@@ -503,6 +519,8 @@ class JobRepository(BaseRepository[GenerationJob]):
         provider: Provider,
     ) -> Sequence[GenerationJob]:
         """List pending video generation jobs for polling.
+
+        This is a worker queue: hidden studio take jobs still need status polling.
 
         Returns jobs that are queued or running, have a video-output
         generation type (every ``GenerationType`` whose ``output_kind`` is

@@ -881,7 +881,10 @@ class UserRepository:
         return None if row is None else row[0]
 
     async def get_user_job_count(self, user_id: UUID) -> dict[str, int]:
-        """Get job counts by status for a user.
+        """Get generated-work usage counts by status for a user.
+
+        Jobs hidden from the library still count here: these are usage
+        statistics, not the user's jobs-history listing.
 
         Args:
             user_id: User ID.
