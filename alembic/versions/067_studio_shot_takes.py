@@ -53,11 +53,34 @@ def upgrade() -> None:
         ["id", "user_id", "product_id"],
     )
 
+    # The idempotency record is claimed before any track / audio lock, and stays after its takes
+    # are removed so retries still have a stable outcome.
+    op.create_table(
+        "studio_take_requests",
+        sa.Column("id", _UUID, nullable=False),
+        sa.Column("user_id", _UUID, nullable=False),
+        sa.Column("product_id", sa.String(32), nullable=False),
+        sa.Column("idempotency_key", sa.String(128), nullable=False),
+        sa.Column("request_hash", sa.String(64), nullable=False),
+        sa.Column("storyboard_id", _UUID, nullable=True),
+        sa.Column("created_at", _TS, server_default=_NOW, nullable=False),
+        sa.PrimaryKeyConstraint("id"),
+        sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
+        sa.UniqueConstraint(
+            "user_id",
+            "idempotency_key",
+            name="uq_studio_take_requests_user_idempotency",
+        ),
+    )
+    op.create_index("ix_studio_take_requests_product_id", "studio_take_requests", ["product_id"])
+    op.create_index("ix_studio_take_requests_user_id", "studio_take_requests", ["user_id"])
+
     op.create_table(
         "studio_shot_takes",
         sa.Column("id", _UUID, nullable=False),
         sa.Column("product_id", sa.String(32), nullable=False),
         sa.Column("user_id", _UUID, nullable=False),
+        sa.Column("request_id", _UUID, nullable=False),
         sa.Column("audio_version_id", _UUID, nullable=False),
         sa.Column("shot_id", _UUID, nullable=False),
         sa.Column("storyboard_id", _UUID, nullable=True),
@@ -82,12 +105,11 @@ def upgrade() -> None:
         sa.Column("attempts", sa.SmallInteger(), server_default=sa.text("0"), nullable=False),
         sa.Column("next_attempt_at", _TS, server_default=_NOW, nullable=False),
         sa.Column("lease_expires_at", _TS, nullable=True),
-        sa.Column("idempotency_key", sa.String(128), nullable=False),
-        sa.Column("request_hash", sa.String(64), nullable=False),
         sa.Column("created_at", _TS, server_default=_NOW, nullable=False),
         sa.Column("updated_at", _TS, server_default=_NOW, nullable=False),
         sa.PrimaryKeyConstraint("id"),
         sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
+        sa.ForeignKeyConstraint(["request_id"], ["studio_take_requests.id"], ondelete="CASCADE"),
         sa.ForeignKeyConstraint(
             ["audio_version_id", "user_id", "product_id"],
             _AUDIO_OWNER_COLUMNS,
@@ -106,9 +128,7 @@ def upgrade() -> None:
             name="fk_studio_shot_takes_job",
             ondelete="SET NULL",
         ),
-        sa.UniqueConstraint(
-            "user_id", "idempotency_key", "shot_id", name="uq_studio_shot_takes_idempotency"
-        ),
+        sa.UniqueConstraint("request_id", "shot_id", name="uq_studio_shot_takes_request_shot"),
         sa.UniqueConstraint(
             "id", "audio_version_id", "shot_id", name="uq_studio_shot_takes_id_audio_shot"
         ),
@@ -151,6 +171,7 @@ def upgrade() -> None:
     )
     op.create_index("ix_studio_shot_takes_product_id", "studio_shot_takes", ["product_id"])
     op.create_index("ix_studio_shot_takes_user_id", "studio_shot_takes", ["user_id"])
+    op.create_index("ix_studio_shot_takes_request_id", "studio_shot_takes", ["request_id"])
     op.create_index(
         "ix_studio_shot_takes_due",
         "studio_shot_takes",
@@ -275,7 +296,7 @@ def upgrade() -> None:
 def downgrade() -> None:
     # Hold the tables through the check and the drop so a concurrent write cannot slip in.
     op.execute(
-        "LOCK TABLE studio_shot_takes, studio_shot_picks, studio_runs IN ACCESS EXCLUSIVE MODE"
+        "LOCK TABLE studio_shot_takes, studio_shot_picks, studio_take_requests, studio_runs IN ACCESS EXCLUSIVE MODE"
     )
     # This also works in Alembic's offline SQL mode.
     op.execute(
@@ -283,10 +304,11 @@ def downgrade() -> None:
         DO $$ BEGIN
             IF EXISTS (SELECT 1 FROM studio_shot_takes)
                 OR EXISTS (SELECT 1 FROM studio_shot_picks)
+                OR EXISTS (SELECT 1 FROM studio_take_requests)
                 OR EXISTS (SELECT 1 FROM studio_runs WHERE kind = 'shot_prompt')
             THEN
                 RAISE EXCEPTION
-                    'Cannot downgrade 067 while shot takes, picks or shot_prompt runs exist';
+                    'Cannot downgrade 067 while shot takes, take requests, picks or shot_prompt runs exist';
             END IF;
         END $$;
         """)
@@ -319,5 +341,6 @@ def downgrade() -> None:
     op.drop_column("studio_runs", "result_text")
     op.drop_table("studio_shot_picks")
     op.drop_table("studio_shot_takes")
+    op.drop_table("studio_take_requests")
     op.drop_constraint("uq_studio_track_audio_id_owner", "studio_track_audio", type_="unique")
     op.drop_column("generation_jobs", "hidden_from_library")

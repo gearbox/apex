@@ -20,7 +20,7 @@ from src.db.models.studio import StudioShotTake
 from src.db.repositories.studio_takes import StudioTakeRepository
 from src.studio.storyboard import ShotCast
 from tests.cast_support import cast_service, create_body, ref_in
-from tests.studio_takes_support import PRODUCT, SubmitterRig, TakeWorld
+from tests.studio_takes_support import PRODUCT, SubmitterRig, TakeWorld, seed_request
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncEngine
@@ -257,11 +257,22 @@ async def _enqueue_rows(world: TakeWorld, count: int) -> list[StudioShotTake]:
     async with world.sessions()() as session:
         repo = StudioTakeRepository(session)
         for _ in range(count):
+            key = f"k-{uuid4().hex}"
+            request_hash = "h" * 64
+            request_id = await seed_request(
+                session,
+                user_id=world.user_id,
+                product_id=PRODUCT,
+                idempotency_key=key,
+                request_hash=request_hash,
+                storyboard_id=world.storyboard_id,
+            )
             out.append(
                 await repo.insert(
                     user_id=world.user_id,
                     product_id=PRODUCT,
                     audio_version_id=world.audio_id,
+                    request_id=request_id,
                     shot_id=world.shot_ids[0],
                     storyboard_id=world.storyboard_id,
                     fingerprint=world.fingerprint(world.shot_ids[0]),
@@ -273,8 +284,6 @@ async def _enqueue_rows(world: TakeWorld, count: int) -> list[StudioShotTake]:
                     resolution="720p",
                     aspect_ratio="16:9",
                     quoted_tokens=1,
-                    idempotency_key=f"k-{uuid4().hex}",
-                    request_hash="h" * 64,
                 )
             )
         await session.commit()

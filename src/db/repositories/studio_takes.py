@@ -25,7 +25,13 @@ from src.core.enums import JobStatus, StudioTakeStatus
 from src.core.uid import new_id
 from src.db.models.library import LibraryAssetHold
 from src.db.models.storage import GenerationJob, GenerationOutput
-from src.db.models.studio import StudioShotPick, StudioShotTake, StudioTrackAudio
+from src.db.models.studio import (
+    TAKE_REQUEST_USER_IDEMPOTENCY,
+    StudioShotPick,
+    StudioShotTake,
+    StudioTakeRequest,
+    StudioTrackAudio,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping, Sequence
@@ -39,6 +45,8 @@ __all__ = [
     "ClaimedTake",
     "StudioShotPickRepository",
     "StudioTakeRepository",
+    "StudioTakeRequestRepository",
+    "TakeRequestRow",
     "TakeRow",
 ]
 
@@ -101,6 +109,64 @@ class ClaimedTake:
     reference_ids: tuple[UUID, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class TakeRequestRow:
+    """The persisted request identity used to validate and replay a render key."""
+
+    id: UUID
+    product_id: str
+    request_hash: str
+
+
+class StudioTakeRequestRepository:
+    """Claim and read render-request idempotency records."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def claim(
+        self,
+        user_id: UUID,
+        product_id: str,
+        key: str,
+        request_hash: str,
+        storyboard_id: UUID | None,
+    ) -> UUID | None:
+        """Insert the key once; ``None`` means an earlier transaction owns it.
+
+        PostgreSQL waits for an uncommitted conflicting unique-index entry before deciding whether
+        this insert wins. On conflict, a following READ COMMITTED lookup sees the committed row.
+        """
+        result = await self._session.execute(
+            pg_insert(StudioTakeRequest)
+            .values(
+                id=new_id(),
+                user_id=user_id,
+                product_id=product_id,
+                idempotency_key=key,
+                request_hash=request_hash,
+                storyboard_id=storyboard_id,
+            )
+            .on_conflict_do_nothing(constraint=TAKE_REQUEST_USER_IDEMPOTENCY)
+            .returning(StudioTakeRequest.id)
+        )
+        return result.scalar_one_or_none()
+
+    async def get_by_key(self, user_id: UUID, key: str) -> TakeRequestRow | None:
+        result = await self._session.execute(
+            select(
+                StudioTakeRequest.id,
+                StudioTakeRequest.product_id,
+                StudioTakeRequest.request_hash,
+            ).where(
+                StudioTakeRequest.user_id == user_id,
+                StudioTakeRequest.idempotency_key == key,
+            )
+        )
+        row = result.one_or_none()
+        return None if row is None else TakeRequestRow(*row)
+
+
 def _take_row(row: Any) -> TakeRow:  # noqa: ANN401 - a SQLAlchemy Row
     return TakeRow(
         take=row[0],
@@ -158,6 +224,7 @@ class StudioTakeRepository:
         user_id: UUID,
         product_id: str,
         audio_version_id: UUID,
+        request_id: UUID,
         shot_id: UUID,
         storyboard_id: UUID,
         fingerprint: str,
@@ -169,21 +236,15 @@ class StudioTakeRepository:
         resolution: str,
         aspect_ratio: str,
         quoted_tokens: int,
-        idempotency_key: str,
-        request_hash: str,
     ) -> StudioShotTake:
-        """Insert a ``queued`` take, due now.
-
-        Raises:
-            sqlalchemy.exc.IntegrityError: The key already made a take for this shot
-                (``uq_studio_shot_takes_idempotency``); call inside ``session.begin_nested()``.
-        """
+        """Insert a ``queued`` take, due now, for a previously claimed request."""
         result = await self._session.execute(
             pg_insert(StudioShotTake)
             .values(
                 id=new_id(),
                 user_id=user_id,
                 product_id=product_id,
+                request_id=request_id,
                 audio_version_id=audio_version_id,
                 shot_id=shot_id,
                 storyboard_id=storyboard_id,
@@ -198,8 +259,6 @@ class StudioTakeRepository:
                 resolution=resolution,
                 aspect_ratio=aspect_ratio,
                 quoted_tokens=quoted_tokens,
-                idempotency_key=idempotency_key,
-                request_hash=request_hash,
                 # The wall clock, not the transaction's: the takes of one request keep the order
                 # they were inserted in, and the submitter sends them oldest first.
                 created_at=func.clock_timestamp(),
@@ -246,21 +305,21 @@ class StudioTakeRepository:
         )
         return [_take_row(row) for row in result.all()]
 
-    async def list_by_key(
-        self, *, user_id: UUID, product_id: str, idempotency_key: str
-    ) -> Sequence[StudioShotTake]:
-        """The takes an earlier request with this key created, oldest first."""
+    async def rows_by_request(
+        self, request_id: UUID, *, user_id: UUID, product_id: str
+    ) -> Sequence[TakeRow]:
+        """The remaining takes of a request, in their insertion (shot) order."""
         result = await self._session.execute(
-            select(StudioShotTake)
+            _joined_select()
             .where(
+                StudioShotTake.request_id == request_id,
                 StudioShotTake.user_id == user_id,
                 StudioShotTake.product_id == product_id,
-                StudioShotTake.idempotency_key == idempotency_key,
             )
             .order_by(StudioShotTake.created_at, StudioShotTake.id)
             .execution_options(**_FRESH)
         )
-        return result.scalars().all()
+        return [_take_row(row) for row in result.all()]
 
     async def rows_by_ids(
         self, take_ids: Collection[UUID], *, user_id: UUID, product_id: str

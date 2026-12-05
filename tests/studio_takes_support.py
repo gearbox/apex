@@ -28,7 +28,7 @@ from src.core.uid import new_id
 from src.db.models.billing import PricingRule, TokenAccount, TokenTransaction
 from src.db.models.storage import GenerationJob
 from src.db.models.studio import StudioShotTake
-from src.db.repositories.studio_takes import StudioTakeRepository
+from src.db.repositories.studio_takes import StudioTakeRepository, StudioTakeRequestRepository
 from src.studio.services.storyboard import StoryboardService
 from src.studio.storyboard import Scene, Shot, ShotCast, StoryboardDocument
 from src.studio.takes import shot_fingerprint
@@ -55,6 +55,7 @@ __all__ = [
     "SubmitterRig",
     "TakeWorld",
     "make_settings",
+    "seed_request",
     "seed_wan_pricing",
 ]
 
@@ -69,6 +70,28 @@ RULE_PER_SECOND = 3
 
 def make_settings(**overrides: Any) -> Settings:
     return hermetic_settings(jwt_secret_key="x" * 40, studio_enabled=True, **overrides)
+
+
+async def seed_request(
+    session: AsyncSession,
+    *,
+    user_id: UUID,
+    product_id: str,
+    idempotency_key: str,
+    request_hash: str,
+    storyboard_id: UUID | None,
+) -> UUID:
+    """Create a real request row for test-only direct inserts of take rows."""
+    request_id = await StudioTakeRequestRepository(session).claim(
+        user_id,
+        product_id,
+        idempotency_key,
+        request_hash,
+        storyboard_id,
+    )
+    if request_id is None:
+        raise AssertionError("test idempotency key was already claimed")
+    return request_id
 
 
 async def seed_wan_pricing(factory: async_sessionmaker[AsyncSession], *, created_by: UUID) -> None:
@@ -350,10 +373,21 @@ class TakeWorld:
 
         shot = self.shot(shot_id, document)
         async with self.sessions()() as session:
+            key = f"seed-{uuid4().hex}"
+            request_hash = "h" * 64
+            request_id = await seed_request(
+                session,
+                user_id=self.user_id,
+                product_id=PRODUCT,
+                idempotency_key=key,
+                request_hash=request_hash,
+                storyboard_id=self.storyboard_id,
+            )
             row = await StudioTakeRepository(session).insert(
                 user_id=self.user_id,
                 product_id=PRODUCT,
                 audio_version_id=self.audio_id,
+                request_id=request_id,
                 shot_id=shot_id,
                 storyboard_id=self.storyboard_id,
                 fingerprint=fingerprint or self.fingerprint(shot_id, document),
@@ -365,8 +399,6 @@ class TakeWorld:
                 resolution="720p",
                 aspect_ratio="16:9",
                 quoted_tokens=10,
-                idempotency_key=f"seed-{uuid4().hex}",
-                request_hash="h" * 64,
             )
             output = None
             if status == "failed":

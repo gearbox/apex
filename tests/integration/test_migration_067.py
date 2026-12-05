@@ -59,12 +59,12 @@ async def _seed_audio(connection: AsyncConnection) -> dict[str, Any]:
 
 
 _TAKE = """INSERT INTO studio_shot_takes
-    (id, user_id, product_id, audio_version_id, shot_id, storyboard_id, fingerprint, status,
+    (id, user_id, product_id, request_id, audio_version_id, shot_id, storyboard_id, fingerprint, status,
      job_id, error_code, mode, prompt, prompt_source, reference_ids, reference_count, duration_s,
-     resolution, aspect_ratio, quoted_tokens, idempotency_key, request_hash)
-    VALUES (:take, :user, 'synthara', :audio, :shot, :board, repeat('f', 64), :status,
+     resolution, aspect_ratio, quoted_tokens)
+    VALUES (:take, :user, 'synthara', :request_id, :audio, :shot, :board, repeat('f', 64), :status,
             :job_id, :error_code, :mode, :prompt, :prompt_source, CAST(:refs AS uuid[]),
-            :reference_count, :duration_s, '720p', '16:9', :quoted, :key, repeat('h', 64))"""
+            :reference_count, :duration_s, '720p', '16:9', :quoted)"""
 
 _DEFAULTS: dict[str, Any] = {
     "status": "queued",
@@ -103,6 +103,22 @@ async def _insert_take(
     connection: AsyncConnection, ids: dict[str, Any], **changes: Any
 ) -> dict[str, Any]:
     values = _take_values(ids, **changes)
+    await connection.execute(
+        text(
+            """INSERT INTO studio_take_requests
+               (id, user_id, product_id, idempotency_key, request_hash, storyboard_id)
+               VALUES (:request, :user, 'synthara', :key, repeat('h', 64), :board)
+               ON CONFLICT (user_id, idempotency_key) DO NOTHING"""
+        ),
+        {**values, "request": uuid4()},
+    )
+    values["request_id"] = await connection.scalar(
+        text(
+            "SELECT id FROM studio_take_requests WHERE user_id = :user AND idempotency_key = :key"
+        ),
+        values,
+    )
+    assert values["request_id"] is not None
     await connection.execute(text(_TAKE), values)
     return values
 
@@ -161,6 +177,7 @@ async def test_up_down_up_keeps_jobs_and_defaults_the_flag(fresh_database_url: s
         async with engine.connect() as connection:
             assert await _exists(connection, "studio_shot_takes")
             assert await _exists(connection, "studio_shot_picks")
+            assert await _exists(connection, "studio_take_requests")
             hidden = await connection.scalar(
                 text("SELECT hidden_from_library FROM generation_jobs WHERE id = :id"), {"id": job}
             )
@@ -169,6 +186,7 @@ async def test_up_down_up_keeps_jobs_and_defaults_the_flag(fresh_database_url: s
         async with engine.connect() as connection:
             assert not await _exists(connection, "studio_shot_takes")
             assert not await _exists(connection, "studio_shot_picks")
+            assert not await _exists(connection, "studio_take_requests")
             columns = await connection.execute(
                 text(
                     "SELECT column_name FROM information_schema.columns "
@@ -179,6 +197,7 @@ async def test_up_down_up_keeps_jobs_and_defaults_the_flag(fresh_database_url: s
         _alembic(url, "upgrade", "067")
         async with engine.connect() as connection:
             assert await _exists(connection, "studio_shot_takes")
+            assert await _exists(connection, "studio_take_requests")
             survivors = await connection.scalar(
                 text("SELECT count(*) FROM generation_jobs WHERE id = :id"), {"id": job}
             )
@@ -208,7 +227,7 @@ async def test_downgrade_refuses_while_takes_or_picks_exist(
         refused = _run_alembic(url, "downgrade", "066")
         assert refused.returncode != 0
         assert (
-            "Cannot downgrade 067 while shot takes, picks or shot_prompt runs exist"
+            "Cannot downgrade 067 while shot takes, take requests, picks or shot_prompt runs exist"
             in refused.stderr
         )
     finally:
@@ -283,7 +302,7 @@ async def test_one_request_makes_one_take_per_shot(db_engine: AsyncEngine) -> No
         ids = await _seed_audio(connection)
         await _insert_take(connection, ids, shot=ids["shot"], key="same")
         await _insert_take(connection, ids, shot=ids["other_shot"], key="same")
-        with pytest.raises(IntegrityError, match="uq_studio_shot_takes_idempotency"):
+        with pytest.raises(IntegrityError, match="uq_studio_shot_takes_request_shot"):
             await _insert_take(connection, ids, shot=ids["shot"], key="same")
 
 

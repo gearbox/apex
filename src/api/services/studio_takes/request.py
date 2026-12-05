@@ -59,11 +59,12 @@ from src.core.library_ref import AssetRef, LibraryAssetSource, format_asset_ref
 from src.core.model_registry import get_model_meta
 from src.core.uid import new_id
 from src.db.integrity import violated_constraint
-from src.db.models.studio import SHOT_PICK_HOLDER_KIND, TAKE_USER_IDEMPOTENCY
+from src.db.models.studio import SHOT_PICK_HOLDER_KIND
 from src.db.repositories.studio_storyboard import StudioStoryboardRepository
 from src.db.repositories.studio_takes import (
     StudioShotPickRepository,
     StudioTakeRepository,
+    StudioTakeRequestRepository,
     TakeRow,
 )
 from src.studio.constraints import TAKE_PROMPT_MAX_CHARS
@@ -196,6 +197,7 @@ class StudioTakeService:
         self._content_proxy = content_proxy
         self._settings = settings
         self._events = events
+        self._requests = StudioTakeRequestRepository(session)
         self._takes = StudioTakeRepository(session)
         self._picks = StudioShotPickRepository(session)
         self._boards = StudioStoryboardRepository(session)
@@ -503,22 +505,6 @@ class StudioTakeService:
             raise StudioDocumentInvalid(tuple(issues))
         return msgspec.structs.replace(data, prompts=prompts or None), prompts
 
-    async def _replay(
-        self, key: str, request_hash: str, user_id: UUID, product_id: str
-    ) -> RenderWrite | None:
-        existing = await self._takes.list_by_key(
-            user_id=user_id, product_id=product_id, idempotency_key=key
-        )
-        if not existing:
-            return None
-        if any(take.request_hash != request_hash for take in existing):
-            raise IdempotencyConflict
-        # Read again with their jobs: a replay shows the takes as they are now, not as queued.
-        current = await self._takes.rows_by_ids(
-            [take.id for take in existing], user_id=user_id, product_id=product_id
-        )
-        return RenderWrite(views=tuple(current), changed=False)
-
     async def render(
         self,
         storyboard_id: UUID,
@@ -550,18 +536,29 @@ class StudioTakeService:
         key = self._valid_key(idempotency_key)
         normalized, prompts = self._normalized(data)
         request_hash = _request_hash(storyboard_id, normalized)
-        replay = await self._replay(key, request_hash, user_id, product_id)
-        if replay is not None:
-            return replay
+        request_id = await self._requests.claim(
+            user_id, product_id, key, request_hash, storyboard_id
+        )
+        if request_id is None:
+            existing = await self._requests.get_by_key(user_id, key)
+            if existing is None:  # pragma: no cover - the unique insert just observed this row
+                raise RuntimeError("a conflicted take request disappeared")
+            if existing.product_id != product_id or existing.request_hash != request_hash:
+                raise IdempotencyConflict
+            # The request-key insert waits out concurrent submissions, so its committed row is
+            # now the only authority for replay, even if every take has since been deleted.
+            rows = await self._takes.rows_by_request(
+                existing.id, user_id=user_id, product_id=product_id
+            )
+            return RenderWrite(views=tuple(rows), changed=False)
 
+        # Lock order is request key, then track, then audio. Same-key requests serialize before
+        # either track/audio lock, so they cannot form a cross-track lock cycle.
         board = await self._board(storyboard_id, user_id, product_id)
         # Track, then audio version. The storyboard is read again once they are held: it may have
         # been deleted while this request waited.
         await lock_owned_audio(self._session, board.audio_id, user_id, product_id)
         board = await self._board(storyboard_id, user_id, product_id)
-        replay = await self._replay(key, request_hash, user_id, product_id)
-        if replay is not None:
-            return replay
 
         rows = await self._takes.list_for_audio(
             board.audio_id, user_id=user_id, product_id=product_id
@@ -608,37 +605,26 @@ class StudioTakeService:
             raise ShotTakeLimit(per_shot)
 
         aspect_ratio = board.document.aspect_ratio
-        try:
-            async with self._session.begin_nested():
-                inserted = [
-                    await self._takes.insert(
-                        user_id=user_id,
-                        product_id=product_id,
-                        audio_version_id=board.audio_id,
-                        shot_id=plan.shot_id,
-                        storyboard_id=board.storyboard_id,
-                        fingerprint=plan.fingerprint,
-                        mode=plan.mode,
-                        prompt=sent[plan.shot_id][0],
-                        prompt_source=sent[plan.shot_id][1].value,
-                        reference_ids=plan.reference_ids,
-                        duration_s=plan.duration_s,
-                        resolution=normalized.resolution.value,
-                        aspect_ratio=aspect_ratio,
-                        quoted_tokens=price,
-                        idempotency_key=key,
-                        request_hash=request_hash,
-                    )
-                    for plan, price in zip(plans, prices, strict=True)
-                ]
-        except IntegrityError as exc:
-            if violated_constraint(exc, frozenset({TAKE_USER_IDEMPOTENCY})) is None:
-                raise
-            # The same key raced in through another storyboard of this user: it is a replay.
-            replay = await self._replay(key, request_hash, user_id, product_id)
-            if replay is not None:
-                return replay
-            raise IdempotencyConflict from None
+        inserted = [
+            await self._takes.insert(
+                user_id=user_id,
+                product_id=product_id,
+                audio_version_id=board.audio_id,
+                request_id=request_id,
+                shot_id=plan.shot_id,
+                storyboard_id=board.storyboard_id,
+                fingerprint=plan.fingerprint,
+                mode=plan.mode,
+                prompt=sent[plan.shot_id][0],
+                prompt_source=sent[plan.shot_id][1].value,
+                reference_ids=plan.reference_ids,
+                duration_s=plan.duration_s,
+                resolution=normalized.resolution.value,
+                aspect_ratio=aspect_ratio,
+                quoted_tokens=price,
+            )
+            for plan, price in zip(plans, prices, strict=True)
+        ]
         logger.info(
             "studio.takes.queued",
             audio_id=str(board.audio_id),
