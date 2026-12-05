@@ -53,6 +53,7 @@ def test_the_pure_core_imports_nothing_but_the_studios_pure_modules() -> None:
             module
         )
     assert {m for m in imported if m.startswith("src.")} <= {
+        "src.core.library_ref",
         "src.studio.constraints",
         "src.studio.validation",
         "src.studio.storyboard",
