@@ -26,11 +26,13 @@ __all__ = [
     "SunoBeat",
     "SunoClientPort",
     "SunoCreateBody",
+    "SunoCreateControls",
     "SunoCreation",
     "SunoDownload",
     "SunoDownloadFetcherPort",
     "SunoSection",
     "SunoSong",
+    "SunoSongOptions",
     "SunoStream",
     "SunoVoice",
     "SunoWord",
@@ -44,6 +46,17 @@ type DownloadStatus = Literal["ok", "processing", "requires_credit"]
 type DownloadFormat = Literal["mp3", "wav"]
 type VocalGender = Literal["male", "female"]
 type VoiceCollection = Literal["own", "loved"]
+
+
+@dataclass(frozen=True, slots=True)
+class SunoSongOptions:
+    """Validated options Suno returned for one song; Max Mode is display-only."""
+
+    model: str | None
+    weirdness: float | None
+    style_influence: float | None
+    variety: int | None
+    max_mode: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +75,8 @@ class SunoSong:
     style: str | None = field(repr=False)
     negative_style: str | None = field(repr=False)
     """The styles Suno was told to avoid; absent from clips that have none."""
+    options: SunoSongOptions
+    """Validated song options; Max Mode is shown but never imported into a plan."""
     song_url: str | None = field(default=None, repr=False)
     """The song's page on suno.com (``https`` only); absent from some clips."""
 
@@ -127,6 +142,15 @@ class SunoDownload:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class SunoCreateControls:
+    """Explicit advanced controls for one custom-mode generation."""
+
+    style_influence: float | None = None
+    weirdness: float | None = None
+    variety: int | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class SunoCreateBody:
     """A custom-mode generation request. A ``None`` field is **not sent**: Suno treats a present
     field as set."""
@@ -141,6 +165,7 @@ class SunoCreateBody:
     vocal_gender: VocalGender | None = None
     voice_id: str | None = None
     """Not with ``vocal_gender``. A voice always sings, so it overrides ``instrumental``."""
+    controls: SunoCreateControls | None = None
 
 
 @dataclass(frozen=True, slots=True)

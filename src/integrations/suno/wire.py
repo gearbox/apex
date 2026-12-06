@@ -56,12 +56,22 @@ __all__ = [
 Timestamp = Annotated[datetime, Meta(tz=True)]
 
 
+class WireControls(Struct, frozen=True, kw_only=True):
+    style_influence: float | int | None = None
+    weirdness: float | int | None = None
+    # A non-integer is accepted at the wire boundary and dropped by the adapter, per SI-3.
+    variety: int | float | None = None
+
+
 class WireSongMetadata(Struct, frozen=True, kw_only=True):
     lyrics: str | None
     style: str | None
     duration: float | None = None
     """Required on a ``complete`` song (the adapter checks); an unfinished clip may lack it."""
     negative_style: str | None = None
+    model: str | None = None
+    controls: WireControls | None = None
+    max_mode: bool | None = None
 
 
 class WireSong(Struct, frozen=True, kw_only=True):

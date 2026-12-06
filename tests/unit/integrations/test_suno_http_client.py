@@ -118,7 +118,78 @@ async def test_get_song_reads_the_same_clip_object_as_a_library_item() -> None:
 
     listed = (await _json(fixture("library")).client.list_songs(_TOKEN, cursor=None, limit=2)).items
     assert song == listed[1]
+    assert song.options.max_mode is False
+    assert song.options.model == "v6"
     assert str(suno.requests[0].url) == f"{_BASE}/audio/{_SONG}"
+
+
+async def test_song_options_map_controls_model_and_max_mode() -> None:
+    body = fixture("audio")
+    body["metadata"].update(
+        {
+            "model": "v6-wild",
+            "controls": {"style_influence": 0.86, "weirdness": 0.63, "variety": 1},
+            "max_mode": True,
+        }
+    )
+
+    song = await _json(body).client.get_song(_TOKEN, _SONG)
+
+    assert (
+        song.options.model,
+        song.options.weirdness,
+        song.options.style_influence,
+        song.options.variety,
+        song.options.max_mode,
+    ) == ("v6-wild", 0.63, 0.86, 1, True)
+
+
+async def test_missing_model_and_variety_are_not_inferred() -> None:
+    body = fixture("audio")
+    body["metadata"]["controls"] = {"style_influence": 0.89, "weirdness": 0.63}
+    body["metadata"].pop("model", None)
+    body["metadata"].pop("max_mode", None)
+
+    song = await _json(body).client.get_song(_TOKEN, _SONG)
+
+    assert song.options.model is None
+    assert song.options.variety is None
+    assert song.options.max_mode is False
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("model", "SECRET Invalid Model"),
+        ("weirdness", 1.01),
+        ("style_influence", -0.01),
+        ("variety", 5),
+        ("variety", 1.5),
+    ],
+)
+async def test_invalid_song_option_is_dropped_and_logged_by_field_only(
+    field: str, value: object
+) -> None:
+    body = fixture("audio")
+    body["metadata"]["model"] = "v6"
+    body["metadata"]["controls"] = {
+        "style_influence": 0.8,
+        "weirdness": 0.6,
+        "variety": 1,
+    }
+    if field == "model":
+        body["metadata"][field] = value
+    else:
+        body["metadata"]["controls"][field] = value
+
+    with capture_logs() as logs:
+        song = await _json(body).client.get_song(_TOKEN, _SONG)
+
+    (event,) = [entry for entry in logs if entry["event"] == "suno.song.option_dropped"]
+    assert set(event) == {"event", "log_level", "field"}
+    assert event["field"] == field
+    assert getattr(song.options, field) is None
+    assert value.__str__() not in json.dumps(logs, default=str)
 
 
 async def test_a_negative_style_is_read_when_suno_sends_one() -> None:
