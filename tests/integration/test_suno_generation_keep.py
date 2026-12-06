@@ -109,6 +109,32 @@ def mp3(tmp_path_factory: pytest.TempPathFactory) -> bytes:
 
 
 @pytest.fixture(scope="module")
+def wav(tmp_path_factory: pytest.TempPathFactory) -> bytes:
+    """Twenty seconds of stereo 48 kHz PCM, matching the configured default format."""
+    path: Path = tmp_path_factory.mktemp("suno-keep-wav") / "song.wav"
+    run(
+        [
+            require_ffmpeg(),
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=220:duration=20",
+            "-ac",
+            "2",
+            "-ar",
+            "48000",
+            "-c:a",
+            "pcm_s16le",
+            str(path),
+        ]
+    )
+    return path.read_bytes()
+
+
+@pytest.fixture(scope="module")
 def ingestor() -> MediaIngestService:
     return MediaIngestService(
         max_image_megapixels=10,
@@ -118,13 +144,15 @@ def ingestor() -> MediaIngestService:
 
 
 class KeepWorld(GenerationWorld):
-    def __init__(self, hold_world: HoldWorld, mp3: bytes, ingestor: MediaIngestService) -> None:
+    def __init__(
+        self, hold_world: HoldWorld, mp3: bytes, wav: bytes, ingestor: MediaIngestService
+    ) -> None:
         super().__init__(
             hold_world,
             suno_generation_poll_interval_seconds=0.001,
             suno_generations_active_per_user=100,
         )
-        self.cdn = FakeCdn(mp3)
+        self.cdn = FakeCdn(mp3, audio_by_format={"mp3": mp3, "wav": wav})
         self.r2 = FakeR2()
         self.ingestor = ingestor
 
@@ -245,8 +273,8 @@ def _generation_on(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def world(hold_world: HoldWorld, mp3: bytes, ingestor: MediaIngestService) -> KeepWorld:
-    return KeepWorld(hold_world, mp3, ingestor)
+def world(hold_world: HoldWorld, mp3: bytes, wav: bytes, ingestor: MediaIngestService) -> KeepWorld:
+    return KeepWorld(hold_world, mp3, wav, ingestor)
 
 
 async def _make_current(world: KeepWorld, user: User, setup: TrackSetup) -> tuple[UUID, UUID]:
@@ -306,6 +334,20 @@ async def test_keeping_links_the_pinned_pair_and_times_it(world: KeepWorld) -> N
     assert timeline.origin == StudioTimelineOrigin.ALIGNER.value
     assert audio.current_timeline_id is None  # never current by itself
     assert (await world.ledger(user)).count("suno_import") == 1
+
+
+async def test_keeping_a_long_song_asks_for_mp3_before_download(world: KeepWorld) -> None:
+    user = await world.user()
+    setup = await world.sung_track(user)
+    _, (song, _) = await world.generated(user, setup)
+    world.suno.set_clip(song.external_ref, duration_s=600.0)
+
+    async with world.client() as client:
+        response = await world.keep(client, user, song.id)
+
+    assert response.status_code == 201, response.text
+    assert world.suno.called("request_download")[0]["fmt"] == "mp3"
+    assert world.cdn.requests[0].url.path.endswith(".mp3")
 
 
 async def test_a_download_credit_is_asked_first(world: KeepWorld) -> None:
@@ -526,7 +568,10 @@ async def test_an_upload_refusal_is_answered_as_the_import_answers_it(world: Kee
     user = await world.user()
     setup = await world.sung_track(user)
     _, (song, _) = await world.generated(user, setup)
-    world.cdn.audio = b"not audio at all"
+    world.cdn.audio_by_format = {
+        **world.cdn.audio_by_format,
+        "wav": b"not audio at all",
+    }
 
     async with world.client() as client:
         response = await world.keep(client, user, song.id)

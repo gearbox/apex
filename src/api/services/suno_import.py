@@ -81,6 +81,7 @@ from src.db.repositories.studio import (
     StudioUsageRepository,
 )
 from src.db.repositories.studio_track_audio import StudioTrackAudioRepository
+from src.integrations.suno.download_format import download_format_for
 from src.integrations.suno.errors import (
     SunoDownloadRequiresCredit,
     SunoImportLimit,
@@ -479,6 +480,8 @@ class SunoSongImportService:
         song = await self._read_song(user_id, product_id, command.song_id)
         if song.status != "complete":
             raise SunoSongNotReady
+        if song.duration_s is None:
+            raise SunoSongNotReady
 
         import_request: SunoImportRequest | None = None
         links_lyrics = False
@@ -517,7 +520,7 @@ class SunoSongImportService:
                 pieces = aligned_pieces(alignment.words)
 
         # Last: the upload's flush is this session's first write.
-        asset = await self._asset(user_id, product_id, command)
+        asset = await self._asset(user_id, product_id, command, duration_s=song.duration_s)
         return _Gathered(
             track_id=track_id,
             command=command,
@@ -572,7 +575,14 @@ class SunoSongImportService:
             raise StudioNotFound
         return require_current_rows(*found)
 
-    async def _asset(self, user_id: UUID, product_id: str, command: SongImportCommand) -> _Asset:
+    async def _asset(
+        self,
+        user_id: UUID,
+        product_id: str,
+        command: SongImportCommand,
+        *,
+        duration_s: float,
+    ) -> _Asset:
         """The song's audio as a library asset: reused if this user already has it, else
         downloaded and uploaded."""
         existing = await self._audio.find_asset_by_external(
@@ -584,7 +594,7 @@ class SunoSongImportService:
         if existing is not None:
             return _Asset(ref=format_asset_ref(*existing), reused=True)
 
-        data, fmt = await self._download(user_id, product_id, command)
+        data, fmt = await self._download(user_id, product_id, command, duration_s=duration_s)
         uploaded = await self._uploads.upload_image(
             user_id=user_id,
             data=data,
@@ -598,9 +608,22 @@ class SunoSongImportService:
         )
 
     async def _download(
-        self, user_id: UUID, product_id: str, command: SongImportCommand
+        self,
+        user_id: UUID,
+        product_id: str,
+        command: SongImportCommand,
+        *,
+        duration_s: float,
     ) -> tuple[bytes, str]:
-        fmt = self._settings.suno_download_format
+        configured = self._settings.suno_download_format
+        fmt = download_format_for(configured, duration_s, self._settings.audio_upload_max_bytes)
+        if fmt != configured:
+            logger.info(
+                "suno.download.format_fallback",
+                song_id=command.song_id,
+                duration_seconds=round(duration_s),
+                max_mb=self._settings.audio_upload_max_mb,
+            )
         await self._end_read()
         download = await self._accounts.call_with_token(
             user_id,

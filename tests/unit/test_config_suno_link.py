@@ -53,7 +53,7 @@ def test_the_defaults_are_the_locked_ones() -> None:
         "https://studio-api-prod.suno.com/.well-known/oauth-authorization-server"
         "/api/v2/external/oauth"
     )
-    assert settings.suno_download_format == "mp3"
+    assert settings.suno_download_format == "wav"
     assert settings.suno_http_timeout_seconds == 20.0
     assert settings.suno_imports_per_user_per_hour == 30
 
