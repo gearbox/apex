@@ -60,7 +60,7 @@ from src.studio.planner.outcome import (
     kept_after_failed_round,
     refused,
 )
-from src.studio.planner.prompts.lyrics_v2 import (
+from src.studio.planner.prompts.lyrics_v3 import (
     build_lyrics_messages,
     build_lyrics_patch_messages,
     build_lyrics_redraft_messages,
@@ -223,6 +223,7 @@ async def _check(state: LyricsState, runtime: Runtime[LyricsDeps]) -> dict[str, 
         counter=counter_for(state["language"]),
         syllables=state["line_syllables"],
         avoid=state["request"].avoid_words,
+        lyrics_box=True,
     )
     return {"findings": findings, "outcome": _outcome(state, findings, deps)}
 

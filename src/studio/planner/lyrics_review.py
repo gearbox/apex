@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 from src.studio.planner.lyric_checks import LineProblem, check_lines
 from src.studio.planner.lyrics_mapping import issues_in_plan_space, line_issue_ref, plan_positions
+from src.studio.planner.suno_boxes import lyrics_box_issue
 from src.studio.validation import normalize_lyrics, validate_built_document
 
 if TYPE_CHECKING:
@@ -59,6 +60,7 @@ def review(
     syllables: SyllableRange | None,
     avoid: Sequence[str],
     only: Collection[LineRef] | None = None,
+    lyrics_box: bool = False,
 ) -> Findings:
     """Review ``document`` (built from the model's reply, in plan order).
 
@@ -71,6 +73,7 @@ def review(
         syllables: The range every checked line should have, or ``None``.
         avoid: Words or phrases no checked line may contain.
         only: Check just these lines softly (a revision checks what it changed).
+        lyrics_box: Treat an over-limit rendered song as a structural issue for a full rewrite.
     """
     validated, document_issues = validate_built_document(
         document, lambda candidate: normalize_lyrics(candidate, plan)
@@ -84,10 +87,19 @@ def review(
             whole.append(issue)
         else:
             line_problems.append(LineProblem(positions[ref.section_id], ref.line, issue.code))
-    structural_issues = (*structural, *issues_in_plan_space(whole, document, plan))
-    if validated is None or structural:
+    box_issue = lyrics_box_issue(plan, validated) if lyrics_box and validated is not None else None
+    structural_issues = (
+        *structural,
+        *issues_in_plan_space(whole, document, plan),
+        *((box_issue,) if box_issue is not None else ()),
+    )
+    if validated is None or structural or box_issue is not None:
         return Findings(
-            hard=(*structural, *issues_in_plan_space(document_issues, document, plan)),
+            hard=(
+                *structural,
+                *issues_in_plan_space(document_issues, document, plan),
+                *((box_issue,) if box_issue is not None else ()),
+            ),
             structural=structural_issues,
             problems=tuple(dict.fromkeys(line_problems)),
             lyrics=None,

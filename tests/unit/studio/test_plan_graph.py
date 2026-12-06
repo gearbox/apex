@@ -126,6 +126,28 @@ async def test_one_revision_fixes_the_plan() -> None:
     assert "tags[0]" in llm.calls[1][-1].content
 
 
+async def test_a_plan_over_the_suno_style_limit_is_revised_then_accepted() -> None:
+    oversized = make_draft(tags=["a" * 600, "b" * 401])
+    llm = FakeLlm(oversized, make_draft(tags=["dream pop"]))
+
+    run = await _run(llm)
+
+    assert isinstance(run.outcome, PlanReady)
+    assert llm.call_count == 2
+    assert "suno_style_over_limit" in llm.calls[1][-1].content
+    assert "shorten or merge tags" in llm.calls[1][-1].content
+
+
+async def test_three_over_limit_plan_drafts_end_as_plan_invalid() -> None:
+    oversized = make_draft(tags=["a" * 600, "b" * 401])
+    llm = FakeLlm(oversized, oversized, oversized)
+
+    run = await _run(llm)
+
+    assert isinstance(run.outcome, PlanRejected)
+    assert run.outcome.issues == (DocumentIssue("global_style.tags", "suno_style_over_limit"),)
+
+
 async def test_the_call_cap_is_three_when_nothing_ever_validates() -> None:
     llm = FakeLlm(_bad_draft(), _bad_draft(), _bad_draft())
     stages: list[Stage] = []

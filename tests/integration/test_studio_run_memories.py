@@ -331,7 +331,7 @@ class TestSelectionAtClaim:
         assert user.content.count("<artist_memories>") == 1
         assert "- m1: Rooftop night (salience 3)\n  We watched the trains." in user.content
         run = await run_world.run(run_id)
-        assert run.prompt_version == "plan-v2"
+        assert run.prompt_version == "plan-v3"
         assert run.context_snapshot is not None
         assert run.context_snapshot["snapshot_version"] == 4
 
@@ -352,7 +352,7 @@ class TestSelectionAtClaim:
         await run_world.drive(llm)
 
         run = await run_world.run(write.run.id)
-        assert (run.status, run.prompt_version) == ("succeeded", "lyrics-v2")
+        assert (run.status, run.prompt_version) == ("succeeded", "lyrics-v3")
         assert _used(run) == [pin]
         assert "- m1: Platform seven (salience 3)" in llm.calls[0][1].content
 

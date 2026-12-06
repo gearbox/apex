@@ -66,6 +66,7 @@ STRUCTURAL_EXPLANATIONS: Final[dict[str, str]] = {
     "missing_target": "this was listed in <targets> but is missing from the reply; return it",
     "too_many_items": "there are too many lines in a section; use at most 64",
     "lyrics_too_long": "the lyrics are too long in total; shorten them",
+    "suno_lyrics_over_limit": "the whole song, including section headers, is longer than Suno accepts; shorten it",
     "document_too_large": "the lyrics are too large; make them shorter",
     "too_long_after_normalization": "a value is too long; shorten it",
     "empty_after_normalization": "a value is empty; write real text",

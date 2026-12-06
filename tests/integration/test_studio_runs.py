@@ -661,7 +661,7 @@ class TestExecution:
         run = await run_world.run(write.run.id)
         assert (run.status, run.stage, run.revision) == ("running", "context", 2)
         assert run.model_id == "model-a"
-        assert run.prompt_version == "plan-v2"
+        assert run.prompt_version == "plan-v3"
         assert run.started_at is not None
         assert run.lease_expires_at is not None
         assert run.lease_expires_at > run.started_at
@@ -717,6 +717,36 @@ class TestExecution:
         assert (run.llm_calls, run.prompt_tokens, run.completion_tokens) == (2, 200, 100)
         assert llm.call_count == 2
         assert len(await run_world.versions(track_id)) == 1
+
+    async def test_a_suno_over_limit_plan_is_revised_then_saved(self, run_world: RunWorld) -> None:
+        actor = await run_world.add_actor()
+        track_id = await run_world.new_track(actor)
+        oversized = make_draft(tags=["a" * 600, "b" * 401])
+        llm = FakeLlm(oversized, make_draft(tags=["dream pop"]))
+
+        run = await _submit_and_drive(run_world, actor, track_id, llm)
+
+        assert (run.status, run.llm_calls) == ("succeeded", 2)
+        assert llm.call_count == 2
+        assert len(await run_world.versions(track_id)) == 1
+
+    async def test_three_suno_over_limit_plan_drafts_fail_and_refund(
+        self, run_world: RunWorld
+    ) -> None:
+        actor = await run_world.add_actor()
+        track_id = await run_world.new_track(actor)
+        oversized = make_draft(tags=["a" * 600, "b" * 401])
+
+        run = await _submit_and_drive(
+            run_world, actor, track_id, FakeLlm(oversized, oversized, oversized)
+        )
+
+        assert (run.status, run.error_code, run.llm_calls) == ("failed", "plan_invalid", 3)
+        assert run.error_detail == {
+            "issues": [{"path": "global_style.tags", "code": "suno_style_over_limit"}]
+        }
+        assert await run_world.versions(track_id) == []
+        assert await run_world.refunds_and_debits(actor) == (1, 1)
 
     async def test_a_plan_that_stays_invalid_fails_with_paths_and_codes(
         self, run_world: RunWorld

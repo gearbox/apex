@@ -86,6 +86,14 @@ def _with(section: str, *lines: str) -> LyricsDraft:
     return make_lyrics_draft(*(section_lines(key, *text) for key, text in kept.items()))
 
 
+def _over_suno_limit() -> LyricsDraft:
+    return make_lyrics_draft(
+        section_lines("s1", *["x" * 300] * 17),
+        section_lines("s2", FOUR),
+        section_lines("s4", FOUR),
+    )
+
+
 async def _run(
     llm: Any,
     stages: list[Stage] | None = None,
@@ -131,6 +139,25 @@ async def test_a_valid_first_draft_is_one_call() -> None:
     assert ready.warnings == ()
     assert [s.section_id for s in ready.lyrics.sections] == [S1, S2, S4]
     assert (ready.lyrics.language, ready.lyrics.line_syllables) == ("en", RANGE)
+
+
+async def test_a_lyrics_draft_over_the_suno_limit_is_redrafted_then_accepted() -> None:
+    llm = FakeLlm(_over_suno_limit(), _good())
+
+    run = await _run(llm)
+
+    assert isinstance(run.outcome, LyricsReady)
+    assert llm.call_count == 2
+    assert "suno_lyrics_over_limit" in llm.calls[1][-1].content
+    assert "whole song, including section headers" in llm.calls[1][-1].content
+
+
+async def test_three_over_limit_lyrics_revisions_fail_as_hard_issues() -> None:
+    too_long = _over_suno_limit()
+    run = await _run(FakeLlm(too_long, too_long, too_long, too_long))
+
+    assert isinstance(run.outcome, RunRejected)
+    assert run.outcome.issues == (DocumentIssue("sections", "suno_lyrics_over_limit"),)
 
 
 async def test_the_first_call_sends_the_system_prompt_and_the_labelled_blocks() -> None:

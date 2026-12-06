@@ -452,7 +452,7 @@ class TestRunning:
         )
         assert snapshot["input_lyrics_content_hash"] is not None
         assert snapshot["language"] == "en"
-        assert run.prompt_version == "revise-lyrics-v2"
+        assert run.prompt_version == "revise-lyrics-v3"
         assert "warmer" not in str(snapshot)  # the instruction lives on the request only
         assert "la la la" not in str(snapshot)  # no lyric line in the snapshot
 
