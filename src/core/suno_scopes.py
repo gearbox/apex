@@ -10,6 +10,9 @@ from __future__ import annotations
 
 from typing import Final
 
-__all__ = ["SUNO_SPEND_SCOPE"]
+__all__ = ["SUNO_LINK_REQUIRED_SCOPES", "SUNO_PROFILE_SCOPE", "SUNO_SPEND_SCOPE"]
 
+SUNO_PROFILE_SCOPE: Final = "profile:read"
+SUNO_LINK_REQUIRED_SCOPES: Final = frozenset({"library:read", "download", SUNO_PROFILE_SCOPE})
+"""Scopes required for a usable Suno link."""
 SUNO_SPEND_SCOPE: Final = "credits:spend"

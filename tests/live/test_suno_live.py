@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import pytest
 
@@ -30,9 +30,19 @@ from src.integrations.suno.transport import build_suno_http_client
 from tests.unit.helpers import hermetic_settings
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     import httpx
 
     from src.core.external_providers import TokenSet
+
+
+class _LiveInputs(NamedTuple):
+    tokens_path: Path
+    identity: dict[str, str]
+    refresh_token: str
+    scope: str | None
+
 
 _TOKENS_ENV = "SUNO_LIVE_TOKENS_FILE"
 _CLIENT_ENV = "SUNO_LIVE_CLIENT_FILE"
@@ -60,25 +70,87 @@ def _shape(value: Any, key: str | None = None) -> Any:
 
 def _write_tokens(path: Path, tokens: TokenSet) -> None:
     """Owner-only, and atomic: a half-written file would lose the rotated refresh token."""
+    previous_scope = json.loads(path.read_text()).get("scope")
     temporary = path.with_name(f".{path.name}.new")
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(descriptor, "w") as handle:
-        json.dump({"access_token": tokens.access, "refresh_token": tokens.refresh}, handle)
+        json.dump(
+            {
+                "access_token": tokens.access,
+                "refresh_token": tokens.refresh,
+                "scope": previous_scope if tokens.scope is None else tokens.scope,
+            },
+            handle,
+        )
     temporary.replace(path)
 
 
-def _inputs() -> tuple[Path, dict[str, str], str]:
-    """The tokens file, the registered client and the current refresh token."""
+def _inputs() -> _LiveInputs:
+    """The tokens file, registered client, refresh token and scope recorded in that file."""
     tokens_path = Path(os.environ[_TOKENS_ENV]).expanduser()
+    tokens = json.loads(tokens_path.read_text())
+    scope = tokens.get("scope")
+    assert scope is None or isinstance(scope, str), "Live token file scope must be a string."
     client_path = Path(
         os.environ.get(_CLIENT_ENV) or tokens_path.with_name("suno_spike_client.json")
     ).expanduser()
     identity = json.loads(client_path.read_text())
-    return tokens_path, identity, json.loads(tokens_path.read_text())["refresh_token"]
+    return _LiveInputs(tokens_path, identity, tokens["refresh_token"], scope)
+
+
+def scope_problem(
+    granted: str | None,
+    *,
+    allowed: Sequence[frozenset[str]],
+    requestable: frozenset[str],
+) -> str | None:
+    """Why a live grant does not stand for one of the product's own requests, or ``None``."""
+    if not granted:
+        return "the tokens file records no scope; obtain a new grant"
+    requested = frozenset(granted.split()) & requestable
+    if requested in allowed:
+        return None
+    return (
+        f"grant covers {sorted(requested)}, the product requests one of "
+        f"{[sorted(scopes) for scopes in allowed]}; obtain a grant with the product's scopes"
+    )
+
+
+async def _requestable(http: httpx.AsyncClient, settings: Any) -> frozenset[str]:
+    """Fetch requestable OAuth scopes from Suno's discovery document, without logging its body."""
+    response = await http.get(settings.suno_auth_server_metadata_url)
+    response.raise_for_status()
+    try:
+        document = response.json()
+    except ValueError as exc:
+        raise AssertionError("Suno OAuth discovery document is not valid JSON.") from exc
+    scopes = document.get("scopes_supported") if isinstance(document, dict) else None
+    if not isinstance(scopes, list) or not all(isinstance(scope, str) for scope in scopes):
+        raise AssertionError(
+            "Suno OAuth discovery document must contain a scopes_supported list of strings."
+        )
+    return frozenset(scopes)
+
+
+async def _assert_live_scope(
+    http: httpx.AsyncClient,
+    settings: Any,
+    tokens: TokenSet,
+    original_scope: str | None,
+    *,
+    generation: bool,
+) -> None:
+    granted = tokens.scope or original_scope
+    requestable = await _requestable(http, settings)
+    import_request = frozenset(settings.suno_scopes.split())
+    generate_request = import_request | frozenset(settings.suno_generate_scopes.split())
+    allowed = (generate_request,) if generation else (import_request, generate_request)
+    problem = scope_problem(granted, allowed=allowed, requestable=requestable)
+    assert problem is None, problem
 
 
 async def test_every_port_method_decodes_sunos_own_answers() -> None:
-    tokens_path, identity, refresh_token = _inputs()
+    inputs = _inputs()
     settings = hermetic_settings()
     last_body: list[Any] = []
 
@@ -92,15 +164,16 @@ async def test_every_port_method_decodes_sunos_own_answers() -> None:
     async with build_suno_http_client(timeout_s=60) as http:
         oauth = SunoOAuthClient(
             http,
-            client_id=identity["client_id"],
-            client_secret=identity["client_secret"],
-            redirect_uri=identity["redirect_uri"],
+            client_id=inputs.identity["client_id"],
+            client_secret=inputs.identity["client_secret"],
+            redirect_uri=inputs.identity["redirect_uri"],
             metadata_url=settings.suno_auth_server_metadata_url,
             resource=settings.suno_resource,
             scopes=settings.suno_scopes,
         )
-        tokens = await oauth.refresh(refresh_token)
-        _write_tokens(tokens_path, tokens)  # first: the old refresh token is spent now
+        tokens = await oauth.refresh(inputs.refresh_token)
+        _write_tokens(inputs.tokens_path, tokens)  # first: the old refresh token is spent now
+        await _assert_live_scope(http, settings, tokens, inputs.scope, generation=False)
         http.event_hooks["response"].append(keep_shape)
         client = HttpSunoClient(http, base_url=settings.suno_api_base_url)
         token = tokens.access
@@ -143,7 +216,7 @@ async def test_every_port_method_decodes_sunos_own_answers() -> None:
 
 
 async def test_analysis_shape_for_a_complete_song() -> None:
-    tokens_path, identity, refresh_token = _inputs()
+    inputs = _inputs()
     settings = hermetic_settings()
     last_body: list[Any] = []
 
@@ -158,15 +231,16 @@ async def test_analysis_shape_for_a_complete_song() -> None:
     async with build_suno_http_client(timeout_s=60) as http:
         oauth = SunoOAuthClient(
             http,
-            client_id=identity["client_id"],
-            client_secret=identity["client_secret"],
-            redirect_uri=identity["redirect_uri"],
+            client_id=inputs.identity["client_id"],
+            client_secret=inputs.identity["client_secret"],
+            redirect_uri=inputs.identity["redirect_uri"],
             metadata_url=settings.suno_auth_server_metadata_url,
             resource=settings.suno_resource,
             scopes=settings.suno_scopes,
         )
-        tokens = await oauth.refresh(refresh_token)
-        _write_tokens(tokens_path, tokens)
+        tokens = await oauth.refresh(inputs.refresh_token)
+        _write_tokens(inputs.tokens_path, tokens)
+        await _assert_live_scope(http, settings, tokens, inputs.scope, generation=False)
         http.event_hooks["response"].append(keep_analysis_shape)
         client = HttpSunoClient(http, base_url=settings.suno_api_base_url)
         page = await client.list_songs(tokens.access, cursor=None, limit=50)

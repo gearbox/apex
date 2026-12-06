@@ -1483,7 +1483,7 @@ Suno sends the browser back to Apex, which always answers with a redirect to you
 | `#suno=connected` | connected |
 | `#suno=connected&suno_generate=denied` | (`generate: true` only) connected, but spending was not allowed: imports work, generating does not |
 | `#suno_error=access_denied` | the user declined (or Suno refused) |
-| `#suno_error=suno_scope_denied` | access was granted without library and download permission: nothing is stored; connect again and allow both |
+| `#suno_error=suno_scope_denied` | access was granted without library, download or profile permission: nothing is stored; connect again and allow all three |
 | `#suno_error=invalid_state` | the flow expired or was already used (also a reload of the callback): start again |
 | `#suno_error=binding_mismatch` | the flow was finished in another browser than the one that started it: start again here |
 | `#suno_error=account_inactive` | the account was closed or deactivated meanwhile |
@@ -1501,6 +1501,8 @@ interface SunoConnection {              // GET /v1/integrations/suno  (Cache-Con
   can_generate: boolean;                // the grant includes "credits:spend" (§18)
 }
 ```
+
+A stored grant missing a required scope (including `profile:read`, required since 2026-12-05) reports `reauth_required`. A Suno `insufficient_scope` refusal also returns `409 suno_reauth_required` and persists that status until reconnect.
 
 Never a token, and never the Suno account's name or handle. `DELETE /v1/integrations/suno` → `204` (idempotent): Apex deletes the stored tokens and asks Suno to revoke them (best effort). Connecting again replaces the link, and Apex asks Suno to revoke the old grant. A grant Apex receives but does not keep (the callback then refuses it: `suno_scope_denied`, `account_inactive`, `internal_error`) is revoked too. Both are best effort. Closing the Apex account (`DELETE /v1/users/me`) disconnects it too.
 
@@ -1604,8 +1606,8 @@ interface SunoSongImportResult {
 | `error` | Status | When | `Retry-After` |
 |---|---|---|---|
 | `suno_not_connected` | 409 | no connection: show "Connect Suno" | |
-| `suno_reauth_required` | 409 | the connection stopped working (revoked or expired): connect again | |
-| `suno_access_not_enabled` | 403 | Suno has not enabled this account for connected apps: link to suno.com/mcp | |
+| `suno_reauth_required` | 409 | the connection stopped working or lacks a required scope: connect again | |
+| `suno_access_not_enabled` | 403 | another 403 on an account read; Suno may not have enabled this account for connected apps | |
 | `suno_song_not_found` | 404 | not visible, or not the user's song | |
 | `suno_song_not_ready` | 409 | Suno has not finished the song | |
 | `suno_song_has_no_lyrics` | 422 | `documents: "import"` on a song without lyrics | |

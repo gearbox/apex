@@ -23,6 +23,7 @@ import httpx
 from src.api.services.external_accounts import ExternalAccountService, TokenCipher
 from src.core.enums import ExternalProvider
 from src.core.external_providers import TokenSet
+from src.core.suno_scopes import SUNO_LINK_REQUIRED_SCOPES
 from src.integrations.suno.download import SunoDownloadFetcher
 from src.integrations.suno.errors import SunoIdempotencyConflict, SunoSongNotFound
 from src.integrations.suno.port import (
@@ -42,7 +43,7 @@ from src.integrations.suno.port import (
 from src.integrations.suno.transport import build_suno_http_client
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
     from uuid import UUID
 
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -85,7 +86,7 @@ _FIXTURES = Path(__file__).parent / "fixtures" / "suno"
 KEY_A = bytes(range(32))
 KEY_B = bytes(range(32, 64))
 # What the spike was granted: the requested scopes plus one Suno added unasked.
-GRANTED_SCOPES = "api:v0 library:read download offline_access visuals"
+GRANTED_SCOPES = "api:v0 library:read download offline_access profile:read visuals"
 
 
 def make_cipher(active: str = "a", *, ring: tuple[str, ...] = ("a",)) -> TokenCipher:
@@ -193,11 +194,18 @@ def make_accounts(
     *,
     cipher: TokenCipher | None = None,
     now: Callable[[], datetime] | None = None,
+    required_scopes: Mapping[ExternalProvider, frozenset[str]] | None = None,
 ) -> ExternalAccountService:
+    effective_scopes = (
+        {ExternalProvider.SUNO: SUNO_LINK_REQUIRED_SCOPES}
+        if required_scopes is None
+        else required_scopes
+    )
     return ExternalAccountService(
         sessions,
         cipher or make_cipher(),
         {ExternalProvider.SUNO: oauth},
+        required_scopes=effective_scopes,
         **({} if now is None else {"now": now}),
     )
 

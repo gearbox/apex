@@ -26,9 +26,12 @@ from src.api.middleware.product import ProductMiddleware
 from src.api.routes.integrations_suno import SunoIntegrationController
 from src.api.security.jwt import JWTConfig, JWTService
 from src.api.services.external_accounts import ExternalAccountService  # noqa: TC001
+from src.api.services.suno_library import SunoLibraryService
 from src.api.services.suno_link import SUNO_LINK_RETURN_PATH, SunoLinkService
 from src.api.services.token_revocation import TokenRevocationService
+from src.core.enums import ExternalProvider
 from src.core.external_providers import ExternalProviderError
+from src.core.suno_scopes import SUNO_LINK_REQUIRED_SCOPES
 from src.db.models.external_account import ExternalAccountLink
 from src.db.models.user import User
 from src.db.repositories.external_account import ExternalAccountLinkRepository
@@ -37,6 +40,7 @@ from tests.legal_support import make_legal_registry
 from tests.library_holds_support import SECRET, bearer
 from tests.suno_support import (
     GRANTED_SCOPES,
+    FakeSunoClient,
     FakeSunoOAuth,
     InMemorySunoLinkStore,
     link,
@@ -63,8 +67,13 @@ class _Harness:
     def __init__(self, world: HoldWorld) -> None:
         self.sessions: async_sessionmaker[AsyncSession] = world.factory
         self.oauth = FakeSunoOAuth()
+        self.suno = FakeSunoClient()
         self.store = InMemorySunoLinkStore()
-        self.accounts = make_accounts(world.factory, self.oauth)
+        self.accounts = make_accounts(
+            world.factory,
+            self.oauth,
+            required_scopes={ExternalProvider.SUNO: SUNO_LINK_REQUIRED_SCOPES},
+        )
         self.settings = hermetic_settings(
             debug=False, app_url_synthara=_APP_URL, app_url_vex="https://vex.pics"
         )
@@ -94,6 +103,10 @@ class _Harness:
                 "settings": Provide(lambda: self.settings, sync_to_thread=False),
                 "suno_link_service": Provide(provide_link_service, sync_to_thread=False),
                 "external_account_service": Provide(provide_accounts, sync_to_thread=False),
+                "suno_library_service": Provide(
+                    lambda: SunoLibraryService(accounts=self.accounts, suno=self.suno),
+                    sync_to_thread=False,
+                ),
                 "product_config": Provide(get_product_config, sync_to_thread=False),
                 "product_id": Provide(get_product_id, sync_to_thread=False),
             },
@@ -276,13 +289,14 @@ async def test_neither_the_code_nor_a_token_is_in_the_redirect_or_a_log(
 @pytest.mark.parametrize(
     "scope",
     [
+        "api:v0 library:read download offline_access",
         "api:v0 library:read offline_access",
         "api:v0 download offline_access",
         "api:v0 library:readonly downloads",
         "",
         None,
     ],
-    ids=["no-download", "no-library", "look-alikes", "empty", "absent"],
+    ids=["no-profile", "no-download", "no-library", "look-alikes", "empty", "absent"],
 )
 async def test_a_grant_without_the_needed_scopes_stores_nothing(
     harness: _Harness, user: User, scope: str | None
@@ -300,7 +314,7 @@ async def test_a_grant_without_the_needed_scopes_stores_nothing(
 
 
 async def test_extra_scopes_are_stored_as_returned(harness: _Harness, user: User) -> None:
-    granted = "visuals download library:read something:new"
+    granted = "visuals download library:read profile:read something:new"
     harness.oauth.exchange_tokens = token_set(scope=granted)
 
     async with harness.client() as client:
@@ -587,6 +601,18 @@ async def test_the_status_of_a_connection_carries_no_token(harness: _Harness, us
     assert (body["connected"], body["status"], body["scopes"]) == (True, "active", GRANTED_SCOPES)
     assert body["connected_at"] is not None
     assert "DO-NOT-LEAK" not in response.text
+
+
+async def test_legacy_grant_reports_reauth_on_status_and_songs(
+    harness: _Harness, user: User
+) -> None:
+    await link(harness.accounts, user.id, scope="library:read download")
+    async with harness.client() as client:
+        status = await client.get(_BASE, headers=_auth(user))
+        songs = await client.get(f"{_BASE}/songs", headers=_auth(user))
+    assert status.json()["status"] == "reauth_required"
+    assert songs.status_code == 409
+    assert songs.json()["error"] == "suno_reauth_required"
 
 
 async def test_disconnect_deletes_the_link_even_when_revocation_fails(

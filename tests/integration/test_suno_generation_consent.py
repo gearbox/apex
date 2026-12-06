@@ -235,7 +235,7 @@ async def test_generate_asks_for_spending_on_top_of_the_import_scopes(
         status = await _status(client, user)
 
     assert harness.oauth.requested_scopes == [
-        "api:v0 library:read download offline_access credits:spend"
+        "api:v0 library:read download offline_access profile:read credits:spend"
     ]
     assert fragment == {"suno": "connected"}
     assert status["can_generate"] is True

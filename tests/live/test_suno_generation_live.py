@@ -40,7 +40,7 @@ from src.integrations.suno.http_client import HttpSunoClient
 from src.integrations.suno.oauth import SunoOAuthClient
 from src.integrations.suno.port import SunoCreateBody
 from src.integrations.suno.transport import build_suno_http_client
-from tests.live.test_suno_live import _inputs, _write_tokens
+from tests.live.test_suno_live import _assert_live_scope, _inputs, _write_tokens
 from tests.unit.helpers import hermetic_settings
 
 if TYPE_CHECKING:
@@ -137,7 +137,7 @@ async def _probe_stream(
 
 
 async def test_generation_on_a_real_account(monkeypatch: pytest.MonkeyPatch) -> None:
-    tokens_path, identity, refresh_token = _inputs()
+    inputs = _inputs()
     settings = hermetic_settings()
     base = settings.suno_api_base_url
     answers: list[tuple[str, int, dict[str, str], Any]] = []
@@ -169,17 +169,16 @@ async def test_generation_on_a_real_account(monkeypatch: pytest.MonkeyPatch) -> 
     async with build_suno_http_client(timeout_s=60) as http:
         oauth = SunoOAuthClient(
             http,
-            client_id=identity["client_id"],
-            client_secret=identity["client_secret"],
-            redirect_uri=identity["redirect_uri"],
+            client_id=inputs.identity["client_id"],
+            client_secret=inputs.identity["client_secret"],
+            redirect_uri=inputs.identity["redirect_uri"],
             metadata_url=settings.suno_auth_server_metadata_url,
             resource=settings.suno_resource,
             scopes=settings.suno_scopes,
         )
-        tokens = await oauth.refresh(refresh_token)
-        _write_tokens(tokens_path, tokens)  # first: the old refresh token is spent now
-        if tokens.scope is not None:
-            assert "credits:spend" in tokens.scope.split(), "the grant does not allow spending"
+        tokens = await oauth.refresh(inputs.refresh_token)
+        _write_tokens(inputs.tokens_path, tokens)  # first: the old refresh token is spent now
+        await _assert_live_scope(http, settings, tokens, inputs.scope, generation=True)
         http.event_hooks["response"].append(record)
         client = HttpSunoClient(http, base_url=base)
         token = tokens.access

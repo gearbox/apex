@@ -384,7 +384,7 @@ A user connects their **own** suno.com account and imports its songs into studio
 | `SUNO_AUTH_SERVER_METADATA_URL` | `https://studio-api-prod.suno.com/.well-known/oauth-authorization-server/api/v2/external/oauth` | `str` | Suno's OAuth discovery document (RFC 8414), `https`. |
 | `SUNO_RESOURCE` | `https://api.suno.com/mcp` | `str` | Resource indicator sent on authorize and token requests; it yields a token for `api.suno.com`. |
 | `SUNO_API_BASE_URL` | `https://api.suno.com/v0` | `str` | Suno's REST base, `https`. |
-| `SUNO_SCOPES` | `api:v0 library:read download offline_access` | `str` | Requested scopes. A connection needs `library:read` and `download` among the granted ones. |
+| `SUNO_SCOPES` | `api:v0 library:read download offline_access profile:read` | `str` | Requested scopes. A connection needs `library:read`, `download`, and `profile:read` among the granted ones. |
 
 > **Operations.** Turning the switch off hides every route; stored connections stay (encrypted) until the user disconnects or closes the account. `alembic downgrade 063` deletes them, and refuses while any audio version was imported from Suno.
 

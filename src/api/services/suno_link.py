@@ -44,7 +44,7 @@ from src.api.services.oauth.pkce import (
     validate_return_to,
 )
 from src.core.enums import ExternalProvider, SunoLinkErrorCode
-from src.core.suno_scopes import SUNO_SPEND_SCOPE
+from src.core.suno_scopes import SUNO_LINK_REQUIRED_SCOPES, SUNO_SPEND_SCOPE
 from src.integrations.suno.errors import SunoError
 
 if TYPE_CHECKING:
@@ -57,7 +57,6 @@ if TYPE_CHECKING:
     from src.core.product import ProductConfig
 
 __all__ = [
-    "REQUIRED_SCOPES",
     "SUNO_LINK_COOKIE_PATH",
     "SUNO_LINK_RETURN_PATH",
     "LinkRedirect",
@@ -71,8 +70,6 @@ SUNO_LINK_RETURN_PATH: Final = "/app/studio/integrations"
 """Where the callback sends the browser when the flow named no ``return_to``."""
 SUNO_LINK_COOKIE_PATH: Final = "/v1/integrations/suno"
 """The binding cookie's path: the authorize and callback routes."""
-REQUIRED_SCOPES: Final = frozenset({"library:read", "download"})
-"""Without these the link is useless, and is not stored. Extra scopes are kept and ignored."""
 
 
 class SunoAuthorizationClient(Protocol):
@@ -228,7 +225,7 @@ class SunoLinkService:
 
     async def _keep(self, flow: SunoLinkFlow, product: ProductConfig, tokens: TokenSet) -> None:
         """Store the grant as the user's link, or raise why it will not be stored."""
-        if not granted_scopes(tokens.scope) >= REQUIRED_SCOPES:
+        if not granted_scopes(tokens.scope) >= SUNO_LINK_REQUIRED_SCOPES:
             raise _Refused(SunoLinkErrorCode.SCOPE_DENIED)
         try:
             await self._accounts.link(flow.user_id, product.slug, ExternalProvider.SUNO, tokens)

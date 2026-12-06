@@ -23,12 +23,13 @@ from src.integrations.suno.errors import (
     SunoDownloadNotAllowed,
     SunoError,
     SunoInsufficientCredits,
+    SunoInsufficientScope,
     SunoRateLimited,
     SunoSongNotFound,
     SunoUnauthorized,
     SunoUnavailable,
 )
-from src.integrations.suno.http_client import HttpSunoClient
+from src.integrations.suno.http_client import HttpSunoClient, _Operation
 from src.integrations.suno.transport import build_suno_http_client
 
 if TYPE_CHECKING:
@@ -385,6 +386,20 @@ _TABLE: list[
         SunoDownloadNotAllowed,
     ),
     ("forbidden", _download, 403, {"code": "forbidden"}, SunoDownloadNotAllowed),
+    (
+        "insufficient_scope-code",
+        _library,
+        403,
+        {"code": "insufficient_scope"},
+        SunoInsufficientScope,
+    ),
+    (
+        "insufficient_scope-reason",
+        _library,
+        403,
+        {"reason": "insufficient_scope"},
+        SunoInsufficientScope,
+    ),
     ("library-403", _library, 403, {}, SunoAccessNotEnabled),
     ("library-403-with-code", _library, 403, {"code": "forbidden"}, SunoAccessNotEnabled),
     ("download-403-unknown", _download, 403, {"code": "something_new"}, SunoUnavailable),
@@ -459,6 +474,51 @@ async def test_the_message_text_never_decides() -> None:
 
     with pytest.raises(SunoUnavailable):
         await _download(_json(body, status=409))
+
+
+@pytest.mark.parametrize("operation", list(_Operation))
+async def test_insufficient_scope_on_every_operation(operation: _Operation) -> None:
+    suno = _json(
+        {"reason": "insufficient_scope"},
+        status=403,
+        headers={"x-request-id": "abcd1234-5678"},
+    )
+    with capture_logs() as logs, pytest.raises(SunoInsufficientScope):
+        if operation is _Operation.STREAM:
+            async with suno.client.open_stream(_TOKEN, _SONG, range_header=None):
+                pass
+        else:
+            await suno.client._call_with_headers(
+                _TOKEN,
+                operation,
+                dict,
+                song_id=_SONG,
+                json={} if operation in {_Operation.CREATE, _Operation.DOWNLOAD} else None,
+            )
+    event = next(entry for entry in logs if entry["event"] == "suno.call")
+    assert event["suno_code"] is None
+    assert event["suno_reason"] == "insufficient_scope"
+    assert event["suno_request_id"] == "abcd1234-5678"
+    assert "lacks a required" not in str(logs)
+
+
+async def test_refusal_logs_reject_malformed_machine_fields() -> None:
+    suno = _json(
+        {
+            "code": "Bad Code!",
+            "reason": "Bad Reason!",
+            "error": "lacks a required secret",
+        },
+        status=403,
+        headers={"x-request-id": "not-an-id"},
+    )
+    with capture_logs() as logs, pytest.raises(SunoAccessNotEnabled):
+        await _library(suno)
+    event = next(entry for entry in logs if entry["event"] == "suno.call")
+    assert event["suno_code"] is None
+    assert event["suno_reason"] is None
+    assert event["suno_request_id"] is None
+    assert "lacks a required" not in str(logs)
 
 
 @pytest.mark.parametrize("content", [b"", b"<html/>", b"[1]", b'{"code": 7}'])
