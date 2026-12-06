@@ -5,12 +5,13 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+import msgspec
 import pytest
 
 from src.api.schemas.studio import ArtistCreate
 from src.core.enums import StudioExportTarget
 from src.core.enums import StudioSectionKind as K
-from src.studio.documents import LyricLine
+from src.studio.documents import LyricLine, SunoControls, SunoPlanOptions
 from src.studio.errors import LyricsIncompatibleWithPlan, PlanRequired, StudioNotFound
 from tests.studio_support import make_lyrics, make_plan, make_section
 
@@ -62,6 +63,31 @@ async def test_render_is_a_pure_read_and_repeatable(enabled_studio: StudioWorld)
     second = await w.exports.render_suno(track, w.user_id, w.product_id)
     assert first == second
     assert (await w.track_row(track)).updated_at == before
+
+
+async def test_export_returns_plan_options_separately_from_the_text_fields(
+    enabled_studio: StudioWorld,
+) -> None:
+    w = enabled_studio
+    track = await w.new_track()
+    plan = msgspec.structs.replace(
+        make_plan(title="Options", tags=("dream pop",)),
+        suno=SunoPlanOptions(
+            model="v6-wild",
+            vocal_gender="female",
+            controls=SunoControls(weirdness=0.63, style_influence=0.89, variety=2),
+        ),
+    )
+    await w.plan(track, plan)
+
+    out = await w.exports.render_suno(track, w.user_id, w.product_id)
+
+    assert msgspec.to_builtins(out.options) == {
+        "model": "v6-wild",
+        "vocal_gender": "female",
+        "controls": {"weirdness": 0.63, "style_influence": 0.89, "variety": 2},
+    }
+    assert set(out.fields) == {"title", "style", "exclude", "lyrics"}
 
 
 async def test_artist_style_is_merged_after_the_plans_tags_and_deduped(

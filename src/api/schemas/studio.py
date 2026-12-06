@@ -671,6 +671,8 @@ class SunoExportOut(msgspec.Struct, kw_only=True):
     """Per-field size report for ``title`` / ``style`` / ``exclude`` / ``lyrics``. The limits are
     unofficial measurements: ``within_limit=false`` is information, never an error."""
     warnings: list[ExportWarningOut]
+    options: SunoPlanOptionsOut | None
+    """Plan options for the user to set by hand on suno.com; not a text box."""
 
 
 # ---------------------------------------------------------------------------
