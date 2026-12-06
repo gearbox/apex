@@ -24,6 +24,7 @@ from src.core.uid import new_id
 from src.db.models.billing import PricingRule, TokenTransaction
 from src.db.models.studio import StudioShotTake, StudioTakeRequest
 from src.db.models.user import User
+from src.db.repositories.studio_takes import TAKE_QUOTA_LOCK_NAMESPACE, StudioTakeRepository
 from src.studio.errors import (
     IdempotencyConflict,
     IdempotencyKeyRequired,
@@ -41,6 +42,10 @@ from src.studio.services.track import TrackService
 from src.studio.storyboard import ShotCast
 from src.studio.takes import plan_shot
 from tests.cast_support import cast_service, create_body, ref_in
+from tests.integration.pg_locks import (
+    wait_for_advisory_lock_waiter,
+    wait_for_signal,
+)
 from tests.library_holds_support import make_holds
 from tests.studio_takes_support import (
     PRODUCT,
@@ -191,6 +196,37 @@ async def _render_in_session(
             scope="shots",
             shot_ids=(shot_id,),
             expected_tokens=expected,  # type: ignore[arg-type]
+        ),
+        idempotency_key=key,
+        user_id=world.user_id,
+        product_id=PRODUCT,
+    )
+
+
+async def _render_shots_in_session(
+    world: TakeWorld,
+    session,
+    *,
+    storyboard_id: UUID,
+    shot_ids: tuple[UUID, ...],
+    key: str,
+):
+    """Quote and queue several named shots without committing the caller's transaction."""
+    service = world.service(session)
+    quote = await service.quote(
+        storyboard_id,
+        scope="shots",
+        shot_ids=shot_ids,
+        resolution=VideoResolution.RES_720P,
+        user_id=world.user_id,
+        product_id=PRODUCT,
+    )
+    return await service.render(
+        storyboard_id,
+        TakeCreate(
+            scope="shots",
+            shot_ids=shot_ids,
+            expected_tokens=quote.total_tokens,  # type: ignore[arg-type]
         ),
         idempotency_key=key,
         user_id=world.user_id,
@@ -590,6 +626,211 @@ async def test_same_key_same_body_can_be_claimed_after_the_first_transaction_rol
     assert outcome[0].changed is True
     assert outcome[0].rows[0].id != first_id
     assert len(await _takes(take_world)) == 1
+
+
+async def test_queue_limit_serializes_different_tracks_for_one_user(
+    take_world: TakeWorld,
+) -> None:
+    other_board, other_shots = await _other_storyboard(take_world)
+    take_world.settings = make_settings(studio_takes_queued_per_user=3)
+    first_key = f"quota-a-{uuid4().hex}"
+    second_key = f"quota-b-{uuid4().hex}"
+    second_started = asyncio.Event()
+    outcome: list[str] = []
+
+    async def second_request() -> None:
+        async with take_world.sessions()() as session:
+            second_started.set()
+            try:
+                await _render_shots_in_session(
+                    take_world,
+                    session,
+                    storyboard_id=other_board,
+                    shot_ids=tuple(other_shots[:2]),
+                    key=second_key,
+                )
+            except TakesQueueFull:
+                await session.rollback()
+                outcome.append("full")
+                return
+            await session.commit()
+            outcome.append("committed")
+
+    async with take_world.sessions()() as first_session:
+        first = await _render_shots_in_session(
+            take_world,
+            first_session,
+            storyboard_id=take_world.storyboard_id,
+            shot_ids=tuple(take_world.shot_ids[:2]),
+            key=first_key,
+        )
+        task = asyncio.create_task(second_request())
+        await wait_for_signal(second_started, task)
+        await wait_for_advisory_lock_waiter(take_world.engine, namespace=TAKE_QUOTA_LOCK_NAMESPACE)
+        await first_session.commit()
+    await asyncio.wait_for(task, timeout=10)
+
+    async with take_world.sessions()() as session:
+        requests = list(
+            (
+                await session.scalars(
+                    select(StudioTakeRequest).where(StudioTakeRequest.user_id == take_world.user_id)
+                )
+            ).all()
+        )
+        takes = list(
+            (
+                await session.scalars(
+                    select(StudioShotTake).where(StudioShotTake.user_id == take_world.user_id)
+                )
+            ).all()
+        )
+
+    assert outcome == ["full"]
+    assert len(first.rows) == len(takes) == 2
+    assert [request.idempotency_key for request in requests] == [first_key]
+    assert {take.request_id for take in takes} == {first.rows[0].request_id}
+
+
+async def test_queue_limit_allows_exact_boundary_then_rejects_one_more(
+    take_world: TakeWorld,
+) -> None:
+    other_board, other_shots = await _other_storyboard(take_world)
+    take_world.settings = make_settings(studio_takes_queued_per_user=4)
+    second_started = asyncio.Event()
+    outcome: list[str] = []
+
+    async def second_request() -> None:
+        async with take_world.sessions()() as session:
+            second_started.set()
+            write = await _render_shots_in_session(
+                take_world,
+                session,
+                storyboard_id=other_board,
+                shot_ids=tuple(other_shots[:2]),
+                key=f"boundary-b-{uuid4().hex}",
+            )
+            await session.commit()
+            outcome.append(f"committed:{len(write.rows)}")
+
+    async with take_world.sessions()() as first_session:
+        await _render_shots_in_session(
+            take_world,
+            first_session,
+            storyboard_id=take_world.storyboard_id,
+            shot_ids=tuple(take_world.shot_ids[:2]),
+            key=f"boundary-a-{uuid4().hex}",
+        )
+        task = asyncio.create_task(second_request())
+        await wait_for_signal(second_started, task)
+        await wait_for_advisory_lock_waiter(take_world.engine, namespace=TAKE_QUOTA_LOCK_NAMESPACE)
+        await first_session.commit()
+    await asyncio.wait_for(task, timeout=10)
+
+    assert outcome == ["committed:2"]
+    assert len(await _takes(take_world)) == 4
+    with pytest.raises(TakesQueueFull):
+        await _render(
+            take_world,
+            scope="shots",
+            shot_ids=(take_world.shot_ids[2],),
+        )
+
+
+async def test_take_quota_lock_does_not_serialize_another_user(
+    take_world: TakeWorld,
+) -> None:
+    take_world.settings = make_settings(studio_takes_queued_per_user=3)
+    other_world = await TakeWorld.create(
+        take_world.hold,
+        take_world.engine,
+        studio_takes_queued_per_user=3,
+    )
+    try:
+        async with take_world.sessions()() as first_session:
+            await _render_shots_in_session(
+                take_world,
+                first_session,
+                storyboard_id=take_world.storyboard_id,
+                shot_ids=tuple(take_world.shot_ids[:2]),
+                key=f"other-user-a-{uuid4().hex}",
+            )
+            second = await asyncio.wait_for(
+                _render(
+                    other_world,
+                    scope="shots",
+                    shot_ids=(other_world.shot_ids[0],),
+                ),
+                timeout=5,
+            )
+            assert len(second.rows) == 1
+    finally:
+        await other_world.cleanup()
+
+
+async def test_take_quota_lock_is_released_when_render_fails(
+    take_world: TakeWorld,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    other_board, other_shots = await _other_storyboard(take_world)
+    take_world.settings = make_settings(studio_takes_queued_per_user=3)
+    original_count = StudioTakeRepository.count_in_flight_for_owner
+    failure_injected = False
+
+    async def fail_after_quota_lock(repository, *, user_id, product_id):
+        nonlocal failure_injected
+        if not failure_injected:
+            failure_injected = True
+            raise QuoteChanged(1)
+        return await original_count(repository, user_id=user_id, product_id=product_id)
+
+    monkeypatch.setattr(StudioTakeRepository, "count_in_flight_for_owner", fail_after_quota_lock)
+    second_started = asyncio.Event()
+    second_key = f"quota-retry-{uuid4().hex}"
+    outcome: list[int] = []
+
+    async def second_request() -> None:
+        async with take_world.sessions()() as session:
+            second_started.set()
+            write = await _render_shots_in_session(
+                take_world,
+                session,
+                storyboard_id=other_board,
+                shot_ids=tuple(other_shots[:2]),
+                key=second_key,
+            )
+            await session.commit()
+            outcome.append(len(write.rows))
+
+    async with take_world.sessions()() as first_session:
+        with pytest.raises(QuoteChanged):
+            await _render_shots_in_session(
+                take_world,
+                first_session,
+                storyboard_id=take_world.storyboard_id,
+                shot_ids=tuple(take_world.shot_ids[:2]),
+                key=f"quota-failure-{uuid4().hex}",
+            )
+        task = asyncio.create_task(second_request())
+        await wait_for_signal(second_started, task)
+        await wait_for_advisory_lock_waiter(take_world.engine, namespace=TAKE_QUOTA_LOCK_NAMESPACE)
+        await first_session.rollback()
+    await asyncio.wait_for(task, timeout=10)
+
+    assert failure_injected
+    assert outcome == [2]
+    assert len(await _takes(take_world)) == 2
+    async with take_world.sessions()() as session:
+        request_keys = list(
+            (
+                await session.scalars(
+                    select(StudioTakeRequest.idempotency_key).where(
+                        StudioTakeRequest.user_id == take_world.user_id
+                    )
+                )
+            ).all()
+        )
+    assert request_keys == [second_key]
 
 
 async def test_empty_request_reserves_and_replays_its_key(take_world: TakeWorld) -> None:

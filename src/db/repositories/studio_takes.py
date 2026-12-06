@@ -42,6 +42,7 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
+    "TAKE_QUOTA_LOCK_NAMESPACE",
     "ClaimedTake",
     "StudioShotPickRepository",
     "StudioTakeRepository",
@@ -54,6 +55,8 @@ _FRESH: Final[Mapping[str, Any]] = {"populate_existing": True}
 _TAKE_CLAIM_LOCK_NAMESPACE: Final = 0x57_0E_AA
 """Advisory-lock namespace of the submitter's claim. Its own: nothing else takes it, so it joins
 no lock cycle; it serializes two claimers so the per-user cap cannot be over-claimed."""
+TAKE_QUOTA_LOCK_NAMESPACE: Final = 0x57_0E_AB
+"""Advisory-lock namespace of the per-user queued-take quota."""
 _IN_FLIGHT_JOB_STATUSES: Final = tuple(status.value for status in JobStatus.in_flight())
 _IN_FLIGHT_SQL: Final = ", ".join(f"'{status}'" for status in _IN_FLIGHT_JOB_STATUSES)
 
@@ -207,6 +210,17 @@ class StudioTakeRepository:
 
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
+
+    async def lock_owner_quota(self, user_id: UUID) -> None:
+        """Serialize this user's queued-take limit check until the transaction ends.
+
+        Taken after the track and audio locks; nothing takes it before either, so it joins no
+        cycle. A hash collision only serializes two unrelated users.
+        """
+        await self._session.execute(
+            text("SELECT pg_advisory_xact_lock(:ns, hashtext(:uid))"),
+            {"ns": TAKE_QUOTA_LOCK_NAMESPACE, "uid": str(user_id)},
+        )
 
     @staticmethod
     def _owned(take_id: UUID, user_id: UUID, product_id: str) -> tuple[ColumnElement[bool], ...]:

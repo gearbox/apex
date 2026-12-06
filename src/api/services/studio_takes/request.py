@@ -552,8 +552,9 @@ class StudioTakeService:
             )
             return RenderWrite(views=tuple(rows), changed=False)
 
-        # Lock order is request key, then track, then audio. Same-key requests serialize before
-        # either track/audio lock, so they cannot form a cross-track lock cycle.
+        # Lock order is request key → track → audio → user quota. Same-key requests serialize
+        # before either track/audio lock, so they cannot form a cross-track lock cycle; nothing
+        # takes the quota lock before a track or audio lock.
         board = await self._board(storyboard_id, user_id, product_id)
         # Track, then audio version. The storyboard is read again once they are held: it may have
         # been deleted while this request waited.
@@ -588,9 +589,12 @@ class StudioTakeService:
         if total != normalized.expected_tokens:
             raise QuoteChanged(total)
         account = await self._billing.resolve_account_for_user(user_id, session=self._session)
+        # This is deliberately a non-locking pre-check: each take reserves tokens when the worker
+        # submits it, and a later reservation failure follows the ordinary insufficient-token path.
         await self._billing.assert_sufficient_balance(account.id, total, session=self._session)
 
         queued_limit = self._settings.studio_takes_queued_per_user
+        await self._takes.lock_owner_quota(user_id)
         if (
             await self._takes.count_in_flight_for_owner(user_id=user_id, product_id=product_id)
             + len(plans)
@@ -598,6 +602,7 @@ class StudioTakeService:
         ):
             raise TakesQueueFull(queued_limit)
         per_shot = self._settings.studio_takes_per_shot
+        # The audio lock above already serializes this per-shot count for this audio version.
         counts = await self._takes.counts_per_shot(
             board.audio_id, [plan.shot_id for plan in plans], user_id=user_id, product_id=product_id
         )
