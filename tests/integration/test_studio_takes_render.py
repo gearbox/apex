@@ -44,6 +44,7 @@ from src.studio.takes import plan_shot
 from tests.cast_support import cast_service, create_body, ref_in
 from tests.integration.pg_locks import (
     wait_for_advisory_lock_waiter,
+    wait_for_row_lock_waiter,
     wait_for_signal,
 )
 from tests.library_holds_support import make_holds
@@ -516,9 +517,8 @@ async def test_one_key_two_tracks_serializes_as_one_request(take_world: TakeWorl
             key=key,
         )
         task = asyncio.create_task(second_request())
-        await second_started.wait()
-        await asyncio.sleep(0.2)
-        assert not task.done()  # B is waiting on the uncommitted request-key row.
+        await wait_for_signal(second_started, task)
+        await wait_for_row_lock_waiter(take_world.engine, relation="studio_take_requests")
         await first_session.commit()
     await asyncio.wait_for(task, timeout=10)
 
@@ -574,9 +574,8 @@ async def test_same_key_same_body_concurrent_replays_the_committed_takes(
             key=key,
         )
         task = asyncio.create_task(second_request())
-        await second_started.wait()
-        await asyncio.sleep(0.2)
-        assert not task.done()  # B is waiting on the uncommitted request-key row.
+        await wait_for_signal(second_started, task)
+        await wait_for_row_lock_waiter(take_world.engine, relation="studio_take_requests")
         await first_session.commit()
     await asyncio.wait_for(task, timeout=10)
 
@@ -615,9 +614,8 @@ async def test_same_key_same_body_can_be_claimed_after_the_first_transaction_rol
         )
         first_id = first.rows[0].id
         task = asyncio.create_task(second_request())
-        await second_started.wait()
-        await asyncio.sleep(0.2)
-        assert not task.done()  # B is waiting on the uncommitted request-key row.
+        await wait_for_signal(second_started, task)
+        await wait_for_row_lock_waiter(take_world.engine, relation="studio_take_requests")
         await first_session.rollback()
     await asyncio.wait_for(task, timeout=10)
 
