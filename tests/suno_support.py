@@ -23,6 +23,7 @@ import httpx
 from src.api.services.external_accounts import ExternalAccountService, TokenCipher
 from src.core.enums import ExternalProvider
 from src.core.external_providers import TokenSet
+from src.core.suno_scopes import SUNO_LINK_REQUIRED_SCOPES
 from src.integrations.suno.download import SunoDownloadFetcher
 from src.integrations.suno.errors import SunoIdempotencyConflict, SunoSongNotFound
 from src.integrations.suno.port import (
@@ -195,11 +196,16 @@ def make_accounts(
     now: Callable[[], datetime] | None = None,
     required_scopes: Mapping[ExternalProvider, frozenset[str]] | None = None,
 ) -> ExternalAccountService:
+    effective_scopes = (
+        {ExternalProvider.SUNO: SUNO_LINK_REQUIRED_SCOPES}
+        if required_scopes is None
+        else required_scopes
+    )
     return ExternalAccountService(
         sessions,
         cipher or make_cipher(),
         {ExternalProvider.SUNO: oauth},
-        required_scopes=required_scopes,
+        required_scopes=effective_scopes,
         **({} if now is None else {"now": now}),
     )
 

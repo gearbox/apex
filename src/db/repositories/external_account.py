@@ -10,7 +10,7 @@ transaction, so a caller can tell whether the row changed since it read a token 
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from uuid import UUID
 
     from sqlalchemy import ColumnElement
+    from sqlalchemy.engine import CursorResult
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from src.core.enums import ExternalProvider
@@ -175,6 +176,36 @@ class ExternalAccountLinkRepository:
             .values(status=status.value, updated_at=func.clock_timestamp())
             .execution_options(synchronize_session=False)
         )
+
+    async def mark_grant_reauth(
+        self,
+        *,
+        user_id: UUID,
+        product_id: str,
+        provider: ExternalProvider,
+        connected_at: datetime,
+    ) -> bool:
+        """Mark the active grant connected at ``connected_at`` for reconnecting.
+
+        Returns ``False`` when that grant is gone, was replaced, or is already marked.
+        """
+        result = cast(
+            "CursorResult[Any]",
+            await self._session.execute(
+                update(ExternalAccountLink)
+                .where(
+                    *self._owned(user_id, product_id, provider),
+                    ExternalAccountLink.created_at == connected_at,
+                    ExternalAccountLink.status == ExternalLinkStatus.ACTIVE.value,
+                )
+                .values(
+                    status=ExternalLinkStatus.REAUTH_REQUIRED.value,
+                    updated_at=func.clock_timestamp(),
+                )
+                .execution_options(synchronize_session=False)
+            ),
+        )
+        return result.rowcount == 1
 
     async def delete(self, *, user_id: UUID, product_id: str, provider: ExternalProvider) -> None:
         await self._session.execute(

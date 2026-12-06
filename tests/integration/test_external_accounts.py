@@ -149,7 +149,33 @@ async def test_scope_refusal_is_committed_and_not_retried(
     assert row is not None and row.status == "reauth_required"
     assert calls == (2 if first_unauthorized else 1)
     assert len(oauth.refreshes) == (1 if first_unauthorized else 0)
-    assert any(event["event"] == "external_account.scope_insufficient" for event in logs)
+    refusal_logs = [
+        event for event in logs if event["event"] == "external_account.scope_insufficient"
+    ]
+    assert len(refusal_logs) == 1 and refusal_logs[0]["marked"] is True
+
+
+async def test_late_scope_refusal_does_not_mark_the_reconnected_grant(
+    sessions: async_sessionmaker[AsyncSession], user: User
+) -> None:
+    oauth = FakeSunoOAuth()
+    accounts = make_accounts(sessions, oauth)
+    await link(accounts, user.id)
+
+    async def call(_token: str) -> str:
+        await link(accounts, user.id, access="access-new", refresh="refresh-new")
+        raise ProviderScopeInsufficientError
+
+    with capture_logs() as logs, pytest.raises(ReauthRequired):
+        await accounts.call_with_token(user.id, PRODUCT, SUNO, call)
+
+    row = await _row(sessions, user.id)
+    assert row is not None and row.status == "active"
+    assert accounts.grant_of(row) == DetachedGrant(SUNO, "refresh-new")
+    refusal_logs = [
+        event for event in logs if event["event"] == "external_account.scope_insufficient"
+    ]
+    assert len(refusal_logs) == 1 and refusal_logs[0]["marked"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -229,7 +255,7 @@ async def test_a_refresh_rewrites_the_row_with_the_active_key(
 async def test_connecting_again_replaces_the_link_and_makes_it_active(
     sessions: async_sessionmaker[AsyncSession], user: User
 ) -> None:
-    accounts = make_accounts(sessions, FakeSunoOAuth())
+    accounts = make_accounts(sessions, FakeSunoOAuth(), required_scopes={})
     await link(accounts, user.id, access="first")
     first = await _row(sessions, user.id)
     assert first is not None
@@ -264,6 +290,37 @@ async def test_status_never_carries_a_token(
     assert (status.status, status.scopes) == (ExternalLinkStatus.ACTIVE, GRANTED_SCOPES)
     assert "access-1" not in repr(status)
     assert "refresh-1" not in repr(status)
+
+
+async def test_marking_an_already_refused_grant_does_not_change_its_version(
+    sessions: async_sessionmaker[AsyncSession], user: User
+) -> None:
+    accounts = make_accounts(sessions, FakeSunoOAuth())
+    await link(accounts, user.id)
+    row = await _row(sessions, user.id)
+    assert row is not None
+
+    async with sessions() as session, session.begin():
+        await ExternalAccountLinkRepository(session).set_status(
+            user_id=user.id,
+            product_id=PRODUCT,
+            provider=SUNO,
+            status=ExternalLinkStatus.REAUTH_REQUIRED,
+        )
+    refused = await _row(sessions, user.id)
+    assert refused is not None
+
+    async with sessions() as session, session.begin():
+        marked = await ExternalAccountLinkRepository(session).mark_grant_reauth(
+            user_id=user.id,
+            product_id=PRODUCT,
+            provider=SUNO,
+            connected_at=row.created_at,
+        )
+
+    after = await _row(sessions, user.id)
+    assert marked is False
+    assert after is not None and after.updated_at == refused.updated_at
 
 
 async def test_another_product_or_user_sees_no_link(
@@ -315,7 +372,14 @@ async def test_both_new_tokens_and_the_expiry_are_stored_and_the_scope_kept(
     accounts = make_accounts(sessions, oauth)
     await link(accounts, user.id, expires_in=5)
 
-    await accounts.valid_access_token(user.id, PRODUCT, SUNO)
+    seen: list[str] = []
+
+    async def call(token: str) -> str:
+        seen.append(token)
+        return "called"
+
+    assert await accounts.call_with_token(user.id, PRODUCT, SUNO, call) == "called"
+    assert seen == ["access-2"]
 
     row = await _row(sessions, user.id)
     assert row is not None
@@ -324,6 +388,32 @@ async def test_both_new_tokens_and_the_expiry_are_stored_and_the_scope_kept(
     await _expire_in(sessions, user.id, 5, datetime.now(UTC))
     await accounts.valid_access_token(user.id, PRODUCT, SUNO)
     assert oauth.refreshes == ["refresh-1", "refresh-2"]  # the rotated token is what is used next
+
+
+async def test_a_narrowed_refresh_is_stored_but_never_reaches_the_provider(
+    sessions: async_sessionmaker[AsyncSession], user: User
+) -> None:
+    oauth = FakeSunoOAuth(refresh_scope="api:v0 library:read download offline_access")
+    accounts = make_accounts(sessions, oauth)
+    await link(accounts, user.id)
+    await _expire_in(sessions, user.id, 5, datetime.now(UTC))
+    calls = 0
+
+    async def call(_token: str) -> str:
+        nonlocal calls
+        calls += 1
+        return "unexpected"
+
+    with pytest.raises(ReauthRequired):
+        await accounts.call_with_token(user.id, PRODUCT, SUNO, call)
+
+    row = await _row(sessions, user.id)
+    assert row is not None
+    assert accounts.grant_of(row) == DetachedGrant(SUNO, "refresh-2")
+    assert row.scopes == "api:v0 library:read download offline_access"
+    status = await accounts.status(user.id, PRODUCT, SUNO)
+    assert status is not None and status.status is ExternalLinkStatus.REAUTH_REQUIRED
+    assert calls == 0
 
 
 async def test_a_refresh_survives_the_callers_rollback(

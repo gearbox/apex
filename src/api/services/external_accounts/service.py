@@ -111,6 +111,8 @@ class _AccessToken:
     value: str = field(repr=False)
     version: datetime
     """The ``updated_at`` of the row the token was read from."""
+    grant: datetime
+    """The ``created_at`` that identifies the connected grant across token refreshes."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,19 +133,20 @@ class ExternalAccountService:
         cipher: TokenCipher,
         oauth_clients: Mapping[ExternalProvider, ExternalOAuthClient],
         *,
-        required_scopes: Mapping[ExternalProvider, frozenset[str]] | None = None,
+        required_scopes: Mapping[ExternalProvider, frozenset[str]],
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         """Args:
         sessions: ``DatabaseManager.session_factory``.
         cipher: The token key ring.
         oauth_clients: Each connectable provider's OAuth client.
+        required_scopes: The scopes each provider needs for its link to be usable.
         now: Clock of the refresh decision.
         """
         self._sessions = sessions
         self._cipher = cipher
         self._clients = oauth_clients
-        self._required_scopes = required_scopes or {}
+        self._required_scopes = required_scopes
         self._now = now
 
     async def link(
@@ -322,21 +325,34 @@ class ExternalAccountService:
                 self._log("external_account.refused_twice", user_id, provider)
                 raise ReauthRequired(provider) from None
         except ProviderScopeInsufficientError:
-            await self._mark_reauth(user_id, product_id, provider)
-            self._log("external_account.scope_insufficient", user_id, provider)
+            # ``token`` is the one the refusing call used; refresh reassigns it before retry.
+            marked = await self._mark_reauth(
+                user_id, product_id, provider, connected_at=token.grant
+            )
+            logger.info(
+                "external_account.scope_insufficient",
+                user_id=str(user_id),
+                provider=provider.value,
+                marked=marked,
+            )
             raise ReauthRequired(provider) from None
 
     # -- internals --------------------------------------------------------------------------
 
     async def _mark_reauth(
-        self, user_id: UUID, product_id: str, provider: ExternalProvider
-    ) -> None:
+        self,
+        user_id: UUID,
+        product_id: str,
+        provider: ExternalProvider,
+        *,
+        connected_at: datetime,
+    ) -> bool:
         async with self._sessions() as session, session.begin():
-            await ExternalAccountLinkRepository(session).set_status(
+            return await ExternalAccountLinkRepository(session).mark_grant_reauth(
                 user_id=user_id,
                 product_id=product_id,
                 provider=provider,
-                status=ExternalLinkStatus.REAUTH_REQUIRED,
+                connected_at=connected_at,
             )
 
     async def _read(
@@ -368,7 +384,7 @@ class ExternalAccountService:
         ``refused`` is ``None`` for an expiring token (skipped if the row is fresh by now), else the
         version of a token the provider refused (skipped if the row has changed since).
         """
-        refreshed: _AccessToken | None = None
+        refreshed: tuple[_AccessToken, str] | None = None
         async with self._sessions() as session, session.begin():
             links = ExternalAccountLinkRepository(session)
             row = self._usable(
@@ -391,6 +407,7 @@ class ExternalAccountService:
             else:
                 access, key_id = self._cipher.seal(tokens.access, aad)
                 refresh, _ = self._cipher.seal(tokens.refresh, aad)
+                refreshed_scopes = row.scopes if tokens.scope is None else tokens.scope
                 version = await links.update_tokens(
                     user_id=user_id,
                     product_id=product_id,
@@ -400,15 +417,19 @@ class ExternalAccountService:
                     access_expires_at=tokens.expires_at,
                     key_id=key_id,
                     # A refresh answer without a scope keeps the granted one.
-                    scopes=row.scopes if tokens.scope is None else tokens.scope,
+                    scopes=refreshed_scopes,
                 )
-                refreshed = _AccessToken(tokens.access, version)
+                refreshed = (_AccessToken(tokens.access, version, row.created_at), refreshed_scopes)
         # Committed either way, before anyone sees the outcome.
         if refreshed is None:
             self._log("external_account.reauth_required", user_id, provider)
             raise ReauthRequired(provider)
+        token, refreshed_scopes = refreshed
+        if self._missing_scopes(provider, refreshed_scopes):
+            self._log("external_account.reauth_required", user_id, provider)
+            raise ReauthRequired(provider)
         self._log("external_account.refreshed", user_id, provider)
-        return refreshed
+        return token
 
     def _fresh(self, row: ExternalAccountLink) -> bool:
         return row.access_expires_at - self._now() >= timedelta(seconds=REFRESH_SKEW_S)
@@ -416,15 +437,16 @@ class ExternalAccountService:
     def _stored_token(self, row: ExternalAccountLink, provider: ExternalProvider) -> _AccessToken:
         aad = token_aad(provider, row.user_id, row.product_id)
         return _AccessToken(
-            self._cipher.open(row.access_token_enc, row.key_id, aad), row.updated_at
+            self._cipher.open(row.access_token_enc, row.key_id, aad), row.updated_at, row.created_at
         )
+
+    def _missing_scopes(self, provider: ExternalProvider, scopes: str | None) -> frozenset[str]:
+        return self._required_scopes.get(provider, frozenset()) - granted_scopes(scopes)
 
     def _effective_status(self, row: ExternalAccountLink) -> ExternalLinkStatus:
         status = ExternalLinkStatus(row.status)
-        required = self._required_scopes.get(ExternalProvider(row.provider), frozenset())
-        if (
-            status is ExternalLinkStatus.REAUTH_REQUIRED
-            or not granted_scopes(row.scopes) >= required
+        if status is ExternalLinkStatus.REAUTH_REQUIRED or self._missing_scopes(
+            ExternalProvider(row.provider), row.scopes
         ):
             return ExternalLinkStatus.REAUTH_REQUIRED
         return status

@@ -9,7 +9,8 @@ The audio stream is the one answer whose body is not buffered: the token goes to
 and a redirect is followed without it (``stream.py``) or not at all.
 
 Logs carry the event ``suno.call``, the path **template**, the status, the duration, our error
-code and validated provider machine identifiers. Never a song id, title, URL, token or message.
+code and validated provider machine identifiers (code, reason, request id). Never a song id, title,
+URL, token or message.
 """
 
 from __future__ import annotations
@@ -136,6 +137,7 @@ _ACCOUNT_READS: Final = frozenset({_Operation.LIBRARY, _Operation.ACCOUNT, _Oper
 class _Refusal:
     error: SunoError
     suno_code: str | None
+    suno_reason: str | None
 
 
 class HttpSunoClient:
@@ -383,7 +385,7 @@ class HttpSunoClient:
         try:
             await response.aread()
         except (httpx.HTTPError, httpx.StreamError):
-            refusal = _Refusal(SunoUnavailable(), None)
+            refusal = _Refusal(SunoUnavailable(), None, None)
         else:
             refusal = self._refusal(response, _Operation.STREAM)
         self._log(
@@ -393,6 +395,7 @@ class HttpSunoClient:
             started,
             refusal.error,
             suno_code=refusal.suno_code,
+            suno_reason=refusal.suno_reason,
             suno_request_id=_request_id(response),
         )
         raise refusal.error
@@ -463,6 +466,7 @@ class HttpSunoClient:
                 started,
                 refusal.error,
                 suno_code=refusal.suno_code,
+                suno_reason=refusal.suno_reason,
                 suno_request_id=_request_id(response),
             )
             raise refusal.error
@@ -485,8 +489,9 @@ class HttpSunoClient:
         except msgspec.DecodeError:
             body = WireErrorBody()
         code = body.code if body.code and _SUNO_CODE.fullmatch(body.code) else None
+        reason = body.reason if body.reason and _SUNO_CODE.fullmatch(body.reason) else None
         return _Refusal(
-            HttpSunoClient._classify(response, operation, body, sent_voice=sent_voice), code
+            HttpSunoClient._classify(response, operation, body, sent_voice=sent_voice), code, reason
         )
 
     @staticmethod
@@ -498,7 +503,7 @@ class HttpSunoClient:
 
         if status == 401:
             return SunoUnauthorized()
-        if status == 403 and body.code in _SCOPE_MARKERS:
+        if status == 403 and markers & _SCOPE_MARKERS:
             return SunoInsufficientScope()
         if status == 429 or markers & _RATE_LIMIT_MARKERS:
             return SunoRateLimited(retry_after=_retry_after(response.headers.get("retry-after")))
@@ -534,11 +539,18 @@ class HttpSunoClient:
         error: SunoError | None,
         *,
         suno_code: str | None = None,
+        suno_reason: str | None = None,
         suno_request_id: str | None = None,
     ) -> None:
         log = logger.info if error is None else logger.warning
         machine_fields = (
-            {} if error is None else {"suno_code": suno_code, "suno_request_id": suno_request_id}
+            {}
+            if error is None
+            else {
+                "suno_code": suno_code,
+                "suno_reason": suno_reason,
+                "suno_request_id": suno_request_id,
+            }
         )
         log(
             "suno.call",
