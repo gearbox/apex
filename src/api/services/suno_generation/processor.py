@@ -61,7 +61,7 @@ from src.integrations.suno.errors import (
     SunoRequestRefused,
     SunoUnavailable,
 )
-from src.integrations.suno.port import SunoCreateBody
+from src.integrations.suno.port import SunoCreateBody, SunoCreateControls
 from src.studio.constraints import SUNO_CLIP_TITLE_MAX
 
 if TYPE_CHECKING:
@@ -527,6 +527,23 @@ def _create_body(payload: SunoPayload) -> SunoCreateBody:
         model=payload.model,
         vocal_gender=payload.vocal_gender,
         voice_id=payload.voice_id,
+        controls=(
+            None
+            if payload.controls is None
+            or not any(
+                value is not None
+                for value in (
+                    payload.controls.style_influence,
+                    payload.controls.weirdness,
+                    payload.controls.variety,
+                )
+            )
+            else SunoCreateControls(
+                style_influence=payload.controls.style_influence,
+                weirdness=payload.controls.weirdness,
+                variety=payload.controls.variety,
+            )
+        ),
     )
 
 

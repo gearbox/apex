@@ -13,7 +13,15 @@ from typing import Literal
 
 import msgspec
 
-__all__ = ["SunoPayload"]
+__all__ = ["SunoPayload", "SunoPayloadControls"]
+
+
+class SunoPayloadControls(msgspec.Struct, kw_only=True, frozen=True, omit_defaults=True):
+    """The controls explicitly sent for this generation, if any."""
+
+    weirdness: float | None = None
+    style_influence: float | None = None
+    variety: int | None = None
 
 
 class SunoPayload(msgspec.Struct, kw_only=True, frozen=True, omit_defaults=True):
@@ -28,6 +36,7 @@ class SunoPayload(msgspec.Struct, kw_only=True, frozen=True, omit_defaults=True)
     model: str | None = None
     vocal_gender: Literal["male", "female"] | None = None
     voice_id: str | None = None
+    controls: SunoPayloadControls | None = None
 
     def __repr__(self) -> str:
         return f"SunoPayload(instrumental={self.instrumental})"

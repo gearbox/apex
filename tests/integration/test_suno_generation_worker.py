@@ -18,6 +18,8 @@ import pytest
 from sqlalchemy import text, update
 from structlog.testing import capture_logs
 
+from src.api.schemas.studio import SunoControlsIn
+from src.api.schemas.studio_suno import SunoGenerationCreate
 from src.api.services.suno_generation.processor import (
     IDEMPOTENCY_KEY_PREFIX,
     SUBMIT_MAX_ATTEMPTS,
@@ -317,6 +319,25 @@ async def test_a_permanent_refusal_fails_at_once(
     assert (row.status, row.error_code, row.suno_code) == ("failed", code, suno_code)
     assert len(world.suno.called("create_song")) == 1
     assert world.bus.published[-1]["payload"].songs == []
+
+
+async def test_advanced_controls_refusal_fails_with_feature_code(world: GenerationWorld) -> None:
+    user = await world.user()
+    setup = await world.song_track(user)
+    generation_id = await world.submit_directly(
+        user,
+        setup.track_id,
+        SunoGenerationCreate(controls=SunoControlsIn(weirdness=0.63)),
+    )
+    world.bus.published.clear()
+    world.suno.errors["create_song"] = SunoFeatureNotOnPlan()
+
+    await world.processor().submit_due()
+
+    row = await world.generation(generation_id)
+    assert (row.status, row.error_code) == ("failed", "suno_feature_not_on_plan")
+    call = world.suno.called("create_song")[0]
+    assert call["body"].controls.weirdness == 0.63
 
 
 async def test_an_idempotency_conflict_is_a_bug_reported_as_one(world: GenerationWorld) -> None:

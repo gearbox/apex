@@ -31,7 +31,7 @@ import msgspec
 import structlog
 from sqlalchemy.exc import IntegrityError
 
-from src.api.services.suno_generation.payload import SunoPayload
+from src.api.services.suno_generation.payload import SunoPayload, SunoPayloadControls
 from src.core.enums import (
     ExternalProvider,
     StudioUsageKind,
@@ -53,6 +53,7 @@ from src.db.repositories.studio_suno import StudioSunoRepository
 from src.studio.constraints import (
     MAX_SUNO_SONGS_PER_TRACK,
     SUNO_CLIP_TITLE_MAX,
+    SUNO_CONTROL_DECIMALS,
     SUNO_SONGS_PER_GENERATION,
 )
 from src.studio.errors import (
@@ -432,6 +433,26 @@ def _payload(
     export: SunoExportOut, request: SunoGenerationCreate, voice_id: str | None
 ) -> SunoPayload:
     """The exact Suno request body: the export's fields, each only when it has a value."""
+    controls = None
+    if request.controls is not msgspec.UNSET:
+        values = request.controls
+        if any(
+            value is not None
+            for value in (values.weirdness, values.style_influence, values.variety)
+        ):
+            controls = SunoPayloadControls(
+                weirdness=(
+                    None
+                    if values.weirdness is None
+                    else round(values.weirdness, SUNO_CONTROL_DECIMALS)
+                ),
+                style_influence=(
+                    None
+                    if values.style_influence is None
+                    else round(values.style_influence, SUNO_CONTROL_DECIMALS)
+                ),
+                variety=values.variety,
+            )
     return SunoPayload(
         instrumental=export.instrumental,
         title=export.title[:SUNO_CLIP_TITLE_MAX] or None,
@@ -441,4 +462,5 @@ def _payload(
         model=request.model,
         vocal_gender=request.vocal_gender,
         voice_id=voice_id,
+        controls=controls,
     )
