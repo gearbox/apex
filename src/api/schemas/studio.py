@@ -8,7 +8,7 @@ alone, ``None`` = clear where the field is nullable). Document payloads reuse th
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 import msgspec
@@ -42,6 +42,8 @@ from src.studio.constraints import (
     MEMORY_THEME_MAX,
     MEMORY_THEMES_MAX,
     MEMORY_TITLE_MAX,
+    SUNO_MODEL_PATTERN,
+    SUNO_VARIETY_MAX,
 )
 from src.studio.documents import (
     LanguageTag,
@@ -81,9 +83,13 @@ __all__ = [
     "ProjectProfileOut",
     "ProjectProfilePut",
     "RoundTripOut",
+    "SunoControlsIn",
+    "SunoControlsOut",
     "SunoExportOut",
     "SunoImportOut",
     "SunoImportRequest",
+    "SunoPlanOptionsIn",
+    "SunoPlanOptionsOut",
     "SunoVoiceId",
     "TimelineCreate",
     "TimelineExportOut",
@@ -621,6 +627,34 @@ class ExportWarningOut(msgspec.Struct, kw_only=True):
     section_id: UUID | None = None
 
 
+class SunoControlsIn(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
+    """Optional Suno controls accepted when importing a plan or requesting a generation."""
+
+    weirdness: Annotated[float, Meta(ge=0, le=1)] | None = None
+    style_influence: Annotated[float, Meta(ge=0, le=1)] | None = None
+    variety: Annotated[int, Meta(ge=0, le=SUNO_VARIETY_MAX)] | None = None
+
+
+class SunoPlanOptionsIn(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
+    """Suno plan prefill options. They are never applied by the generation service."""
+
+    model: Annotated[str, Meta(pattern=SUNO_MODEL_PATTERN)] | None = None
+    vocal_gender: Literal["male", "female"] | None = None
+    controls: SunoControlsIn = msgspec.field(default_factory=SunoControlsIn)
+
+
+class SunoControlsOut(msgspec.Struct, kw_only=True):
+    weirdness: float | None
+    style_influence: float | None
+    variety: int | None
+
+
+class SunoPlanOptionsOut(msgspec.Struct, kw_only=True):
+    model: str | None
+    vocal_gender: Literal["male", "female"] | None
+    controls: SunoControlsOut
+
+
 class SunoExportOut(msgspec.Struct, kw_only=True):
     target: StudioExportTarget
     renderer_version: str
@@ -661,6 +695,8 @@ class SunoImportRequest(msgspec.Struct, forbid_unknown_fields=True, kw_only=True
     """Lyrics language; defaults to the current lyrics', then the artist's default."""
     dry_run: bool = False
     """Parse and report, write nothing."""
+    suno_options: SunoPlanOptionsIn | msgspec.UnsetType | None = msgspec.UNSET
+    """Omitted keeps the current plan's block; null clears it; an object sets this block."""
 
 
 class ImportWarningOut(msgspec.Struct, kw_only=True):
