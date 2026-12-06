@@ -3,7 +3,7 @@
 NFC can make a value longer than the wire allowed (U+0958 → 2 code points, U+FB2C → 3). Before
 the post-normalization re-check, such values were stored: unreadable versions (500 on every
 read), Postgres rejecting inserts (500), artist tag arrays silently truncated by the driver's
-``varchar(60)[]`` cast, and ``Text`` columns accepting values past their cap.
+``varchar(1000)[]`` cast, and ``Text`` columns accepting values past their cap.
 
 Invariants 31 (no stored value exceeds its wire limit), 32 (every stored version decodes) and 33
 (no length-capped column is ever truncated by the database). Rows are read back from the
@@ -147,7 +147,7 @@ class TestDocuments:
     ) -> None:
         w = enabled_studio
         track = await w.new_track()
-        plan = make_plan(make_section(K.VERSE), make_section(K.CHORUS, tags=("ok", QA * 31)))
+        plan = make_plan(make_section(K.VERSE), make_section(K.CHORUS, tags=("ok", QA * 501)))
         with pytest.raises(StudioDocumentInvalid) as exc:
             await w.plan(track, plan)
         assert _issues(exc) == {("sections[1].style.tags[1]", TOO_LONG)}
@@ -265,7 +265,7 @@ class TestTrackTitle:
 
 
 # ---------------------------------------------------------------------------
-# Artists (varchar(60)[] arrays are truncated silently by the driver; Text columns have no cap)
+# Artists (varchar(1000)[] arrays are truncated silently by the driver; Text columns have no cap)
 # ---------------------------------------------------------------------------
 
 
@@ -278,7 +278,7 @@ class TestArtistFields:
             await w.artists.create(
                 w.user_id,
                 w.product_id,
-                ArtistCreate(name="Nova", style_tags=["ok", QA * 31]),
+                ArtistCreate(name="Nova", style_tags=["ok", QA * 501]),
             )
         assert _issues(exc) == {("style_tags[1]", TOO_LONG)}
         assert await _artist_count(w) == 0  # not even a truncated one
@@ -287,13 +287,13 @@ class TestArtistFields:
         self, studio: StudioWorld
     ) -> None:
         w = studio
-        tag = QA * 30  # 60 code points after NFC: exactly varchar(60)
+        tag = QA * 500  # 1000 code points after NFC: exactly varchar(1000)
         out = await w.artists.create(
             w.user_id, w.product_id, ArtistCreate(name="Nova", style_tags=[tag])
         )
         stored = await _stored(w, out.id, "style_tags")
         assert stored == [normalize_text(tag)]
-        assert len(stored[0]) == 60  # type: ignore[index]
+        assert len(stored[0]) == 1000  # type: ignore[index]
 
     @pytest.mark.parametrize(
         ("field", "value", "path"),
@@ -301,7 +301,7 @@ class TestArtistFields:
             ("persona", QA * 2001, "persona"),  # Text column: no database backstop
             ("voice_notes", QA * 1001, "voice_notes"),
             ("aesthetic_references", [QA * 101], "aesthetic_references[0]"),
-            ("global_avoid", [SHIN * 21], "global_avoid[0]"),
+            ("global_avoid", [SHIN * 334], "global_avoid[0]"),
         ],
     )
     async def test_every_other_artist_field_is_rechecked_on_create(
@@ -366,7 +366,7 @@ class TestArtistFields:
                 artist.id,
                 w.user_id,
                 w.product_id,
-                ArtistPatch(style_tags=[QA * 31], persona=QA * 2001),
+                ArtistPatch(style_tags=[QA * 501], persona=QA * 2001),
             )
         assert _issues(exc) == {("style_tags[0]", TOO_LONG), ("persona", TOO_LONG)}
         assert await _stored(w, artist.id, "style_tags") == ["ok"]

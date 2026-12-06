@@ -46,10 +46,11 @@ class TestPlanBounds:
             _plan(tempo_bpm=240),
             _plan(global_style={"tags": ["t"] * 40, "avoid": ["a"] * 40}),
             _plan(global_style={"tags": ["x" * 60]}),
+            _plan(global_style={"tags": ["x" * 1000]}),
             _plan(references=["r" * 200] * 20),
             _plan(sections=[_section() for _ in range(64)]),
             _plan(sections=[_section(duration_seconds=1), _section(duration_seconds=600)]),
-            _plan(sections=[_section(delivery=["d" * 40] * 12, label="l" * 60, notes="n" * 1000)]),
+            _plan(sections=[_section(delivery=["d" * 200] * 12, label="l" * 60, notes="n" * 1000)]),
         ],
     )
     def test_accepts_boundary_values(self, body: dict[str, Any]) -> None:
@@ -65,7 +66,7 @@ class TestPlanBounds:
             _plan(tempo_bpm=241),
             _plan(global_style={"tags": ["t"] * 41}),
             _plan(global_style={"avoid": ["a"] * 41}),
-            _plan(global_style={"tags": ["x" * 61]}),
+            _plan(global_style={"tags": ["x" * 1001]}),
             _plan(global_style={"tags": [""]}),
             _plan(references=["r"] * 21),
             _plan(references=["r" * 201]),
@@ -74,7 +75,7 @@ class TestPlanBounds:
             _plan(sections=[_section(duration_seconds=0)]),
             _plan(sections=[_section(duration_seconds=601)]),
             _plan(sections=[_section(delivery=["d"] * 13)]),
-            _plan(sections=[_section(delivery=["d" * 41])]),
+            _plan(sections=[_section(delivery=["d" * 201])]),
             _plan(sections=[_section(label="")]),
             _plan(sections=[_section(label="l" * 61)]),
             _plan(sections=[_section(notes="n" * 1001)]),
@@ -105,6 +106,35 @@ class TestPlanBounds:
         assert plan.sections[0].instrumental is False
         with pytest.raises(AttributeError):
             plan.title = "other"  # type: ignore[misc]
+
+    def test_suno_options_accept_all_supported_fields(self) -> None:
+        plan = _decode_plan(
+            _plan(
+                suno={
+                    "model": "v6-wild",
+                    "vocal_gender": "female",
+                    "controls": {"weirdness": 0.63, "style_influence": 0.89, "variety": 4},
+                }
+            )
+        )
+        assert plan.suno is not None
+        assert plan.suno.model == "v6-wild"
+        assert plan.suno.vocal_gender == "female"
+        assert plan.suno.controls.variety == 4
+
+    @pytest.mark.parametrize(
+        "options",
+        [
+            {"controls": {"audio_influence": 0.5}},
+            {"controls": {"weirdness": 1.01}},
+            {"controls": {"variety": 5}},
+            {"model": "V6"},
+            {"vocal_gender": "other"},
+        ],
+    )
+    def test_suno_options_are_strictly_validated(self, options: dict[str, Any]) -> None:
+        with pytest.raises(msgspec.ValidationError):
+            _decode_plan(_plan(suno=options))
 
 
 def _lyrics_section(**overrides: Any) -> dict[str, Any]:
@@ -170,7 +200,7 @@ class TestLyricsBounds:
 class TestDecodeStored:
     def test_round_trips_builtins(self) -> None:
         plan = _decode_plan(_plan(tempo_bpm=100))
-        again = decode_stored(StudioDocumentKind.PLAN, 2, msgspec.to_builtins(plan))
+        again = decode_stored(StudioDocumentKind.PLAN, 3, msgspec.to_builtins(plan))
         assert again == plan
 
     def test_lyrics_round_trip(self) -> None:
@@ -178,7 +208,7 @@ class TestDecodeStored:
         assert decode_stored(StudioDocumentKind.LYRICS, 1, msgspec.to_builtins(lyrics)) == lyrics
 
     @pytest.mark.parametrize("kind", list(StudioDocumentKind))
-    @pytest.mark.parametrize("version", [0, 3, 99])
+    @pytest.mark.parametrize("version", [0, 4, 99])
     def test_unknown_schema_version_raises_loudly(
         self, kind: StudioDocumentKind, version: int
     ) -> None:
@@ -193,4 +223,4 @@ class TestDecodeStored:
 
     def test_mismatching_content_is_not_silently_repaired(self) -> None:
         with pytest.raises(msgspec.ValidationError):
-            decode_stored(StudioDocumentKind.PLAN, 2, {"sections": []})  # no title
+            decode_stored(StudioDocumentKind.PLAN, 3, {"sections": []})  # no title

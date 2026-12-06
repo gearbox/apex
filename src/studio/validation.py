@@ -24,7 +24,12 @@ from uuid import UUID  # noqa: TC003 — runtime: used in type hints evaluated b
 import msgspec
 
 from src.core.enums import StudioDocumentKind, StudioSectionKind
-from src.studio.constraints import collect_count_issues, collect_range_issues, collect_text_issues
+from src.studio.constraints import (
+    SUNO_CONTROL_DECIMALS,
+    collect_count_issues,
+    collect_range_issues,
+    collect_text_issues,
+)
 from src.studio.documents import (
     LyricLine,
     LyricsDocument,
@@ -32,6 +37,8 @@ from src.studio.documents import (
     PlanDocument,
     PlanSection,
     StyleSpec,
+    SunoControls,
+    SunoPlanOptions,
 )
 from src.studio.errors import DocumentIssue, StudioDocumentInvalid
 from src.studio.section_names import is_header_text
@@ -239,6 +246,36 @@ def normalize_plan(plan: PlanDocument) -> PlanDocument:
     global_style = _normalize_style(plan.global_style, "global_style", issues)
     _flag_reserved_tempo_tags(global_style.tags, "global_style.tags", issues)
 
+    suno: SunoPlanOptions | None = None
+    if plan.suno is not None:
+        controls = SunoControls(
+            weirdness=(
+                round(plan.suno.controls.weirdness, SUNO_CONTROL_DECIMALS)
+                if plan.suno.controls.weirdness is not None
+                else None
+            ),
+            style_influence=(
+                round(plan.suno.controls.style_influence, SUNO_CONTROL_DECIMALS)
+                if plan.suno.controls.style_influence is not None
+                else None
+            ),
+            variety=plan.suno.controls.variety,
+        )
+        if plan.instrumental and plan.suno.vocal_gender is not None:
+            issues.append(DocumentIssue("suno.vocal_gender", "vocals_on_instrumental"))
+        if (
+            plan.suno.model is not None
+            or plan.suno.vocal_gender is not None
+            or controls.weirdness is not None
+            or controls.style_influence is not None
+            or controls.variety is not None
+        ):
+            suno = SunoPlanOptions(
+                model=plan.suno.model,
+                vocal_gender=plan.suno.vocal_gender,
+                controls=controls,
+            )
+
     sections: list[PlanSection] = []
     seen_ids: set[UUID] = set()
     total_duration = 0
@@ -287,6 +324,7 @@ def normalize_plan(plan: PlanDocument) -> PlanDocument:
         global_style=global_style,
         references=references,
         sections=tuple(sections),
+        suno=suno,
     )
     collect_text_issues(normalized, issues)
     _check_document_size(normalized, issues)

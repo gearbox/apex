@@ -33,7 +33,7 @@ __all__ = [
 ]
 
 # ``\A`` and ``\Z``: msgspec searches, and ``$`` would admit a trailing newline.
-SunoModelName = Annotated[str, Meta(pattern=r"\A[a-z0-9][a-z0-9.-]{0,31}\Z")]
+SunoModelName = Annotated[str, Meta(pattern=SUNO_MODEL_PATTERN)]
 SunoVocalGender = Literal["male", "female"]
 
 

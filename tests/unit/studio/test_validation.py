@@ -538,9 +538,9 @@ class TestLimitsAreRecheckedAfterNormalization:
         verse = make_section(
             K.VERSE,
             label=QA * 31,  # 60
-            tags=("fine", QA * 31),  # 60
-            avoid=(SHIN * 21,),  # 63
-            delivery=(QA * 21,),  # 40
+            tags=("fine", QA * 501),  # 1002
+            avoid=(SHIN * 334,),  # 1002
+            delivery=(QA * 101,),  # 202
             notes=QA * 501,  # 1000
         )
         plan = make_plan(
@@ -549,8 +549,8 @@ class TestLimitsAreRecheckedAfterNormalization:
             title="ok",
             idea=QA * 2001,  # 4000
             references=("ok", QA * 101),  # 200
-            tags=(QA * 31,),
-            avoid=(SHIN * 21,),
+            tags=(QA * 501,),
+            avoid=(SHIN * 334,),
         )
         with pytest.raises(StudioDocumentInvalid) as exc:
             normalize_plan(plan)
@@ -568,7 +568,7 @@ class TestLimitsAreRecheckedAfterNormalization:
 
     def test_lyric_delivery_tags_are_rechecked(self) -> None:
         verse = make_section(K.VERSE)
-        lyrics = make_lyrics((verse.id, [LyricLine(text="ok", delivery=(QA * 21,))]))
+        lyrics = make_lyrics((verse.id, [LyricLine(text="ok", delivery=(QA * 101,))]))
         with pytest.raises(StudioDocumentInvalid) as exc:
             normalize_lyrics(lyrics, make_plan(verse))
         assert _issues(exc) == {("sections[0].lines[0].delivery[0]", TOO_LONG)}
@@ -728,7 +728,7 @@ class TestReservedNames:
                 }
             ],
         }
-        plan = decode_stored(StudioDocumentKind.PLAN, 2, content)
+        plan = decode_stored(StudioDocumentKind.PLAN, 3, content)
         assert isinstance(plan, PlanDocument)
         assert plan.sections[0].delivery == ("Instrumental",)
         lyrics = {
@@ -822,7 +822,7 @@ class TestReservedTempoTag:
             "global_style": {"tags": ["80 BPM"], "avoid": []},
             "sections": [],
         }
-        plan = decode_stored(StudioDocumentKind.PLAN, 2, content)
+        plan = decode_stored(StudioDocumentKind.PLAN, 3, content)
         assert isinstance(plan, PlanDocument)
         assert plan.global_style.tags == ("80 BPM",)
 
