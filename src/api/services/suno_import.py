@@ -66,6 +66,7 @@ from src.api.schemas.studio import (
     TimelineSummaryOut,
     TrackAudioCreate,
 )
+from src.api.services.suno_song_options import plan_options_from_song
 from src.core.enums import (
     ExternalProvider,
     StudioDocumentKind,
@@ -551,6 +552,7 @@ class SunoSongImportService:
             style=song.style or "",
             exclude=song.negative_style or "",
             lyrics=song.lyrics or "",
+            suno_options=plan_options_from_song(song.options),
             dry_run=True,
         )
         issues: list[DocumentIssue] = []
