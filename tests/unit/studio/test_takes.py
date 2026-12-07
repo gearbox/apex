@@ -483,6 +483,13 @@ def test_the_template_is_nfc_normalized() -> None:
     assert compose_shot_prompt(board, scene, shot, ()).endswith("Café\nCamera: Slow push-in")
 
 
+@given(description=st.text().map(lambda text: f"x{text}"))
+def test_a_nonempty_description_never_makes_an_empty_template(description: str) -> None:
+    shot = replace(_shot(cast=()), description=description)
+    board, scene, _ = _board(shot)
+    assert compose_shot_prompt(board, scene, shot, ())
+
+
 # -- duration -----------------------------------------------------------------------------------
 
 

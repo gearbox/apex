@@ -137,6 +137,9 @@ def upgrade() -> None:
         ),
         sa.CheckConstraint("mode IN ('r2v', 't2v')", name="ck_studio_shot_takes_mode"),
         sa.CheckConstraint(
+            "resolution IN ('480p', '720p', '1080p')", name="ck_studio_shot_takes_resolution"
+        ),
+        sa.CheckConstraint(
             "prompt_source IN ('template', 'edited', 'ai')",
             name="ck_studio_shot_takes_prompt_source",
         ),

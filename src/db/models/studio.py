@@ -87,6 +87,7 @@ from src.core.enums import (
     SunoGenerationStatus,
     SunoSongStatus,
     SunoVoiceSource,
+    VideoResolution,
 )
 from src.core.uid import new_id
 from src.db.models.base import Base
@@ -929,6 +930,9 @@ class StudioShotTake(Base):
         ),
         CheckConstraint(_in_list("status", StudioTakeStatus), name="ck_studio_shot_takes_status"),
         CheckConstraint(_in_list("mode", StudioTakeMode), name="ck_studio_shot_takes_mode"),
+        CheckConstraint(
+            _in_list("resolution", VideoResolution), name="ck_studio_shot_takes_resolution"
+        ),
         CheckConstraint(
             _in_list("prompt_source", StudioTakePromptSource),
             name="ck_studio_shot_takes_prompt_source",

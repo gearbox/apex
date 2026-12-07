@@ -64,7 +64,7 @@ _TAKE = """INSERT INTO studio_shot_takes
      resolution, aspect_ratio, quoted_tokens)
     VALUES (:take, :user, 'synthara', :request_id, :audio, :shot, :board, repeat('f', 64), :status,
             :job_id, :error_code, :mode, :prompt, :prompt_source, CAST(:refs AS uuid[]),
-            :reference_count, :duration_s, '720p', '16:9', :quoted)"""
+            :reference_count, :duration_s, :resolution, '16:9', :quoted)"""
 
 _DEFAULTS: dict[str, Any] = {
     "status": "queued",
@@ -76,6 +76,7 @@ _DEFAULTS: dict[str, Any] = {
     "refs": [],
     "reference_count": 0,
     "duration_s": 4,
+    "resolution": "720p",
     "quoted": 10,
 }
 
@@ -239,6 +240,7 @@ async def test_downgrade_refuses_while_takes_or_picks_exist(
     [
         ({"status": "gone"}, "status"),
         ({"mode": "i2v"}, "mode"),
+        ({"resolution": "4k"}, "resolution"),  # ck_studio_shot_takes_resolution
         ({"prompt_source": "robot"}, "prompt_source"),
         ({"prompt": ""}, "prompt_length"),
         ({"prompt": "x" * 4097}, "prompt_length"),

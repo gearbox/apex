@@ -400,7 +400,7 @@ class StudioTakeService:
         video = get_model_meta(_MODEL).video
         if video is None:  # pragma: no cover - a registry bug
             raise RuntimeError("the video model has no video constraints")
-        return [
+        planned = [
             _Pick(
                 pick.scene,
                 pick.shot,
@@ -416,6 +416,16 @@ class StudioTakeService:
             )
             for pick in picks
         ]
+        # Stored storyboards are validated before they reach this service. Keep that invariant at
+        # the take boundary too, so an empty template is a document error instead of a DB CHECK 500.
+        empty = [
+            DocumentIssue(f"{pick.path}.description", "empty_after_normalization")
+            for pick in planned
+            if not _planned(pick).prompt
+        ]
+        if empty:
+            raise StudioDocumentInvalid(tuple(empty))
+        return planned
 
     # ----------------------------------------------------------------------------------------
     # quote
@@ -543,8 +553,9 @@ class StudioTakeService:
         Raises:
             IdempotencyKeyRequired: No usable ``Idempotency-Key``.
             IdempotencyConflict: The key belongs to a different request.
-            StudioDocumentInvalid: The body does not fit together, or a shot names cast that was
-                deleted (``cast_member_not_found`` at the shot's path).
+            StudioDocumentInvalid: The body does not fit together, a shot names cast that was
+                deleted (``cast_member_not_found`` at the shot's path), or its template prompt is
+                empty.
             StoryboardNotFound: No such storyboard for the caller.
             ShotNotFound: A named shot is not in the storyboard.
             ShotPromptTooLong: A prompt is longer than the video model takes (never truncated).
