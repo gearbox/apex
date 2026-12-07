@@ -1,11 +1,12 @@
 # Backend API Reference — Apex REST API
 
-> _Last updated: 2026-12-02 — **Studio shots and takes (migration 067).** Render the shots of a
+> _Last updated: 2026-12-07 — **Studio shots and takes (migration 068).** Render the shots of a
 > storyboard as Wan video takes after a confirmed quote, pick one take per shot, and rewrite a
 > shot's prompt with a new run kind. Additive: new routes, `Run.result_text`, run kind
 > `shot_prompt`, the `studio.take.updated` event, and the generic `generation_jobs.hidden_from_library`
 > flag (takes are left out of the library Gallery until the user shows one). See the Studio Shots
 > and Takes section below. **Frontend must re-run `gen:api`.**_
+> Lineage: a hidden take is `404` as a focus and ends an ancestor walk (Part B)._
 
 > _Last updated: 2026-12-01 — **CORS exposes `Retry-After` and `X-RateLimit-*`.**_ Browsers can read
 > these headers cross-origin. No status, body, or header value changed; the frontend's `429`
