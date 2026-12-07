@@ -87,6 +87,7 @@ __all__ = [
     "collect_count_issues",
     "collect_range_issues",
     "collect_text_issues",
+    "round_control",
 ]
 
 TOO_LONG: Final = "too_long_after_normalization"
@@ -168,6 +169,13 @@ SUNO_MODEL_PATTERN: Final = _CORE_SUNO_MODEL_PATTERN
 """Accepted Suno model identifier format."""
 SUNO_CONTROL_DECIMALS: Final = 2
 """Precision of Suno sliders, which are displayed as whole percentages."""
+
+
+def round_control(value: float) -> float:
+    """Suno's slider precision; ``-0.0`` becomes ``0.0`` so equal values hash the same."""
+    return round(value, SUNO_CONTROL_DECIMALS) + 0.0
+
+
 SUNO_VARIETY_MAX: Final = _CORE_SUNO_VARIETY_MAX
 """Largest Suno variety control value."""
 MAX_CAST_REFERENCES: Final = 12

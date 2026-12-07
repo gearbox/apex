@@ -53,8 +53,8 @@ from src.db.repositories.studio_suno import StudioSunoRepository
 from src.studio.constraints import (
     MAX_SUNO_SONGS_PER_TRACK,
     SUNO_CLIP_TITLE_MAX,
-    SUNO_CONTROL_DECIMALS,
     SUNO_SONGS_PER_GENERATION,
+    round_control,
 )
 from src.studio.errors import (
     IdempotencyConflict,
@@ -320,12 +320,11 @@ class SunoGenerationService:
             "exclude": bool(export.style and export.exclude),
             "lyrics": not export.instrumental and bool(export.lyrics),
         }
-        over = [
+        if over := [
             name
             for name, is_sent in sent.items()
             if is_sent and not export.fields[name].within_limit
-        ]
-        if over:
+        ]:
             raise SunoFieldsOverLimit(over)
 
     async def _sings(
@@ -441,15 +440,11 @@ def _payload(
             for value in (values.weirdness, values.style_influence, values.variety)
         ):
             controls = SunoPayloadControls(
-                weirdness=(
-                    None
-                    if values.weirdness is None
-                    else round(values.weirdness, SUNO_CONTROL_DECIMALS)
-                ),
+                weirdness=(None if values.weirdness is None else round_control(values.weirdness)),
                 style_influence=(
                     None
                     if values.style_influence is None
-                    else round(values.style_influence, SUNO_CONTROL_DECIMALS)
+                    else round_control(values.style_influence)
                 ),
                 variety=values.variety,
             )

@@ -85,6 +85,27 @@ def test_suno_controls_are_rounded_before_the_plan_is_hashed() -> None:
     assert content_hash(D.PLAN, None, precise) == content_hash(D.PLAN, None, rounded)
 
 
+def test_negative_zero_and_zero_suno_controls_hash_identically() -> None:
+    base = make_plan(title="Suno")
+    negative_zero = normalize_plan(
+        msgspec.structs.replace(
+            base,
+            suno=SunoPlanOptions(controls=SunoControls(weirdness=-0.0)),
+        )
+    )
+    zero = normalize_plan(
+        msgspec.structs.replace(
+            base,
+            suno=SunoPlanOptions(controls=SunoControls(weirdness=0.0)),
+        )
+    )
+
+    assert negative_zero.suno is not None
+    assert negative_zero.suno.controls.weirdness == 0.0
+    assert repr(negative_zero.suno.controls.weirdness) == "0.0"
+    assert content_hash(D.PLAN, None, negative_zero) == content_hash(D.PLAN, None, zero)
+
+
 def test_an_all_empty_suno_block_normalizes_to_null() -> None:
     base = make_plan(title="Suno")
     normalized = normalize_plan(

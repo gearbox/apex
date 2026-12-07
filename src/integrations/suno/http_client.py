@@ -317,21 +317,17 @@ class HttpSunoClient:
     def _song(self, wire: WireSong, operation: _Operation) -> SunoSong:
         if wire.status == "complete" and wire.metadata.duration is None:
             self._refuse_shape(operation, "$.metadata.duration")
-        controls = wire.metadata.controls
-        model = wire.metadata.model
-        if model is not None and _SUNO_MODEL.fullmatch(model) is None:
-            logger.warning("suno.song.option_dropped", field="model")
-            model = None
-        weirdness = self._song_control(controls.weirdness, "weirdness") if controls else None
-        style_influence = (
-            self._song_control(controls.style_influence, "style_influence") if controls else None
+        model, model_dropped = self._song_model(wire.metadata.model)
+        (weirdness, style_influence, variety), dropped_controls = self._song_controls(
+            wire.metadata.controls
         )
-        variety = controls.variety if controls else None
-        if variety is not None and (
-            type(variety) is not int or not 0 <= variety <= SUNO_VARIETY_MAX
-        ):
-            logger.warning("suno.song.option_dropped", field="variety")
-            variety = None
+        max_mode, max_mode_dropped = self._song_max_mode(wire.metadata.max_mode)
+        if model_dropped:
+            logger.warning("suno.song.option_dropped", field="model")
+        for field in dropped_controls:
+            logger.warning("suno.song.option_dropped", field=field)
+        if max_mode_dropped:
+            logger.warning("suno.song.option_dropped", field="max_mode")
         return SunoSong(
             id=wire.id,
             title=wire.title,
@@ -347,19 +343,67 @@ class HttpSunoClient:
                 weirdness=weirdness,
                 style_influence=style_influence,
                 variety=variety,
-                max_mode=wire.metadata.max_mode is True,
+                max_mode=max_mode,
             ),
             song_url=_https_only(wire.song_url),
         )
 
     @staticmethod
-    def _song_control(value: float | int | None, field: str) -> float | None:
+    def _song_model(value: object) -> tuple[str | None, bool]:
         if value is None:
-            return None
+            return None, False
+        if not isinstance(value, str) or _SUNO_MODEL.fullmatch(value) is None:
+            return None, True
+        return value, False
+
+    @staticmethod
+    def _song_controls(
+        value: object,
+    ) -> tuple[tuple[float | None, float | None, int | None], tuple[str, ...]]:
+        if value is None:
+            return (None, None, None), ()
+        if not isinstance(value, dict):
+            return (None, None, None), ("controls",)
+        dropped: list[str] = []
+        if "weirdness" in value:
+            weirdness, invalid = HttpSunoClient._song_control(value["weirdness"])
+            if invalid:
+                dropped.append("weirdness")
+        else:
+            weirdness = None
+        if "style_influence" in value:
+            style_influence, invalid = HttpSunoClient._song_control(value["style_influence"])
+            if invalid:
+                dropped.append("style_influence")
+        else:
+            style_influence = None
+        if "variety" in value:
+            variety, invalid = HttpSunoClient._song_variety(value["variety"])
+            if invalid:
+                dropped.append("variety")
+        else:
+            variety = None
+        return (weirdness, style_influence, variety), tuple(dropped)
+
+    @staticmethod
+    def _song_control(value: object) -> tuple[float | None, bool]:
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
-            logger.warning("suno.song.option_dropped", field=field)
-            return None
-        return float(value)
+            return None, True
+        return float(value), False
+
+    @staticmethod
+    def _song_variety(value: object) -> tuple[int | None, bool]:
+        if type(value) is not int or not 0 <= value <= SUNO_VARIETY_MAX:
+            return None, True
+        return value, False
+
+    @staticmethod
+    def _song_max_mode(value: object) -> tuple[bool, bool]:
+        if value is True:
+            return True, False
+        if value is False or value is None:
+            return False, False
+        return False, True
 
     async def _open_stream_response(
         self, token: str, song_id: str, range_header: str | None

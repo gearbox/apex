@@ -144,17 +144,77 @@ async def test_song_options_map_controls_model_and_max_mode() -> None:
     ) == ("v6-wild", 0.63, 0.86, 1, True)
 
 
+@pytest.mark.parametrize(
+    ("field", "value", "log_field", "option", "expected"),
+    [
+        ("model", 6, "model", "model", None),
+        ("weirdness", "0.5", "weirdness", "weirdness", None),
+        ("variety", True, "variety", "variety", None),
+        ("max_mode", "true", "max_mode", "max_mode", False),
+        ("controls", [], "controls", "controls", (None, None, None)),
+        ("controls", "x", "controls", "controls", (None, None, None)),
+    ],
+)
+async def test_an_odd_option_never_refuses_the_library_page(
+    field: str, value: object, log_field: str, option: str, expected: object
+) -> None:
+    body = fixture("library")
+    metadata = body["items"][1]["metadata"]
+    if field in {"weirdness", "variety"}:
+        metadata["controls"] = {"style_influence": 0.6, "weirdness": 0.4, "variety": 1}
+        metadata["controls"][field] = value
+    else:
+        metadata[field] = value
+
+    with capture_logs() as logs:
+        page = await _json(body).client.list_songs(_TOKEN, cursor=None, limit=20)
+
+    assert len(page.items) == 2
+    song_options = page.items[1].options
+    if option == "controls":
+        assert (
+            song_options.weirdness,
+            song_options.style_influence,
+            song_options.variety,
+        ) == expected
+    elif field in {"weirdness", "variety"}:
+        assert getattr(song_options, option) is None
+        assert song_options.style_influence == 0.6
+        assert song_options.weirdness == (None if field == "weirdness" else 0.4)
+        assert song_options.variety == (None if field == "variety" else 1)
+    else:
+        assert getattr(song_options, option) == expected
+    (event,) = [entry for entry in logs if entry["event"] == "suno.song.option_dropped"]
+    assert set(event) == {"event", "log_level", "field"}
+    assert event["field"] == log_field
+
+
+async def test_get_song_drops_an_odd_option_type() -> None:
+    body = fixture("audio")
+    body["metadata"]["model"] = 6
+
+    with capture_logs() as logs:
+        song = await _json(body).client.get_song(_TOKEN, _SONG)
+
+    assert song.options.model is None
+    (event,) = [entry for entry in logs if entry["event"] == "suno.song.option_dropped"]
+    assert set(event) == {"event", "log_level", "field"}
+    assert event["field"] == "model"
+
+
 async def test_missing_model_and_variety_are_not_inferred() -> None:
     body = fixture("audio")
     body["metadata"]["controls"] = {"style_influence": 0.89, "weirdness": 0.63}
     body["metadata"].pop("model", None)
     body["metadata"].pop("max_mode", None)
 
-    song = await _json(body).client.get_song(_TOKEN, _SONG)
+    with capture_logs() as logs:
+        song = await _json(body).client.get_song(_TOKEN, _SONG)
 
     assert song.options.model is None
     assert song.options.variety is None
     assert song.options.max_mode is False
+    assert not any(entry["event"] == "suno.song.option_dropped" for entry in logs)
 
 
 @pytest.mark.parametrize(

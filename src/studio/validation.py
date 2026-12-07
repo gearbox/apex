@@ -25,10 +25,10 @@ import msgspec
 
 from src.core.enums import StudioDocumentKind, StudioSectionKind
 from src.studio.constraints import (
-    SUNO_CONTROL_DECIMALS,
     collect_count_issues,
     collect_range_issues,
     collect_text_issues,
+    round_control,
 )
 from src.studio.documents import (
     LyricLine,
@@ -250,12 +250,12 @@ def normalize_plan(plan: PlanDocument) -> PlanDocument:
     if plan.suno is not None:
         controls = SunoControls(
             weirdness=(
-                round(plan.suno.controls.weirdness, SUNO_CONTROL_DECIMALS)
+                round_control(plan.suno.controls.weirdness)
                 if plan.suno.controls.weirdness is not None
                 else None
             ),
             style_influence=(
-                round(plan.suno.controls.style_influence, SUNO_CONTROL_DECIMALS)
+                round_control(plan.suno.controls.style_influence)
                 if plan.suno.controls.style_influence is not None
                 else None
             ),
