@@ -14,10 +14,12 @@ from litestar.testing import AsyncTestClient
 from sqlalchemy.ext.asyncio import AsyncSession  # noqa: TC002 - Litestar resolves the hint
 
 from src.api.app import insufficient_balance_handler
+from src.api.routes.library import LibraryController
 from src.api.routes.studio_takes import StudioTakeController
 from src.api.services.billing_errors import InsufficientBalanceError
 from src.api.services.studio_takes.request import StudioTakeService  # noqa: TC001
 from src.core.enums import JobStatus
+from src.core.library_ref import LibraryAssetSource, format_asset_ref
 from tests.library_holds_support import bearer, build_app
 
 if TYPE_CHECKING:
@@ -40,7 +42,7 @@ async def client(
 
     app = build_app(
         take_world.sessions(),
-        [StudioTakeController],
+        [StudioTakeController, LibraryController],
         extra_dependencies={
             "studio_take_service": Provide(provide_take_service, sync_to_thread=False)
         },
@@ -216,19 +218,37 @@ async def test_take_detail_visibility_delete_and_pick_over_http(
     client: AsyncTestClient[Litestar], take_world: TakeWorld
 ) -> None:
     shot = take_world.shot_ids[0]
-    take, _ = await take_world.take(shot)
+    take, output = await take_world.take(shot)
     other, _ = await take_world.take(shot)
     headers = _headers(take_world, None)
+    assert output is not None
+    asset_ref = format_asset_ref(LibraryAssetSource.OUTPUT, output.id)
 
     detail = await client.get(f"/v1/studio/takes/{take.id}", headers=headers)
     assert detail.status_code == 200
     assert detail.json()["prompt"] == "A prompt."
     assert detail.json()["in_library"] is False
+    asset_detail = await client.get(f"/v1/library/assets/{asset_ref}", headers=headers)
+    lineage = await client.get(f"/v1/library/assets/{asset_ref}/lineage", headers=headers)
+    assert asset_detail.status_code == 200
+    assert lineage.status_code == 404
 
     shown = await client.patch(
         f"/v1/studio/takes/{take.id}", headers=headers, json={"in_library": True}
     )
     assert (shown.status_code, shown.json()["in_library"]) == (200, True)
+    shown_lineage = await client.get(f"/v1/library/assets/{asset_ref}/lineage", headers=headers)
+    shown_detail = await client.get(f"/v1/library/assets/{asset_ref}", headers=headers)
+    assert shown_lineage.status_code == 200
+    assert shown_detail.status_code == 200
+    hidden = await client.patch(
+        f"/v1/studio/takes/{take.id}", headers=headers, json={"in_library": False}
+    )
+    hidden_lineage = await client.get(f"/v1/library/assets/{asset_ref}/lineage", headers=headers)
+    hidden_detail = await client.get(f"/v1/library/assets/{asset_ref}", headers=headers)
+    assert (hidden.status_code, hidden.json()["in_library"]) == (200, False)
+    assert hidden_lineage.status_code == 404
+    assert hidden_detail.status_code == 200
     junk = await client.patch(f"/v1/studio/takes/{take.id}", headers=headers, json={"nope": 1})
     assert junk.status_code == 400
 

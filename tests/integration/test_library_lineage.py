@@ -13,12 +13,15 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import select
 
 import src.api.services.library as library_module
 from src.api.services.library import LibraryService
 from src.core.library_ref import LibraryAssetSource, format_asset_ref
+from src.core.product_registry import VEX_CONFIG
 from src.db.models.storage import GenerationJob, GenerationOutput, UserImage
 from src.db.repositories.job import JobRepository
+from src.db.repositories.library import is_library_visible, library_visible_job
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
@@ -348,6 +351,192 @@ class TestDeletedJobVisibility:
         assert graph.ancestors == ()
         assert graph.ancestors_truncated is False
 
+
+class TestHiddenJobs:
+    async def test_hidden_take_focus_and_ancestor_are_hidden_then_restore(
+        self,
+        make_user: Callable[..., Coroutine[Any, Any, User]],
+        db_session: AsyncSession,
+    ) -> None:
+        user = await make_user(email=f"lineagehiddentake-{uuid4().hex[:8]}@example.com")
+        service = LibraryService(session=db_session)
+
+        take_job = await _make_job(db_session, user=user)
+        take_output = await _make_output(db_session, user=user, job=take_job)
+        derived_job = await _make_job(db_session, user=user, source_output_id=take_output.id)
+        derived_output = await _make_output(db_session, user=user, job=derived_job)
+
+        take_job.hidden_from_library = True
+        await db_session.flush()
+        derived_graph = await service.get_lineage_graph(
+            format_asset_ref(LibraryAssetSource.OUTPUT, derived_output.id),
+            user.id,
+            "vex",
+            session=db_session,
+        )
+        take_graph = await service.get_lineage_graph(
+            format_asset_ref(LibraryAssetSource.OUTPUT, take_output.id),
+            user.id,
+            "vex",
+            session=db_session,
+        )
+        assert derived_graph is not None
+        assert derived_graph.ancestors == ()
+        assert derived_graph.ancestors_truncated is False
+        assert take_graph is None
+
+        take_job.hidden_from_library = False
+        await db_session.flush()
+        visible_derived_graph = await service.get_lineage_graph(
+            format_asset_ref(LibraryAssetSource.OUTPUT, derived_output.id),
+            user.id,
+            "vex",
+            session=db_session,
+        )
+        visible_take_graph = await service.get_lineage_graph(
+            format_asset_ref(LibraryAssetSource.OUTPUT, take_output.id),
+            user.id,
+            "vex",
+            session=db_session,
+        )
+        assert visible_derived_graph is not None
+        assert [edge.node.asset_ref for edge in visible_derived_graph.ancestors] == [
+            format_asset_ref(LibraryAssetSource.OUTPUT, take_output.id)
+        ]
+        assert visible_take_graph is not None
+
+    async def test_hidden_ancestor_in_middle_ends_walk_after_frame(
+        self,
+        make_user: Callable[..., Coroutine[Any, Any, User]],
+        db_session: AsyncSession,
+    ) -> None:
+        user = await make_user(email=f"lineagehiddenmiddle-{uuid4().hex[:8]}@example.com")
+        service = LibraryService(session=db_session)
+
+        upload = await _make_upload(db_session, user=user)
+        hidden_job = await _make_job(db_session, user=user, input_image_id=upload.id)
+        hidden_output = await _make_output(db_session, user=user, job=hidden_job)
+        hidden_job.hidden_from_library = True
+        frame = await _make_upload(db_session, user=user, source_output_id=hidden_output.id)
+        derived_job = await _make_job(db_session, user=user, input_image_id=frame.id)
+        derived_output = await _make_output(db_session, user=user, job=derived_job)
+
+        graph = await service.get_lineage_graph(
+            format_asset_ref(LibraryAssetSource.OUTPUT, derived_output.id),
+            user.id,
+            "vex",
+            session=db_session,
+        )
+
+        assert graph is not None
+        assert [edge.node.asset_ref for edge in graph.ancestors] == [
+            format_asset_ref(LibraryAssetSource.UPLOAD, frame.id)
+        ]
+        assert format_asset_ref(LibraryAssetSource.UPLOAD, upload.id) not in {
+            edge.node.asset_ref for edge in graph.ancestors
+        }
+        assert graph.ancestors_truncated is False
+
+    async def test_frame_of_hidden_output_keeps_its_lineage_focus(
+        self,
+        make_user: Callable[..., Coroutine[Any, Any, User]],
+        db_session: AsyncSession,
+    ) -> None:
+        user = await make_user(email=f"lineagehiddenframe-{uuid4().hex[:8]}@example.com")
+        service = LibraryService(session=db_session)
+
+        hidden_job = await _make_job(db_session, user=user)
+        hidden_output = await _make_output(db_session, user=user, job=hidden_job)
+        hidden_job.hidden_from_library = True
+        frame = await _make_upload(db_session, user=user, source_output_id=hidden_output.id)
+
+        graph = await service.get_lineage_graph(
+            format_asset_ref(LibraryAssetSource.UPLOAD, frame.id),
+            user.id,
+            "vex",
+            session=db_session,
+        )
+
+        assert graph is not None
+        assert graph.ancestors == ()
+        assert graph.ancestors_truncated is False
+
+    async def test_hidden_descendant_is_absent_from_list_and_count(
+        self,
+        make_user: Callable[..., Coroutine[Any, Any, User]],
+        db_session: AsyncSession,
+    ) -> None:
+        user = await make_user(email=f"lineagehiddendesc-{uuid4().hex[:8]}@example.com")
+        service = LibraryService(session=db_session)
+
+        upload = await _make_upload(db_session, user=user)
+        hidden_job = await _make_job(db_session, user=user, input_image_id=upload.id)
+        hidden_output = await _make_output(db_session, user=user, job=hidden_job)
+        hidden_job.hidden_from_library = True
+
+        graph = await service.get_lineage_graph(
+            format_asset_ref(LibraryAssetSource.UPLOAD, upload.id),
+            user.id,
+            "vex",
+            session=db_session,
+        )
+
+        assert graph is not None
+        assert graph.descendants == ()
+        assert graph.descendant_totals.job_count == 0
+        assert format_asset_ref(LibraryAssetSource.OUTPUT, hidden_output.id) not in {
+            edge.node.asset_ref for edge in graph.descendants
+        }
+
+    async def test_hidden_output_asset_and_group_details_remain_available(
+        self,
+        make_user: Callable[..., Coroutine[Any, Any, User]],
+        db_session: AsyncSession,
+    ) -> None:
+        user = await make_user(email=f"lineagehiddendetail-{uuid4().hex[:8]}@example.com")
+        service = LibraryService(session=db_session)
+
+        job = await _make_job(db_session, user=user)
+        output = await _make_output(db_session, user=user, job=job)
+        job.hidden_from_library = True
+
+        asset_detail = await service.get_asset_detail(
+            format_asset_ref(LibraryAssetSource.OUTPUT, output.id),
+            user.id,
+            "vex",
+            VEX_CONFIG,
+            session=db_session,
+        )
+        group_detail = await service.get_group_detail(job.id, user.id, "vex", session=db_session)
+
+        assert asset_detail is not None
+        assert group_detail is not None
+
+    @pytest.mark.parametrize("status", ["completed", "failed", "processing"])
+    @pytest.mark.parametrize("is_deleted", [False, True])
+    @pytest.mark.parametrize("hidden_from_library", [False, True])
+    async def test_python_and_sql_visibility_rules_agree(
+        self,
+        make_user: Callable[..., Coroutine[Any, Any, User]],
+        db_session: AsyncSession,
+        status: str,
+        is_deleted: bool,
+        hidden_from_library: bool,
+    ) -> None:
+        user = await make_user(email=f"lineagevisibility-{uuid4().hex[:8]}@example.com")
+        job = await _make_job(db_session, user=user, status=status)
+        job.is_deleted = is_deleted
+        job.hidden_from_library = hidden_from_library
+        await db_session.flush()
+
+        visible_ids = set(
+            (await db_session.scalars(select(GenerationJob.id).where(library_visible_job()))).all()
+        )
+
+        assert is_library_visible(job) == (job.id in visible_ids)
+
+
+class TestNonCompletedAncestorVisibility:
     async def test_ancestor_with_non_completed_job_is_absent_not_truncated(
         self,
         make_user: Callable[..., Coroutine[Any, Any, User]],

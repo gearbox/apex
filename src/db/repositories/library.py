@@ -57,6 +57,24 @@ logger = structlog.get_logger(__name__)
 _EXPIRING_SOON_WINDOW = timedelta(days=7)
 
 
+def library_visible_job() -> ColumnElement[bool]:
+    """A job whose outputs the library shows: completed, not soft-deleted, not hidden.
+
+    ``hidden_from_library`` is a generic flag: the library does not know who hid the job, or why
+    (S4b-4). :func:`is_library_visible` is the same rule for a loaded job; keep the two identical.
+    """
+    return and_(
+        GenerationJob.status == JobStatus.COMPLETED,
+        GenerationJob.is_deleted.is_(False),
+        GenerationJob.hidden_from_library.is_(False),
+    )
+
+
+def is_library_visible(job: GenerationJob) -> bool:
+    """:func:`library_visible_job` for a job already in memory (the lineage walk)."""
+    return job.status == JobStatus.COMPLETED and not job.is_deleted and not job.hidden_from_library
+
+
 def _effective_expiry(
     expires_at: SQLColumnExpression[datetime], held: SQLColumnExpression[bool]
 ) -> ColumnElement[datetime]:
@@ -488,10 +506,7 @@ class LibraryRepository:
                 GenerationOutput.user_id == user_id,
                 GenerationOutput.product_id == product_id,
                 GenerationOutput.is_thumbnail.is_(False),
-                GenerationJob.status == JobStatus.COMPLETED,
-                GenerationJob.is_deleted.is_(False),
-                # A generic flag: the library does not know who hid the job, or why (S4b-4).
-                GenerationJob.hidden_from_library.is_(False),
+                library_visible_job(),
             )
         )
 
@@ -695,9 +710,7 @@ class LibraryRepository:
             .join(GenerationJob, GenerationJob.id == GenerationOutput.job_id)
             .where(
                 job_filter,
-                GenerationJob.status == JobStatus.COMPLETED,
-                GenerationJob.is_deleted.is_(False),
-                GenerationJob.hidden_from_library.is_(False),
+                library_visible_job(),
                 GenerationOutput.user_id == user_id,
                 GenerationOutput.product_id == product_id,
                 GenerationOutput.is_thumbnail.is_(False),
