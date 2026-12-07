@@ -75,7 +75,7 @@ from src.integrations.suno.errors import (
     SunoUnauthorized,
     SunoUnavailable,
 )
-from src.integrations.suno.port import SongPage, SunoAlignment, SunoWord
+from src.integrations.suno.port import SongPage, SunoAlignment, SunoSongOptions, SunoWord
 from src.studio.constraints import MAX_AUDIO_VERSIONS_PER_TRACK
 from src.studio.documents import (
     LyricLine,
@@ -153,6 +153,32 @@ def mp3(tmp_path_factory: pytest.TempPathFactory) -> bytes:
 
 
 @pytest.fixture(scope="module")
+def wav(tmp_path_factory: pytest.TempPathFactory) -> bytes:
+    """Twenty seconds of stereo 48 kHz PCM, matching the configured default format."""
+    path: Path = tmp_path_factory.mktemp("suno-wav") / "song.wav"
+    run(
+        [
+            require_ffmpeg(),
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=330:duration=20",
+            "-ac",
+            "2",
+            "-ar",
+            "48000",
+            "-c:a",
+            "pcm_s16le",
+            str(path),
+        ]
+    )
+    return path.read_bytes()
+
+
+@pytest.fixture(scope="module")
 def ingestor() -> MediaIngestService:
     return MediaIngestService(
         max_image_megapixels=10,
@@ -166,13 +192,14 @@ class _Harness:
         self,
         world: HoldWorld,
         mp3: bytes,
+        wav: bytes,
         ingestor: MediaIngestService,
         **settings: Any,
     ) -> None:
         self.sessions: async_sessionmaker[AsyncSession] = world.factory
         self.ingestor = ingestor
         self.suno = FakeSunoClient(songs={SONG_ID: make_song()})
-        self.cdn = FakeCdn(mp3)
+        self.cdn = FakeCdn(mp3, audio_by_format={"mp3": mp3, "wav": wav})
         self.r2 = FakeR2()
         self.oauth = FakeSunoOAuth()
         self.accounts = make_accounts(world.factory, self.oauth)
@@ -339,8 +366,10 @@ def _link_switched_on(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def harness(hold_world: HoldWorld, mp3: bytes, ingestor: MediaIngestService) -> _Harness:
-    return _Harness(hold_world, mp3, ingestor)
+def harness(
+    hold_world: HoldWorld, mp3: bytes, wav: bytes, ingestor: MediaIngestService
+) -> _Harness:
+    return _Harness(hold_world, mp3, wav, ingestor)
 
 
 @pytest.fixture
@@ -439,12 +468,89 @@ async def test_a_full_import_writes_the_audio_documents_timeline_and_one_ledger_
     assert harness.suno.called("request_download")[0] == {
         "token": "access-1",
         "song_id": SONG_ID,
-        "fmt": "mp3",
+        "fmt": "wav",
         "confirm": False,
     }
     (download,) = harness.cdn.requests
     assert "authorization" not in download.headers
     assert len(harness.r2.objects) == 1
+
+
+async def test_a_long_song_asks_for_mp3_before_credit_confirmation(
+    harness: _Harness, user: User
+) -> None:
+    harness.suno.songs[SONG_ID] = make_song(duration_s=600.0)
+    harness.suno.needs_credit = True
+    harness.suno.download_credits_remaining = 16
+    track_id = await harness.new_track(user)
+
+    with capture_logs() as logs:
+        async with harness.client() as client:
+            asked = await harness.import_song(
+                client, user, track_id, documents="none", timing=False
+            )
+            confirmed = await harness.import_song(
+                client,
+                user,
+                track_id,
+                documents="none",
+                timing=False,
+                confirm_download_credit=True,
+            )
+
+    assert (asked.status_code, _error(asked)) == (409, "suno_download_requires_credit")
+    assert confirmed.status_code == 201, confirmed.text
+    calls = harness.suno.called("request_download")
+    assert [call["fmt"] for call in calls] == ["mp3", "mp3"]
+    assert [call["confirm"] for call in calls] == [False, True]
+    fallback = next(log for log in logs if log.get("event") == "suno.download.format_fallback")
+    assert (fallback["song_id"], fallback["duration_seconds"], fallback["max_mb"]) == (
+        SONG_ID,
+        600,
+        80,
+    )
+
+
+async def test_import_documents_store_options_but_current_and_none_do_not(
+    harness: _Harness, user: User
+) -> None:
+    harness.suno.songs[SONG_ID] = make_song(
+        options=SunoSongOptions(
+            model="v6-wild",
+            weirdness=0.63,
+            style_influence=0.86,
+            variety=1,
+            max_mode=True,
+        )
+    )
+    imported_track = await harness.new_track(user)
+    async with harness.client() as client:
+        imported = await harness.import_song(client, user, imported_track, timing=False)
+
+    assert imported.status_code == 201, imported.text
+    plan = imported.json()["documents"]["plan"]
+    assert plan["suno"] == {
+        "model": "v6-wild",
+        "vocal_gender": None,
+        "controls": {"weirdness": 0.63, "style_influence": 0.86, "variety": 1},
+    }
+    assert "max_mode" not in plan["suno"]
+
+    for mode in ("current", "none"):
+        track_id = await harness.new_track(user)
+        async with harness.client() as client:
+            response = await harness.import_song(
+                client, user, track_id, documents=mode, timing=False
+            )
+        assert response.status_code == 201, response.text
+        assert response.json()["documents"] is None
+        async with harness.sessions() as session:
+            count = await session.scalar(
+                select(func.count())
+                .select_from(StudioDocumentVersion)
+                .where(StudioDocumentVersion.track_id == track_id)
+            )
+        assert count == 0
 
 
 async def test_the_audio_reads_name_the_song_it_came_from(harness: _Harness, user: User) -> None:
@@ -1484,7 +1590,10 @@ async def test_a_redirect_off_the_allowed_hosts_writes_nothing(
 async def test_a_file_over_the_audio_cap_is_abandoned(
     hold_world: HoldWorld, ingestor: MediaIngestService
 ) -> None:
-    harness = _Harness(hold_world, b"x" * (1024 * 1024 + 1), ingestor, audio_upload_max_mb=1)
+    oversized_audio = b"x" * (1024 * 1024 + 1)
+    harness = _Harness(
+        hold_world, oversized_audio, oversized_audio, ingestor, audio_upload_max_mb=1
+    )
     user = await hold_world.user(product_id=_PRODUCT)
     await link(harness.accounts, user.id)
 
@@ -1499,7 +1608,10 @@ async def test_a_file_over_the_audio_cap_is_abandoned(
 async def test_a_file_that_is_not_audio_gets_the_uploads_typed_422(
     harness: _Harness, user: User
 ) -> None:
-    harness.cdn.audio = b"<html>not audio at all</html>" * 100
+    harness.cdn.audio_by_format = {
+        **harness.cdn.audio_by_format,
+        "wav": b"<html>not audio at all</html>" * 100,
+    }
 
     async with harness.client() as client:
         response = await harness.import_song(client, user, await harness.new_track(user))

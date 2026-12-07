@@ -115,6 +115,15 @@ class TestCrud:
 
 
 class TestStyleValidation:
+    async def test_artist_style_tag_at_the_suno_limit_roundtrips(self, studio: StudioWorld) -> None:
+        w = studio
+        tag = "s" * 1000
+        out = await w.artists.create(
+            w.user_id, w.product_id, _create(style_tags=[tag], global_avoid=["quiet"])
+        )
+        assert out.style_tags == [tag]
+        assert (await w.artists.get(out.id, w.user_id, w.product_id)).style_tags == [tag]
+
     async def test_style_tags_are_validated_like_a_style_spec(self, studio: StudioWorld) -> None:
         with pytest.raises(StudioDocumentInvalid) as exc:
             await studio.artists.create(

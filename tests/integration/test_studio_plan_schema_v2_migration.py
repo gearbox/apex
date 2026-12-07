@@ -36,6 +36,9 @@ if TYPE_CHECKING:
 _MIGRATION_PATH = (
     Path(__file__).resolve().parents[2] / "alembic" / "versions" / "056_studio_plan_schema_v2.py"
 )
+_MIGRATION_V3_PATH = (
+    Path(__file__).resolve().parents[2] / "alembic" / "versions" / "067_studio_plan_suno_options.py"
+)
 
 
 def _load_migration() -> ModuleType:
@@ -47,13 +50,28 @@ def _load_migration() -> ModuleType:
     return module
 
 
+def _load_v3_migration() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("revision_067", _MIGRATION_V3_PATH)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _run(connection: Connection, action: str, batch: int | None = None) -> None:
-    migration = _load_migration()
-    if batch is not None:
-        # The migration reads ``_BATCH`` from its module globals; ``ModuleType`` only types reads.
-        vars(migration)["_BATCH"] = batch
-    with Operations.context(MigrationContext.configure(connection)):
-        getattr(migration, action)()
+    migrations = (
+        (_load_migration(), _load_v3_migration())
+        if action == "upgrade"
+        else (_load_v3_migration(), _load_migration())
+    )
+    with connection.begin_nested():
+        for migration in migrations:
+            if batch is not None:
+                # The migration reads ``_BATCH`` from its module globals.
+                vars(migration)["_BATCH"] = batch
+            with Operations.context(MigrationContext.configure(connection)):
+                getattr(migration, action)()
 
 
 async def _migrate(w: StudioWorld, action: str, *, batch: int | None = None) -> None:
@@ -100,7 +118,7 @@ def _v1_hash(content: dict[str, Any]) -> str:
 async def _make_v1(w: StudioWorld, version_id: UUID) -> dict[str, Any]:
     """Rewrite a (service-created, v2) plan row into the form P1 stored; return its v1 content."""
     row = await w.version_row(version_id)
-    content = {k: v for k, v in row.content.items() if k != "instrumental"}
+    content = {k: v for k, v in row.content.items() if k not in {"instrumental", "suno"}}
     assert "instrumental" not in content
     await w.session.execute(
         text(
@@ -150,7 +168,7 @@ def test_the_migration_imports_no_application_code() -> None:
 
 
 class TestUpgrade:
-    async def test_every_v1_plan_becomes_v2_with_the_apps_hash(
+    async def test_every_v1_plan_becomes_v3_with_the_apps_hash(
         self, enabled_studio: StudioWorld
     ) -> None:
         w = enabled_studio
@@ -177,16 +195,19 @@ class TestUpgrade:
 
         for version_id in ids:
             schema_version, content, digest = await _stored(w, version_id)
-            assert schema_version == 2
+            assert schema_version == 3
             assert content["instrumental"] is False
-            decoded = decode_stored(D.PLAN, 2, content)
+            assert content["suno"] is None
+            decoded = decode_stored(D.PLAN, 3, content)
             assert isinstance(decoded, PlanDocument)
             assert decoded == msgspec.convert(
-                {**v1[version_id], "instrumental": False}, PlanDocument
+                {**v1[version_id], "instrumental": False, "suno": None}, PlanDocument
             )
             assert digest == content_hash(D.PLAN, None, decoded)
             # nothing but the new key was added: the rest of the document is as P1 wrote it
-            assert {k: v for k, v in content.items() if k != "instrumental"} == v1[version_id]
+            assert {k: v for k, v in content.items() if k not in {"instrumental", "suno"}} == v1[
+                version_id
+            ]
             assert content == to_content(decoded)
 
     async def test_replay_and_version_unchanged_work_on_upgraded_rows(
@@ -223,9 +244,9 @@ class TestUpgrade:
 
         out, created = await w.plan(track, make_plan(verse, instrumental=True), parent=first_id)
         assert created
-        assert (await _stored(w, out.version.id))[0] == 2
+        assert (await _stored(w, out.version.id))[0] == 3
 
-    async def test_lyrics_rows_and_v2_rows_are_not_touched(
+    async def test_lyrics_rows_and_existing_v3_rows_are_not_touched(
         self, enabled_studio: StudioWorld
     ) -> None:
         w = enabled_studio
@@ -254,7 +275,7 @@ class TestUpgrade:
         track = await w.new_track()
         (version_id,) = await _plans(w, track, make_plan(make_section(K.DROP), title="Old"))
         row = await w.version_row(version_id)
-        legacy = {k: v for k, v in row.content.items() if k != "instrumental"}
+        legacy = {k: v for k, v in row.content.items() if k not in {"instrumental", "suno"}}
         legacy["sections"][0]["style"]["tags"] = ["instrumental"]
         legacy["sections"][0]["delivery"] = ["Instrumental"]
         await w.session.execute(
@@ -268,7 +289,7 @@ class TestUpgrade:
         await _migrate(w, "upgrade")
 
         _, content, _ = await _stored(w, version_id)
-        decoded = decode_stored(D.PLAN, 2, content)
+        decoded = decode_stored(D.PLAN, 3, content)
         assert isinstance(decoded, PlanDocument)
         assert decoded.sections[0].style.tags == ("instrumental",)
 
@@ -285,8 +306,8 @@ class TestUpgrade:
 
         for version_id in ids:
             schema_version, content, digest = await _stored(w, version_id)
-            assert schema_version == 2
-            assert digest == content_hash(D.PLAN, None, decode_stored(D.PLAN, 2, content))
+            assert schema_version == 3
+            assert digest == content_hash(D.PLAN, None, decode_stored(D.PLAN, 3, content))
 
         await _migrate(w, "downgrade", batch=2)
         assert {(await _stored(w, version_id))[0] for version_id in ids} == {1}

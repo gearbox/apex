@@ -26,6 +26,12 @@ from typing import TYPE_CHECKING, Final, Literal
 import msgspec
 import msgspec.inspect as mi
 
+from src.core.suno import (
+    SUNO_MODEL_PATTERN as _CORE_SUNO_MODEL_PATTERN,
+)
+from src.core.suno import (
+    SUNO_VARIETY_MAX as _CORE_SUNO_VARIETY_MAX,
+)
 from src.studio.errors import DocumentIssue
 
 if TYPE_CHECKING:
@@ -44,6 +50,7 @@ __all__ = [
     "CHAT_TITLE_MAX",
     "CHAT_WINDOW_BUDGET",
     "CHAT_WINDOW_MESSAGES",
+    "DELIVERY_ITEM_MAX",
     "DISCOGRAPHY_BUDGET",
     "DISCOGRAPHY_TITLES_MAX",
     "INVALID_CHARACTER",
@@ -69,13 +76,18 @@ __all__ = [
     "STORYBOARD_MAX_SHOTS",
     "STORYBOARD_SHOT_MAX_MS",
     "STORYBOARD_SHOT_MIN_MS",
+    "STYLE_ITEM_MAX",
     "SUNO_CLIP_TITLE_MAX",
+    "SUNO_CONTROL_DECIMALS",
+    "SUNO_MODEL_PATTERN",
     "SUNO_SONGS_PER_GENERATION",
+    "SUNO_VARIETY_MAX",
     "TOO_LONG",
     "TOO_MANY",
     "collect_count_issues",
     "collect_range_issues",
     "collect_text_issues",
+    "round_control",
 ]
 
 TOO_LONG: Final = "too_long_after_normalization"
@@ -149,6 +161,23 @@ SUNO_SONGS_PER_GENERATION: Final = 2
 """Songs one Suno generation makes."""
 SUNO_CLIP_TITLE_MAX: Final = 256
 """Characters in a Suno song title: the most Suno takes, and what a song version stores."""
+STYLE_ITEM_MAX: Final = 1000
+"""Maximum characters in one style or avoid item; Suno's complete text box is 1000 characters."""
+DELIVERY_ITEM_MAX: Final = 200
+"""Maximum characters in one delivery item."""
+SUNO_MODEL_PATTERN: Final = _CORE_SUNO_MODEL_PATTERN
+"""Accepted Suno model identifier format."""
+SUNO_CONTROL_DECIMALS: Final = 2
+"""Precision of Suno sliders, which are displayed as whole percentages."""
+
+
+def round_control(value: float) -> float:
+    """Suno's slider precision; ``-0.0`` becomes ``0.0`` so equal values hash the same."""
+    return round(value, SUNO_CONTROL_DECIMALS) + 0.0
+
+
+SUNO_VARIETY_MAX: Final = _CORE_SUNO_VARIETY_MAX
+"""Largest Suno variety control value."""
 MAX_CAST_REFERENCES: Final = 12
 """Reference images one cast member holds (a hard cap, counted under the member lock)."""
 MAX_CAST_LOOKS: Final = 12

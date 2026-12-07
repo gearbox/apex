@@ -16,7 +16,7 @@ import pytest
 from litestar import Litestar
 from litestar.di import Provide
 from litestar.testing import AsyncTestClient
-from sqlalchemy import select, text, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker  # noqa: TC002
 from structlog.testing import capture_logs
 
@@ -33,9 +33,11 @@ from src.core.enums import ExternalProvider
 from src.core.external_providers import ExternalProviderError
 from src.core.suno_scopes import SUNO_LINK_REQUIRED_SCOPES
 from src.db.models.external_account import ExternalAccountLink
+from src.db.models.studio import StudioUsage
 from src.db.models.user import User
 from src.db.repositories.external_account import ExternalAccountLinkRepository
 from src.integrations.suno.errors import SunoInvalidGrant, SunoUnavailable
+from src.integrations.suno.port import SunoSongOptions
 from tests.legal_support import make_legal_registry
 from tests.library_holds_support import SECRET, bearer
 from tests.suno_support import (
@@ -45,6 +47,7 @@ from tests.suno_support import (
     InMemorySunoLinkStore,
     link,
     make_accounts,
+    make_song,
     token_set,
 )
 from tests.unit.helpers import hermetic_settings
@@ -613,6 +616,89 @@ async def test_legacy_grant_reports_reauth_on_status_and_songs(
     assert status.json()["status"] == "reauth_required"
     assert songs.status_code == 409
     assert songs.json()["error"] == "suno_reauth_required"
+
+
+async def test_song_detail_reads_text_and_options_without_an_import_or_text_logs(
+    harness: _Harness, user: User
+) -> None:
+    await link(harness.accounts, user.id)
+    song = make_song(
+        title="PRIVATE TITLE",
+        style="PRIVATE STYLE",
+        negative_style="PRIVATE EXCLUDE",
+        lyrics="PRIVATE LYRICS",
+        options=SunoSongOptions(
+            model="v6-wild",
+            weirdness=0.63,
+            style_influence=0.86,
+            variety=1,
+            max_mode=True,
+        ),
+    )
+    harness.suno.songs[song.id] = song
+
+    with capture_logs() as logs:
+        async with harness.client() as client:
+            response = await client.get(f"{_BASE}/songs/{song.id}", headers=_auth(user))
+
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {
+        "id": song.id,
+        "title": "PRIVATE TITLE",
+        "duration_ms": 20_000,
+        "created_at": song.created_at.isoformat().replace("+00:00", "Z"),
+        "image_url": song.image_url,
+        "has_lyrics": True,
+        "style": "PRIVATE STYLE",
+        "exclude": "PRIVATE EXCLUDE",
+        "lyrics": "PRIVATE LYRICS",
+        "options": {
+            "model": "v6-wild",
+            "weirdness": 0.63,
+            "style_influence": 0.86,
+            "variety": 1,
+        },
+        "max_mode": True,
+    }
+    assert harness.suno.called("get_song") == [{"token": "access-1", "song_id": song.id}]
+    assert not harness.suno.called("request_download")
+    (event,) = [entry for entry in logs if entry["event"] == "suno.song.read"]
+    assert event["song_id"] == song.id
+    assert (event["has_lyrics"], event["has_options"]) == (True, True)
+    serialized_logs = repr(logs)
+    for private in (
+        "PRIVATE TITLE",
+        "PRIVATE STYLE",
+        "PRIVATE EXCLUDE",
+        "PRIVATE LYRICS",
+        "v6-wild",
+    ):
+        assert private not in serialized_logs
+
+    async with harness.sessions() as session:
+        imports = await session.scalar(
+            select(func.count())
+            .select_from(StudioUsage)
+            .where(
+                StudioUsage.user_id == user.id,
+                StudioUsage.product_id == "synthara",
+                StudioUsage.kind == "suno_import",
+            )
+        )
+    assert imports == 0
+
+
+async def test_song_detail_refuses_an_unfinished_song(harness: _Harness, user: User) -> None:
+    await link(harness.accounts, user.id)
+    song = make_song(status="streaming")
+    harness.suno.songs[song.id] = song
+
+    async with harness.client() as client:
+        response = await client.get(f"{_BASE}/songs/{song.id}", headers=_auth(user))
+
+    assert response.status_code == 409
+    assert response.json()["error"] == "suno_song_not_ready"
 
 
 async def test_disconnect_deletes_the_link_even_when_revocation_fails(

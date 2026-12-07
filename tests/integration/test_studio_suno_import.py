@@ -20,13 +20,24 @@ from sqlalchemy import delete, event, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from structlog.testing import capture_logs
 
-from src.api.schemas.studio import ArtistCreate, PlanVersionCreate
+from src.api.schemas.studio import (
+    ArtistCreate,
+    PlanVersionCreate,
+    SunoControlsIn,
+    SunoPlanOptionsIn,
+)
 from src.core.enums import StudioDocumentKind, StudioDocumentOrigin
 from src.core.enums import StudioSectionKind as K
 from src.db.models.library import LibraryProject
 from src.db.models.studio import StudioArtist, StudioDocumentVersion
 from src.db.models.user import User
-from src.studio.documents import LyricLine, PlanDocument, decode_stored
+from src.studio.documents import (
+    LyricLine,
+    PlanDocument,
+    SunoControls,
+    SunoPlanOptions,
+    decode_stored,
+)
 from src.studio.errors import ImportInvalid, StudioDocumentInvalid, StudioNotFound
 from src.studio.services import version as version_module
 from src.studio.validation import content_hash
@@ -173,6 +184,23 @@ async def _store_legacy_tempo_tag(session: AsyncSession, version_id: UUID, tag: 
 
 
 class TestFirstImport:
+    async def test_prose_style_with_suno_sized_items_imports(
+        self, enabled_studio: StudioWorld
+    ) -> None:
+        w = enabled_studio
+        first_prefix = "natural room sound; unprocessed female hushed spoken verses and outro"
+        first = f"{first_prefix} {'a' * (122 - len(first_prefix) - 1)}"
+        fourth_prefix = "intimate close-mic room tone"
+        fourth = f"{fourth_prefix} {'d' * (117 - len(fourth_prefix) - 1)}"
+        items = (first, "b" * 115, "c" * 62, fourth)
+        style = ", ".join(items)
+        assert (tuple(map(len, items)), len(style)) == ((122, 115, 62, 117), 422)
+
+        track = await w.new_track("Prose Style")
+        out = await w.import_suno(track, style=style, lyrics="[Verse]\nspoken", language="en")
+
+        assert out.plan.global_style.tags == items
+
     async def test_it_writes_plan_and_lyrics_as_current_with_origin_import(
         self, enabled_studio: StudioWorld
     ) -> None:
@@ -367,6 +395,61 @@ class TestNothingChanged:
             False,
             True,
         )
+
+    async def test_paste_carries_options_null_clears_and_an_object_sets_them(
+        self, enabled_studio: StudioWorld
+    ) -> None:
+        w = enabled_studio
+        t = await _golden(w)
+        original = SunoPlanOptions(
+            model="v6",
+            controls=SunoControls(weirdness=0.63, style_influence=0.89),
+        )
+        updated_plan = msgspec.structs.replace(t.song.plan, suno=original)
+        await w.plan(t.id, updated_plan, parent=t.plan_version_id)
+        exported = await w.exports.render_suno(t.id, w.user_id, w.product_id)
+        pasted = {"style": exported.style, "exclude": exported.exclude, "lyrics": exported.lyrics}
+
+        dry = await w.import_suno(t.id, dry_run=True, language="en", **pasted)
+        assert dry.plan.suno == original
+        assert dry.plan_unchanged
+
+        carried = await w.import_suno(t.id, language="en", **pasted)
+        assert carried.plan.suno == original
+        # The options plan is already current, but importing its lyrics may create the
+        # corresponding lyrics version the first time after that plan change.
+        assert carried.plan_unchanged
+        replayed = await w.import_suno(t.id, language="en", **pasted)
+        assert replayed.plan_unchanged and not replayed.created
+
+        cleared = await w.import_suno(t.id, language="en", suno_options=None, **pasted)
+        assert cleared.plan.suno is None
+        assert cleared.created and not cleared.plan_unchanged
+
+        replacement = SunoPlanOptionsIn(
+            model="v6-wild",
+            controls=SunoControlsIn(weirdness=0.4, variety=2),
+        )
+        set_options = await w.import_suno(t.id, language="en", suno_options=replacement, **pasted)
+        assert set_options.plan.suno is not None
+        assert set_options.plan.suno.model == "v6-wild"
+        assert set_options.plan.suno.controls == SunoControls(weirdness=0.4, variety=2)
+
+    async def test_dry_run_reports_the_options_it_would_store(
+        self, enabled_studio: StudioWorld
+    ) -> None:
+        w = enabled_studio
+        options = SunoPlanOptionsIn(model="v6", controls=SunoControlsIn(variety=1))
+        out = await w.import_suno(
+            await w.new_track(),
+            lyrics="[Verse]",
+            dry_run=True,
+            suno_options=options,
+        )
+        assert out.dry_run
+        assert out.plan.suno is not None
+        assert out.plan.suno.model == "v6"
+        assert out.plan.suno.controls.variety == 1
 
     async def test_invariant_3_the_same_text_twice_writes_rows_at_most_once(
         self, enabled_studio: StudioWorld
@@ -1120,6 +1203,23 @@ class TestTitleAndFlagCarryOver:
         assert (out.plan.title, out.plan.instrumental) == ("Plan Title", False)
         assert out.lyrics is not None
 
+    async def test_vocal_gender_on_an_instrumental_import_is_invalid(
+        self, enabled_studio: StudioWorld
+    ) -> None:
+        w = enabled_studio
+        track = await w.new_track()
+        with pytest.raises(ImportInvalid) as exc:
+            await w.import_suno(
+                track,
+                lyrics="[Drop]",
+                instrumental=True,
+                dry_run=True,
+                suno_options=SunoPlanOptionsIn(vocal_gender="female"),
+            )
+        assert [(issue.path, issue.code) for issue in exc.value.issues] == [
+            ("plan.suno.vocal_gender", "vocals_on_instrumental")
+        ]
+
     async def test_an_explicit_value_still_wins_and_a_new_track_uses_its_own_title(
         self, enabled_studio: StudioWorld
     ) -> None:
@@ -1337,6 +1437,22 @@ class TestOverHttp:
             "issues": [{"path": "lyrics", "code": "instrumental_with_lyric_lines"}],
             "source_lines": {"lyrics": [2, 5]},
         }
+
+        vocal_option = await client.post(
+            url,
+            headers=owner.headers,
+            json={
+                "lyrics": "[Drop]",
+                "instrumental": True,
+                "dry_run": True,
+                "suno_options": {"vocal_gender": "female"},
+            },
+        )
+        assert vocal_option.status_code == 422
+        assert vocal_option.json()["error"] == "import_invalid"
+        assert vocal_option.json()["detail"]["issues"] == [
+            {"path": "plan.suno.vocal_gender", "code": "vocals_on_instrumental"}
+        ]
 
         no_language = await client.post(
             url, headers=owner.headers, json={k: v for k, v in PASTE.items() if k != "language"}

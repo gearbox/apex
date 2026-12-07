@@ -283,11 +283,11 @@ def test_no_studio_route_is_added_to_the_legal_exempt_opt() -> None:
 # -- S1-P1b: the verification greps of the importer prompt, as durable tests ---------------------
 
 
-def test_the_plan_schema_is_v2_and_lyrics_stay_v1() -> None:
+def test_the_plan_schema_is_v3_and_lyrics_stay_v1() -> None:
     from src.core.enums import StudioDocumentKind
     from src.studio.documents import CURRENT_SCHEMA_VERSION
 
-    assert CURRENT_SCHEMA_VERSION[StudioDocumentKind.PLAN] == 2
+    assert CURRENT_SCHEMA_VERSION[StudioDocumentKind.PLAN] == 3
     assert CURRENT_SCHEMA_VERSION[StudioDocumentKind.LYRICS] == 1
 
 
@@ -888,9 +888,9 @@ def test_the_migration_is_059_after_058() -> None:
 
 def test_the_prompt_versions_are_v2() -> None:
     expected = {
-        "plan_v2.py": "plan-v2",
-        "lyrics_v2.py": "lyrics-v2",
-        "revise_lyrics_v2.py": "revise-lyrics-v2",
+        "plan_v3.py": "plan-v3",
+        "lyrics_v3.py": "lyrics-v3",
+        "revise_lyrics_v3.py": "revise-lyrics-v3",
     }
     for name, version in expected.items():
         text = (PLANNER / "prompts" / name).read_text()

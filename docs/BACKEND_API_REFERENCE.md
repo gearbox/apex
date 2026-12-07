@@ -661,6 +661,7 @@ callback need `Authorization: Bearer <access_token>`; mutations are legal-enforc
 | GET | `/v1/integrations/suno` | `{connected, status, scopes, connected_at, can_generate}`; never a token. `no-store` |
 | DELETE | `/v1/integrations/suno` | 204: delete the stored tokens, revoke at Suno (best effort). Idempotent |
 | GET | `/v1/integrations/suno/songs?cursor&limit` | A page of the user's Suno library (`limit` 1–50, default 20), passed through, never stored. 400 `invalid_cursor`. `no-store` |
+| GET | `/v1/integrations/suno/songs/{song_id}` | One complete song's text and options, passed through, never stored or downloaded. 400 `invalid_suno_song_id`, 409 `suno_song_not_ready`, plus the account and Suno errors; `no-store` |
 | POST | `/v1/studio/tracks/{id}/imports/suno-song` | `{song_id, documents?, timing?, confirm_download_credit?}` → 201 (200 replay) `{audio, documents, timing_status, timeline, timing_counts, reused_asset, documents_missing}`. 409 `suno_processing` / `suno_download_requires_credit`: send the same body again. `timing_status: "unmatched"`: no lyric line could be timed, so no timeline was saved |
 | POST | `/v1/studio/audio/{id}/timelines/imports/suno` | `{}` → 201 (200 replay) `{timeline, timing_counts}`; 409 `suno_timing_processing`, 422 `suno_timing_unavailable` / `suno_timing_unmatched` |
 
@@ -688,7 +689,7 @@ UI rules: **`docs/contracts/studio-contract.md` §18**.
 |---|---|---|
 | GET | `/v1/integrations/suno/account` | `{plan_name, credits_remaining, download_credits_remaining, monthly_limit, allowed_models, can: {generate_custom, advanced_controls, voices, download}}`. `no-store` |
 | GET | `/v1/integrations/suno/voices?collection&cursor&limit&query` | `{items: [{id, name, image_url, is_owned}], next_cursor}`; `collection` `own` (default) or `loved`, `limit` 1–50 (default 20), `query` 1–200. 400 `invalid_cursor`. `no-store` |
-| POST | `/v1/studio/tracks/{id}/suno-generations` | `Idempotency-Key` required. `{plan_version_id?, lyrics_version_id?, model?, vocal_gender?, voice_id?}` → 202 `SunoGeneration` (200 replay). Queues only; sends the rendered title, style and lyrics to the caller's own Suno account |
+| POST | `/v1/studio/tracks/{id}/suno-generations` | `Idempotency-Key` required. `{plan_version_id?, lyrics_version_id?, model?, vocal_gender?, controls?, voice_id?}` → 202 `SunoGeneration` (200 replay). Queues only; sends the rendered text and explicitly requested controls to the caller's own Suno account |
 | GET | `/v1/studio/tracks/{id}/suno-generations?cursor&limit` | `CursorPage<SunoGeneration>`, newest first, with song versions (`limit` 1–50, default 20) |
 | GET | `/v1/studio/suno-generations/{id}` | One generation (the polling fallback of the event) |
 | POST | `/v1/studio/suno-songs/{id}/keep` | `{timing?, confirm_download_credit?}` → answers as the song import above: the audio version links the plan and lyrics the song was made from |

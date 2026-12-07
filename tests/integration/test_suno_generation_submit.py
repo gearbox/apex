@@ -11,6 +11,7 @@ import json
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
+import msgspec
 import pytest
 from litestar.testing import AsyncTestClient
 from sqlalchemy import delete, event, select, text, update
@@ -30,7 +31,15 @@ from src.db.models.external_account import ExternalAccountLink
 from src.db.models.studio import StudioSunoGeneration, StudioSunoSong, StudioTrack
 from src.db.repositories.studio_suno import StudioSunoRepository
 from src.studio.constraints import MAX_SUNO_SONGS_PER_TRACK
-from src.studio.documents import LyricLine, LyricsDocument, LyricsSection, PlanSection, StyleSpec
+from src.studio.documents import (
+    LyricLine,
+    LyricsDocument,
+    LyricsSection,
+    PlanSection,
+    StyleSpec,
+    SunoControls,
+    SunoPlanOptions,
+)
 from src.studio.errors import SunoGenerationInProgress
 from src.studio.services.artist import ArtistService
 from src.studio.services.export import ExportService
@@ -124,6 +133,49 @@ async def test_a_submit_queues_the_renderers_fields_and_calls_nothing(
         assert private not in response.text, private
 
 
+async def test_controls_are_explicit_and_echoed_without_plan_fallback(
+    world: GenerationWorld,
+) -> None:
+    user = await world.user()
+    setup = await world.track(user)
+    plan, verse, chorus = make_plan_document()
+    plan = msgspec.structs.replace(
+        plan,
+        suno=SunoPlanOptions(
+            model="v6",
+            controls=SunoControls(weirdness=0.99, style_influence=0.98, variety=4),
+        ),
+    )
+    plan_id = await world.plan(user, setup.track_id, plan)
+    await world.lyrics(user, setup.track_id, make_lyrics_document(verse, chorus), plan_id)
+
+    async with world.client() as client:
+        omitted = await world.submit(client, user, setup.track_id)
+        explicit_empty = await world.submit(client, user, setup.track_id, controls={})
+        explicit = await world.submit(
+            client,
+            user,
+            setup.track_id,
+            controls={"weirdness": 0.6300000001, "style_influence": 0.89, "variety": 2},
+        )
+
+    assert omitted.status_code == explicit_empty.status_code == explicit.status_code == 202
+    assert omitted.json()["controls"] is None
+    assert explicit_empty.json()["controls"] is None
+    assert explicit.json()["controls"] == {
+        "weirdness": 0.63,
+        "style_influence": 0.89,
+        "variety": 2,
+    }
+    assert (await _payload_of(world, omitted.json()["id"])).get("controls") is None
+    assert (await _payload_of(world, explicit_empty.json()["id"])).get("controls") is None
+    assert (await _payload_of(world, explicit.json()["id"]))["controls"] == {
+        "weirdness": 0.63,
+        "style_influence": 0.89,
+        "variety": 2,
+    }
+
+
 async def test_the_pair_follows_the_exports_rules(world: GenerationWorld) -> None:
     user = await world.user()
     setup = await world.song_track(user)
@@ -192,6 +244,25 @@ async def test_an_instrumental_plan_sends_no_lyrics(
     assert "voice_id" not in payload
     assert "vocal_gender" not in payload
     assert response.json()["voice_source"] == "none"
+
+
+async def test_an_instrumental_plan_may_send_controls(world: GenerationWorld) -> None:
+    user = await world.user()
+    setup = await world.track(user, voice="artist-voice")
+    plan, _, _ = make_plan_document(instrumental=True)
+    await world.plan(user, setup.track_id, plan)
+
+    async with world.client() as client:
+        response = await world.submit(
+            client, user, setup.track_id, controls={"weirdness": 0.63, "variety": 1}
+        )
+
+    assert response.status_code == 202, response.text
+    assert response.json()["controls"] == {
+        "weirdness": 0.63,
+        "style_influence": None,
+        "variety": 1,
+    }
 
 
 @pytest.mark.parametrize(

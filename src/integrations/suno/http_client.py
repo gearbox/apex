@@ -29,6 +29,7 @@ import httpx
 import msgspec
 import structlog
 
+from src.core.suno import SUNO_MODEL_PATTERN, SUNO_VARIETY_MAX
 from src.integrations.suno.download import REDIRECT_STATUSES
 from src.integrations.suno.errors import (
     DEFAULT_RATE_LIMIT_RETRY_AFTER_S,
@@ -56,6 +57,7 @@ from src.integrations.suno.port import (
     SunoDownload,
     SunoSection,
     SunoSong,
+    SunoSongOptions,
     SunoStream,
     SunoVoice,
     SunoWord,
@@ -76,12 +78,17 @@ from src.integrations.suno.wire import (
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Mapping
 
-    from src.integrations.suno.port import DownloadFormat, SunoCreateBody, VoiceCollection
+    from src.integrations.suno.port import (
+        DownloadFormat,
+        SunoCreateBody,
+        VoiceCollection,
+    )
     from src.integrations.suno.stream import SunoStreamFetcher
 
 __all__ = ["HttpSunoClient"]
 
 logger = structlog.get_logger(__name__)
+_SUNO_MODEL = re.compile(SUNO_MODEL_PATTERN)
 
 _RATE_LIMIT_MARKERS: Final = frozenset({"rate_limited", "quota_exceeded", "daily_limit_exceeded"})
 _CREDIT_MARKERS: Final = frozenset({"insufficient_credits", "quota_exhausted"})
@@ -310,6 +317,17 @@ class HttpSunoClient:
     def _song(self, wire: WireSong, operation: _Operation) -> SunoSong:
         if wire.status == "complete" and wire.metadata.duration is None:
             self._refuse_shape(operation, "$.metadata.duration")
+        model, model_dropped = self._song_model(wire.metadata.model)
+        (weirdness, style_influence, variety), dropped_controls = self._song_controls(
+            wire.metadata.controls
+        )
+        max_mode, max_mode_dropped = self._song_max_mode(wire.metadata.max_mode)
+        if model_dropped:
+            logger.warning("suno.song.option_dropped", field="model")
+        for field in dropped_controls:
+            logger.warning("suno.song.option_dropped", field=field)
+        if max_mode_dropped:
+            logger.warning("suno.song.option_dropped", field="max_mode")
         return SunoSong(
             id=wire.id,
             title=wire.title,
@@ -320,8 +338,70 @@ class HttpSunoClient:
             lyrics=wire.metadata.lyrics,
             style=wire.metadata.style,
             negative_style=wire.metadata.negative_style,
+            options=SunoSongOptions(
+                model=model,
+                weirdness=weirdness,
+                style_influence=style_influence,
+                variety=variety,
+                max_mode=max_mode,
+            ),
             song_url=_https_only(wire.song_url),
         )
+
+    @staticmethod
+    def _song_model(value: object) -> tuple[str | None, bool]:
+        if value is None:
+            return None, False
+        if not isinstance(value, str) or _SUNO_MODEL.fullmatch(value) is None:
+            return None, True
+        return value, False
+
+    @staticmethod
+    def _song_controls(
+        value: object,
+    ) -> tuple[tuple[float | None, float | None, int | None], tuple[str, ...]]:
+        if value is None:
+            return (None, None, None), ()
+        if not isinstance(value, dict):
+            return (None, None, None), ("controls",)
+        dropped: list[str] = []
+        if "weirdness" in value:
+            weirdness, invalid = HttpSunoClient._song_control(value["weirdness"])
+            if invalid:
+                dropped.append("weirdness")
+        else:
+            weirdness = None
+        if "style_influence" in value:
+            style_influence, invalid = HttpSunoClient._song_control(value["style_influence"])
+            if invalid:
+                dropped.append("style_influence")
+        else:
+            style_influence = None
+        if "variety" in value:
+            variety, invalid = HttpSunoClient._song_variety(value["variety"])
+            if invalid:
+                dropped.append("variety")
+        else:
+            variety = None
+        return (weirdness, style_influence, variety), tuple(dropped)
+
+    @staticmethod
+    def _song_control(value: object) -> tuple[float | None, bool]:
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
+            return None, True
+        return float(value), False
+
+    @staticmethod
+    def _song_variety(value: object) -> tuple[int | None, bool]:
+        if type(value) is not int or not 0 <= value <= SUNO_VARIETY_MAX:
+            return None, True
+        return value, False
+
+    @staticmethod
+    def _song_max_mode(value: object) -> tuple[bool, bool]:
+        if value is True:
+            return True, False
+        return (False, False) if value is False or value is None else (False, True)
 
     async def _open_stream_response(
         self, token: str, song_id: str, range_header: str | None
@@ -593,6 +673,17 @@ def _creation_refusal(
 def _creation_json(body: SunoCreateBody) -> dict[str, object]:
     """The request body in a fixed order, so a retry sends byte-identical input; every ``None``
     is left out."""
+    controls: dict[str, object] = {}
+    if body.controls is not None:
+        controls = {
+            name: value
+            for name, value in (
+                ("style_influence", body.controls.style_influence),
+                ("weirdness", body.controls.weirdness),
+                ("variety", body.controls.variety),
+            )
+            if value is not None
+        }
     fields: tuple[tuple[str, object], ...] = (
         ("title", body.title),
         ("style", body.style),
@@ -602,6 +693,7 @@ def _creation_json(body: SunoCreateBody) -> dict[str, object]:
         ("model", body.model),
         ("vocal_gender", body.vocal_gender),
         ("voice_id", body.voice_id),
+        ("controls", controls or None),
     )
     return {name: value for name, value in fields if value is not None}
 

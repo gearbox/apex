@@ -36,6 +36,7 @@ from src.integrations.suno.port import (
     SunoDownload,
     SunoSection,
     SunoSong,
+    SunoSongOptions,
     SunoStream,
     SunoWord,
     VoicePage,
@@ -232,6 +233,13 @@ def make_song(song_id: str = SONG_ID, **fields: object) -> SunoSong:
         "lyrics": SONG_LYRICS,
         "style": SONG_STYLE,
         "negative_style": None,
+        "options": SunoSongOptions(
+            model=None,
+            weirdness=None,
+            style_influence=None,
+            variety=None,
+            max_mode=False,
+        ),
     }
     values.update(fields)
     return SunoSong(**values)  # type: ignore[arg-type]
@@ -285,8 +293,8 @@ def fixture_alignment() -> SunoAlignment:
     )
 
 
-def download_url(song_id: str) -> str:
-    return f"https://{DOWNLOAD_HOST}/f/{song_id}.mp3?Signature={DOWNLOAD_SIGNATURE}"
+def download_url(song_id: str, fmt: str) -> str:
+    return f"https://{DOWNLOAD_HOST}/f/{song_id}.{fmt}?Signature={DOWNLOAD_SIGNATURE}"
 
 
 @dataclass
@@ -480,7 +488,7 @@ class FakeSunoClient:
             )
         return SunoDownload(
             status="ok",
-            url=download_url(song_id),
+            url=download_url(song_id, fmt),
             expires_at=datetime.now(UTC) + timedelta(minutes=10),
             format=fmt,
         )
@@ -491,6 +499,7 @@ class FakeCdn:
     """What the download URL serves, behind the **real** fetcher (``httpx.MockTransport``)."""
 
     audio: bytes
+    audio_by_format: Mapping[str, bytes] = field(default_factory=dict)
     redirect_to: str | None = None
     on_request: Callable[[], Awaitable[None]] | None = None
     requests: list[httpx.Request] = field(default_factory=list)
@@ -501,7 +510,8 @@ class FakeCdn:
             await self.on_request()
         if self.redirect_to is not None:
             return httpx.Response(302, headers={"Location": self.redirect_to})
-        return httpx.Response(200, content=self.audio)
+        fmt = request.url.path.rsplit(".", maxsplit=1)[-1]
+        return httpx.Response(200, content=self.audio_by_format.get(fmt, self.audio))
 
     def fetcher(self) -> SunoDownloadFetcher:
         return SunoDownloadFetcher(

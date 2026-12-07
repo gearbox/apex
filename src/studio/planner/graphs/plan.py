@@ -35,10 +35,11 @@ from src.studio.planner.outcome import (
     RunRejected,
     refused,
 )
-from src.studio.planner.prompts.plan_v2 import (
+from src.studio.planner.prompts.plan_v3 import (
     build_plan_messages,
     build_plan_revision_messages,
 )
+from src.studio.planner.suno_boxes import style_box_issues
 from src.studio.planner.validate import validate_plan
 from src.studio.run_requests import PlanRunRequest  # noqa: TC001
 
@@ -161,6 +162,8 @@ async def _validate(state: PlanState, runtime: Runtime[PlanDeps]) -> dict[str, A
         return {"issues": (), "outcome": refusal}
     plan, plan_issues = validate_plan(plan_from_draft(draft, brief=state["request"].brief))
     issues = (*draft_key_issues(draft), *plan_issues)
+    if plan is not None and not issues:
+        issues = style_box_issues(plan, state["context"].artist)
     if plan is not None and not issues:
         return {"issues": (), "outcome": PlanReady(plan)}
     can_revise = state["revisions"] < deps.max_revisions and state["llm_calls"] < MAX_LLM_CALLS

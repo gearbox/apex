@@ -26,6 +26,7 @@ from src.api.schemas.studio import (
     RoundTripOut,
     SunoImportOut,
     SunoImportRequest,
+    SunoPlanOptionsIn,
     VersionSummary,
 )
 from src.core.enums import (
@@ -40,6 +41,7 @@ from src.db.repositories.studio import (
     StudioProjectRepository,
     StudioTrackRepository,
 )
+from src.studio.documents import SunoControls, SunoPlanOptions
 from src.studio.errors import StudioNotFound, VersionUnchanged
 from src.studio.importers import roundtrip
 from src.studio.importers.suno import parse_suno
@@ -147,6 +149,7 @@ class SunoImportService:
             parent_plan=parent_plan,
             parent_lyrics=parent_lyrics,
             artist=artist_input,
+            options=self._plan_options(request.suno_options),
         )
         plan, lyrics = self._normalize(built)
 
@@ -259,6 +262,23 @@ class SunoImportService:
         return await self._artists.get(profile.artist_id, user_id=user_id, product_id=product_id)
 
     # -- deciding ----------------------------------------------------------------------------
+
+    @staticmethod
+    def _plan_options(
+        options: SunoPlanOptionsIn | msgspec.UnsetType | None,
+    ) -> SunoPlanOptions | msgspec.UnsetType | None:
+        """Convert the API input while preserving omitted / clear semantics."""
+        if options is msgspec.UNSET or options is None:
+            return options
+        return SunoPlanOptions(
+            model=options.model,
+            vocal_gender=options.vocal_gender,
+            controls=SunoControls(
+                weirdness=options.controls.weirdness,
+                style_influence=options.controls.style_influence,
+                variety=options.controls.variety,
+            ),
+        )
 
     @staticmethod
     def _normalize(built: BuiltImport) -> tuple[PlanDocument, LyricsDocument | None]:

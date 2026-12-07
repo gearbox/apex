@@ -1,8 +1,9 @@
 """Suno's REST answers, decoded **strictly** into Structs with only the fields we read.
 
 Suno publishes no REST schema and adds fields freely, so unknown fields are ignored, but every field
-we read has its exact type and, unless noted, must be present. A missing or mistyped one is
-``suno_unavailable``: the adapter never guesses.
+we read has its exact type and, unless noted, must be present. A missing or mistyped required field
+is ``suno_unavailable``: the adapter never guesses. The song option fields are decoded as JSON
+values so an odd option type can be dropped without refusing its song.
 
 Where the shapes come from (Suno publishes none):
 
@@ -62,6 +63,9 @@ class WireSongMetadata(Struct, frozen=True, kw_only=True):
     duration: float | None = None
     """Required on a ``complete`` song (the adapter checks); an unfinished clip may lack it."""
     negative_style: str | None = None
+    model: object = None
+    controls: object = None
+    max_mode: object = None
 
 
 class WireSong(Struct, frozen=True, kw_only=True):

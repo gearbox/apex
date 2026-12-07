@@ -31,7 +31,7 @@ import msgspec
 import structlog
 from sqlalchemy.exc import IntegrityError
 
-from src.api.services.suno_generation.payload import SunoPayload
+from src.api.services.suno_generation.payload import SunoPayload, SunoPayloadControls
 from src.core.enums import (
     ExternalProvider,
     StudioUsageKind,
@@ -54,6 +54,7 @@ from src.studio.constraints import (
     MAX_SUNO_SONGS_PER_TRACK,
     SUNO_CLIP_TITLE_MAX,
     SUNO_SONGS_PER_GENERATION,
+    round_control,
 )
 from src.studio.errors import (
     IdempotencyConflict,
@@ -319,12 +320,11 @@ class SunoGenerationService:
             "exclude": bool(export.style and export.exclude),
             "lyrics": not export.instrumental and bool(export.lyrics),
         }
-        over = [
+        if over := [
             name
             for name, is_sent in sent.items()
             if is_sent and not export.fields[name].within_limit
-        ]
-        if over:
+        ]:
             raise SunoFieldsOverLimit(over)
 
     async def _sings(
@@ -432,6 +432,22 @@ def _payload(
     export: SunoExportOut, request: SunoGenerationCreate, voice_id: str | None
 ) -> SunoPayload:
     """The exact Suno request body: the export's fields, each only when it has a value."""
+    controls = None
+    if request.controls is not msgspec.UNSET:
+        values = request.controls
+        if any(
+            value is not None
+            for value in (values.weirdness, values.style_influence, values.variety)
+        ):
+            controls = SunoPayloadControls(
+                weirdness=(None if values.weirdness is None else round_control(values.weirdness)),
+                style_influence=(
+                    None
+                    if values.style_influence is None
+                    else round_control(values.style_influence)
+                ),
+                variety=values.variety,
+            )
     return SunoPayload(
         instrumental=export.instrumental,
         title=export.title[:SUNO_CLIP_TITLE_MAX] or None,
@@ -441,4 +457,5 @@ def _payload(
         model=request.model,
         vocal_gender=request.vocal_gender,
         voice_id=voice_id,
+        controls=controls,
     )

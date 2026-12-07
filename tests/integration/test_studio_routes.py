@@ -884,7 +884,7 @@ class TestLimitsAfterNormalizationOverHttp:
         created = await client.post(
             f"{S}/artists",
             headers=h,
-            json={"name": "Nova", "style_tags": ["ok", QA * 31], "persona": QA * 2001},
+            json={"name": "Nova", "style_tags": ["ok", QA * 501], "persona": QA * 2001},
         )
         assert created.status_code == 422
         assert _issue_set(created) == {
@@ -898,7 +898,7 @@ class TestLimitsAfterNormalizationOverHttp:
         )
         assert artist.status_code == 201
         patched = await client.patch(
-            f"{S}/artists/{artist.json()['id']}", headers=h, json={"style_tags": [QA * 31]}
+            f"{S}/artists/{artist.json()['id']}", headers=h, json={"style_tags": [QA * 501]}
         )
         assert patched.status_code == 422
         assert _issue_set(patched) == {("style_tags[0]", "too_long_after_normalization")}

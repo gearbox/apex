@@ -6,7 +6,13 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from src.api.schemas.studio import ExportFieldOut, ExportWarningOut, SunoExportOut
+from src.api.schemas.studio import (
+    ExportFieldOut,
+    ExportWarningOut,
+    SunoControlsOut,
+    SunoExportOut,
+    SunoPlanOptionsOut,
+)
 from src.core.enums import StudioDocumentKind, StudioExportTarget
 from src.db.repositories.studio import (
     StudioArtistRepository,
@@ -27,6 +33,7 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from src.db.models.studio import StudioDocumentVersion
+    from src.studio.documents import PlanDocument
     from src.studio.renderers.base import RenderedExport
 
 __all__ = ["ExportService"]
@@ -143,7 +150,7 @@ class ExportService:
             lyrics_version_id=str(lyrics_row.id) if lyrics_row else None,
             warnings=len(rendered.warnings),
         )
-        return _suno_out(rendered, plan_row.id, lyrics_row.id if lyrics_row else None)
+        return _suno_out(rendered, plan_row.id, lyrics_row.id if lyrics_row else None, plan)
 
     async def _version_of(
         self,
@@ -162,7 +169,10 @@ class ExportService:
 
 
 def _suno_out(
-    rendered: RenderedExport, plan_version_id: UUID, lyrics_version_id: UUID | None
+    rendered: RenderedExport,
+    plan_version_id: UUID,
+    lyrics_version_id: UUID | None,
+    plan: PlanDocument,
 ) -> SunoExportOut:
     fields = rendered.fields
     return SunoExportOut(
@@ -186,4 +196,17 @@ def _suno_out(
         warnings=[
             ExportWarningOut(code=w.code, section_id=w.section_id) for w in rendered.warnings
         ],
+        options=(
+            None
+            if plan.suno is None
+            else SunoPlanOptionsOut(
+                model=plan.suno.model,
+                vocal_gender=plan.suno.vocal_gender,
+                controls=SunoControlsOut(
+                    weirdness=plan.suno.controls.weirdness,
+                    style_influence=plan.suno.controls.style_influence,
+                    variety=plan.suno.controls.variety,
+                ),
+            )
+        ),
     )

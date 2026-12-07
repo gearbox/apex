@@ -197,11 +197,11 @@ class StudioArtist(Base):
     )
     """Planner-only context. Never exported."""
     style_tags: Mapped[list[str]] = mapped_column(
-        ARRAY(String(60)), nullable=False, server_default=text("'{}'")
+        ARRAY(String(1000)), nullable=False, server_default=text("'{}'")
     )
     """Exportable: merged into the Suno Style field after the plan's own tags."""
     global_avoid: Mapped[list[str]] = mapped_column(
-        ARRAY(String(60)), nullable=False, server_default=text("'{}'")
+        ARRAY(String(1000)), nullable=False, server_default=text("'{}'")
     )
     """Exportable: merged into the Suno Exclude field after the plan's own avoid list."""
     performer_cast_member_id: Mapped[UUID | None] = mapped_column(

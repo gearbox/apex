@@ -14,15 +14,18 @@ from uuid import UUID
 import msgspec
 from msgspec import Meta
 
-from src.api.schemas.studio import SunoVoiceId
+from src.api.schemas.studio import SunoControlsIn, SunoControlsOut, SunoVoiceId
 from src.core.enums import (
     SunoGenerationErrorCode,
     SunoGenerationStatus,
     SunoSongStatus,
     SunoVoiceSource,
 )
+from src.studio.constraints import SUNO_MODEL_PATTERN
 
 __all__ = [
+    "SunoControlsIn",
+    "SunoControlsOut",
     "SunoGenerationCreate",
     "SunoGenerationDetailOut",
     "SunoGenerationOut",
@@ -33,7 +36,7 @@ __all__ = [
 ]
 
 # ``\A`` and ``\Z``: msgspec searches, and ``$`` would admit a trailing newline.
-SunoModelName = Annotated[str, Meta(pattern=r"\A[a-z0-9][a-z0-9.-]{0,31}\Z")]
+SunoModelName = Annotated[str, Meta(pattern=SUNO_MODEL_PATTERN)]
 SunoVocalGender = Literal["male", "female"]
 
 
@@ -49,6 +52,8 @@ class SunoGenerationCreate(msgspec.Struct, kw_only=True, forbid_unknown_fields=T
     vocal_gender: SunoVocalGender | None = None
     """Not with a voice: send ``voice_id: null`` to use it with an artist that has one. Neither it
     nor a voice for an instrumental plan."""
+    controls: SunoControlsIn | msgspec.UnsetType = msgspec.UNSET
+    """Explicit controls for this generation. The server never fills these from the plan."""
     voice_id: SunoVoiceId | msgspec.UnsetType | None = msgspec.UNSET
     """Omitted: the project artist's default voice, if any (never for an instrumental plan).
     ``null``: no voice."""
@@ -103,6 +108,7 @@ class SunoGenerationOut(msgspec.Struct, kw_only=True):
     vocal_gender: SunoVocalGender | None
     voice_id: str | None
     voice_source: SunoVoiceSource
+    controls: SunoControlsOut | None
     created_at: datetime
     submitted_at: datetime | None
     finished_at: datetime | None

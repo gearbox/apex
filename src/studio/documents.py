@@ -14,13 +14,19 @@ an Alembic data migration — there are no read-time shims (D5).
 from __future__ import annotations
 
 from collections.abc import Mapping  # noqa: TC003 — runtime: Final[Mapping[...]] is evaluated
-from typing import Annotated, Final
+from typing import Annotated, Final, Literal
 from uuid import UUID
 
 import msgspec
 from msgspec import Meta, Struct
 
 from src.core.enums import StudioDocumentKind, StudioSectionKind
+from src.studio.constraints import (
+    DELIVERY_ITEM_MAX,
+    STYLE_ITEM_MAX,
+    SUNO_MODEL_PATTERN,
+    SUNO_VARIETY_MAX,
+)
 from src.studio.errors import StudioDocumentSchemaError
 from src.studio.tempo import TEMPO_MAX, TEMPO_MIN
 
@@ -34,13 +40,15 @@ __all__ = [
     "PlanDocument",
     "PlanSection",
     "StyleSpec",
+    "SunoControls",
+    "SunoPlanOptions",
     "SyllableRange",
     "Tag",
     "decode_stored",
 ]
 
-Tag = Annotated[str, Meta(min_length=1, max_length=60)]
-DeliveryTag = Annotated[str, Meta(min_length=1, max_length=40)]
+Tag = Annotated[str, Meta(min_length=1, max_length=STYLE_ITEM_MAX)]
+DeliveryTag = Annotated[str, Meta(min_length=1, max_length=DELIVERY_ITEM_MAX)]
 LanguageTag = Annotated[str, Meta(pattern=r"^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$", max_length=35)]
 
 
@@ -49,6 +57,22 @@ class StyleSpec(Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
 
     tags: Annotated[tuple[Tag, ...], Meta(max_length=40)] = ()
     avoid: Annotated[tuple[Tag, ...], Meta(max_length=40)] = ()
+
+
+class SunoControls(Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+    """Suno's optional rendering controls, rounded before a plan is stored."""
+
+    weirdness: Annotated[float, Meta(ge=0, le=1)] | None = None
+    style_influence: Annotated[float, Meta(ge=0, le=1)] | None = None
+    variety: Annotated[int, Meta(ge=0, le=SUNO_VARIETY_MAX)] | None = None
+
+
+class SunoPlanOptions(Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+    """How the plan wants Suno to render it. The server never applies it to a generation (SI-4)."""
+
+    model: Annotated[str, Meta(pattern=SUNO_MODEL_PATTERN)] | None = None
+    vocal_gender: Literal["male", "female"] | None = None
+    controls: SunoControls = SunoControls()
 
 
 class PlanSection(Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
@@ -65,11 +89,12 @@ class PlanSection(Struct, frozen=True, kw_only=True, forbid_unknown_fields=True)
 
 
 class PlanDocument(Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
-    """The structural plan of a track (schema_version 2).
+    """The structural plan of a track (schema_version 3).
 
     ``instrumental`` is a property of the *track*: independent of the sections and of the lyrics,
     versioned with the plan. A plan may have no sections at all (a track that is only a title and
-    a style). The field order is the canonical encoding order frozen by migration 056.
+    a style). The field order through ``sections`` is frozen by migration 056; ``suno`` is the
+    final field added by migration 067.
     """
 
     title: Annotated[str, Meta(min_length=1, max_length=200)]
@@ -81,6 +106,7 @@ class PlanDocument(Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
         tuple[Annotated[str, Meta(min_length=1, max_length=200)], ...], Meta(max_length=20)
     ] = ()  # NEVER exported (real-artist names are not sent to providers)
     sections: Annotated[tuple[PlanSection, ...], Meta(min_length=0, max_length=64)] = ()
+    suno: SunoPlanOptions | None = None
 
 
 class SyllableRange(Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
@@ -109,7 +135,7 @@ class LyricsDocument(Struct, frozen=True, kw_only=True, forbid_unknown_fields=Tr
 
 
 CURRENT_SCHEMA_VERSION: Final[Mapping[StudioDocumentKind, int]] = {
-    StudioDocumentKind.PLAN: 2,
+    StudioDocumentKind.PLAN: 3,
     StudioDocumentKind.LYRICS: 1,
 }
 

@@ -39,6 +39,7 @@ from src.studio.documents import (
     PlanDocument,
     PlanSection,
     StyleSpec,
+    SunoPlanOptions,
 )
 from src.studio.errors import DocumentIssue, ImportInvalid
 from src.studio.importers.subtraction import subtract_artist_tags
@@ -129,6 +130,7 @@ def build_documents(
     parent_plan: PlanDocument | None,
     parent_lyrics: LyricsDocument | None,
     artist: ArtistRenderInput | None,
+    options: SunoPlanOptions | msgspec.UnsetType | None = msgspec.UNSET,
 ) -> BuiltImport:
     """Build the plan (and the lyrics, if there are lyric lines) a parse stands for.
 
@@ -143,6 +145,7 @@ def build_documents(
         parent_plan: The track's current plan, if any.
         parent_lyrics: The track's current lyrics, if any.
         artist: The project artist's exportable style, if any.
+        options: The Suno options to set, clear, or carry over from the parent plan.
 
     Raises:
         ImportInvalid: ``reserved_tempo_tag`` (the current plan holds a global tag, or the project
@@ -209,6 +212,10 @@ def build_documents(
         artist.global_avoid if artist else (),
         parent_style.avoid if parent_style else None,
     )
+    if options is msgspec.UNSET:
+        suno_options = parent_plan.suno if parent_plan is not None else None
+    else:
+        suno_options = options
     plan = PlanDocument(
         title=title,
         idea=parent_plan.idea if parent_plan is not None else None,
@@ -217,6 +224,7 @@ def build_documents(
         global_style=StyleSpec(tags=tuple(tags), avoid=tuple(avoid)),
         references=parent_plan.references if parent_plan is not None else (),
         sections=tuple(plan_sections),
+        suno=suno_options,
     )
 
     warnings = list(parsed.warnings)

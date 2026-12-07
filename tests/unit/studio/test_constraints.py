@@ -188,6 +188,8 @@ _ROOTS: tuple[type[msgspec.Struct], ...] = (
 
 _SUPPORTED = (
     mi.StrType,
+    mi.FloatType,
+    mi.LiteralType,
     mi.IntType,
     mi.BoolType,
     mi.UUIDType,
@@ -251,6 +253,10 @@ def _filled(info: mi.Type, path: str, over: list[str]) -> Any:
             return 1
         case mi.BoolType():
             return False
+        case mi.FloatType():
+            return 0.5
+        case mi.LiteralType(values=values):
+            return values[0]
     raise AssertionError(f"no filler for {info!r}")  # pragma: no cover
 
 

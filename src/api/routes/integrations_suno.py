@@ -54,6 +54,7 @@ from src.api.schemas.integrations import (
     SunoAuthorizeOut,
     SunoAuthorizeRequest,
     SunoConnectionOut,
+    SunoSongDetailOut,
     SunoSongImportOut,
     SunoSongImportRequest,
     SunoSongPageOut,
@@ -113,6 +114,17 @@ _SUNO_FAILURES = (
 _SONG_ERRORS = {
     400: ResponseSpec(data_container=ErrorEnvelope, description="invalid_cursor."),
     409: ResponseSpec(data_container=ErrorEnvelope, description=_SUNO_FAILURES),
+}
+_SONG_DETAIL_ERRORS = {
+    400: ResponseSpec(data_container=ErrorEnvelope, description="invalid_suno_song_id."),
+    403: ResponseSpec(data_container=ErrorEnvelope, description="suno_access_not_enabled."),
+    404: ResponseSpec(data_container=ErrorEnvelope, description="suno_song_not_found."),
+    409: ResponseSpec(
+        data_container=ErrorEnvelope,
+        description="suno_song_not_ready, suno_not_connected or suno_reauth_required.",
+    ),
+    429: ResponseSpec(data_container=ErrorEnvelope, description="suno_rate_limited."),
+    503: ResponseSpec(data_container=ErrorEnvelope, description="suno_unavailable."),
 }
 _TIMING_RESPONSES = {
     200: ResponseSpec(
@@ -263,6 +275,22 @@ class SunoIntegrationController(Controller):
             current_user_id, product_id, cursor=cursor, limit=limit
         )
         return Response(content=page, status_code=HTTP_200_OK, headers=_NO_STORE)
+
+    @get(
+        "/songs/{song_id:str}",
+        guards=[auth_guard],
+        responses=_SONG_DETAIL_ERRORS,
+    )
+    async def get_song(
+        self,
+        current_user_id: UUID,
+        product_id: str,
+        song_id: Annotated[str, Parameter(pattern=r"\A[A-Za-z0-9-]{1,64}\Z")],
+        suno_library_service: SunoLibraryService,
+    ) -> Response[SunoSongDetailOut]:
+        """Read one song's title, text and options. Passed through, never stored or counted as an import."""
+        song = await suno_library_service.get_song(current_user_id, product_id, song_id)
+        return Response(content=song, status_code=HTTP_200_OK, headers=_NO_STORE)
 
 
 class SunoAccountController(Controller):

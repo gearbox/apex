@@ -55,11 +55,12 @@ from src.studio.planner.outcome import (
     kept_after_failed_round,
     refused,
 )
-from src.studio.planner.prompts.revise_lyrics_v2 import (
+from src.studio.planner.prompts.revise_lyrics_v3 import (
     build_revise_fix_messages,
     build_revise_messages,
     build_revise_redraft_messages,
 )
+from src.studio.planner.suno_boxes import lyrics_box_issue
 from src.studio.planner.syllables import counter_for
 from src.studio.run_requests import ReviseLyricsRunRequest  # noqa: TC001
 
@@ -225,6 +226,7 @@ async def _check(state: ReviseState, runtime: Runtime[ReviseDeps]) -> dict[str, 
         syllables=state["line_syllables"],
         avoid=state["request"].avoid_words,
         only=state["touched"],  # the user's own lines are not the model's to judge
+        lyrics_box=lyrics_box_issue(state["plan"], state["lyrics"]) is None,
     )
     return {"findings": findings, "outcome": _outcome(state, findings, deps)}
 

@@ -1221,9 +1221,11 @@ class Settings(BaseSettings):
         description="Scopes requested when a user connects; must include SUNO_LINK_REQUIRED_SCOPES.",
     )
     suno_download_format: Literal["mp3", "wav"] = Field(
-        default="mp3",
-        description="Format asked for on import; wav is larger and AUDIO_UPLOAD_MAX_MB still "
-        "applies.",
+        default="wav",
+        description=(
+            "Preferred format for imported and kept Suno songs. Long songs fall back to MP3 "
+            "before the download request when the estimated WAV exceeds AUDIO_UPLOAD_MAX_MB."
+        ),
     )
     suno_download_host_suffixes: str = Field(
         default="",

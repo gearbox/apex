@@ -64,8 +64,8 @@ interface Artist {
   voice_notes: string | null;        // ≤ 2000 — planner context only, never exported
   default_language: string | null;   // BCP-47-like, e.g. "en", "pt-BR"
   aesthetic_references: string[];    // ≤ 20 × ≤ 200 — planner context only, NEVER exported
-  style_tags: string[];              // ≤ 40 × ≤ 60 — EXPORTED (vocal type, delivery …); an item that reads as a tempo ("120 BPM") is refused, see `reserved_tempo_tag` (§4)
-  global_avoid: string[];            // ≤ 40 × ≤ 60 — EXPORTED into Suno's Exclude
+  style_tags: string[];              // ≤ 40 × ≤ 1000 — EXPORTED (vocal type, delivery …); an item that reads as a tempo ("120 BPM") is refused, see `reserved_tempo_tag` (§4)
+  global_avoid: string[];            // ≤ 40 × ≤ 1000 — EXPORTED into Suno's Exclude
   performer_cast_member_id: UUID | null; // the cast member who performs this artist (§14); null = none
   suno_voice_id: string | null;      // the Suno voice generations use by default (§18); 1–64 of [A-Za-z0-9-], format-checked only
   created_at: ISODateTime;
@@ -133,7 +133,7 @@ interface TrackDetail extends Track {
 ### 2.1 Documents
 
 ```ts
-interface StyleSpec { tags?: string[]; avoid?: string[] }          // each ≤ 40 × ≤ 60 chars
+interface StyleSpec { tags?: string[]; avoid?: string[] }          // each ≤ 40 × ≤ 1000 chars
 
 interface PlanSection {
   id: UUID;                          // chosen by the client, STABLE across plan versions
@@ -141,11 +141,21 @@ interface PlanSection {
   label?: string | null;             // 1–60; shown in the Suno header instead of the kind name
   duration_seconds?: number | null;  // 1–600, planned only — NOT exported
   style?: StyleSpec;                 // section-local tags (avoid is NOT exportable)
-  delivery?: string[];               // ≤ 12 × (1–40)
+  delivery?: string[];               // ≤ 12 × (1–200)
   instrumental?: boolean;            // default false; an instrumental section carries no lyrics
   notes?: string | null;             // ≤ 1000 — NEVER exported
 }
-interface PlanDocument {             // schema_version 2; unknown fields → 400
+interface SunoControls {             // optional; null/omitted values mean unset
+  weirdness?: number | null;         // 0–1, rounded to 2 decimals when stored
+  style_influence?: number | null;   // 0–1, rounded to 2 decimals when stored
+  variety?: number | null;           // integer 0–4
+}
+interface SunoPlanOptions {           // a prefill for the user; never applied by the server
+  model?: string | null;             // /^[a-z0-9][a-z0-9.-]{0,31}$/
+  vocal_gender?: "male" | "female" | null; // user-set; Suno does not report it
+  controls?: SunoControls;
+}
+interface PlanDocument {             // schema_version 3; unknown fields → 400
   title: string;                     // 1–200
   idea?: string | null;              // ≤ 4000 — NEVER exported
   tempo_bpm?: number | null;         // 40–240; the ONLY place for a tempo: a global tag such as "120 BPM" is refused (`reserved_tempo_tag`, §4)
@@ -153,9 +163,10 @@ interface PlanDocument {             // schema_version 2; unknown fields → 400
   global_style?: StyleSpec;
   references?: string[];             // ≤ 20 × (1–200) — NEVER exported (real-artist names)
   sections?: PlanSection[];          // 0–64 (default []); a plan may be only a title and a style
+  suno?: SunoPlanOptions | null;     // options to set by hand on suno.com; never a server-side generation default
 }
 
-interface LyricLine { text: string /* 1–300 */; delivery?: string[] /* ≤ 6 × (1–40) */ }
+interface LyricLine { text: string /* 1–300 */; delivery?: string[] /* ≤ 6 × (1–200) */ }
 interface LyricsSection { section_id: UUID; lines: LyricLine[] /* 1–64 */ }
 interface LyricsDocument {           // schema_version 1
   language: string;                  // /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/, ≤ 35
@@ -164,7 +175,9 @@ interface LyricsDocument {           // schema_version 1
 }
 ```
 
-**Plan schema v2 (migration 056).** `instrumental` is a property of the *track*: it is versioned with the plan and is independent of every section's own `instrumental` flag and of the lyrics. It is **never inferred** — an empty Lyrics box or a plan of headers only is not an instrumental. A plan marked `instrumental` cannot be paired with lyrics that have any line (§5); lyrics with no lines are fine. `sections` used to need at least one entry and is now optional. Versions stored before this release were rewritten by the migration (`instrumental: false`) and carry `schema_version: 2`; clients that do not send `instrumental` get `false`.
+**Plan schema v3 (migration 067).** `instrumental` is a property of the *track*: it is versioned with the plan and is independent of every section's own `instrumental` flag and of the lyrics. It is **never inferred** — an empty Lyrics box or a plan of headers only is not an instrumental. A plan marked `instrumental` cannot be paired with lyrics that have any line (§5); lyrics with no lines are fine. `sections` may be empty. Migration 067 adds `suno: null` to v2 rows, re-encodes them and re-hashes them; it widens artist style/avoid storage. Its downgrade refuses while options are set or an item exceeds the v2 limits.
+
+**Style and delivery limits.** Each `StyleSpec` list has at most 40 items, each 1–1000 characters. Each artist `style_tags` and `global_avoid` list has at most 40 items, each 1–1000 characters. A section's `delivery` has at most 12 items of 1–200 characters; a lyric line's delivery has at most 6 items of 1–200 characters.
 
 **Size limits (checked after normalization, reported as `422 document_invalid` issues — see §4).** The per-field limits above alone would allow megabytes per version, so two totals apply on top of them:
 
@@ -266,6 +279,7 @@ CORS: studio uses `PUT`; it is included in the API's allowed methods.
    | `reserved_tempo_tag` | a plan `global_style.tags` item (path `global_style.tags[i]`) or an artist `style_tags` item (path `style_tags[i]`) reads as a **tempo**: `120 BPM`, `120bpm`, `120 bpm` (any case, optional space) with a value of 40–240. The tempo belongs in `tempo_bpm`, which the export writes as the last Style item and the importer (§10) reads back from the first such item — a tag with the same spelling would turn into the tempo on the way back. Only these two lists are checked (not section tags, delivery or any avoid list); `300 BPM` or `39 BPM` is an ordinary tag |
    | `reserved_delivery_tag` | a lyric line's delivery, written as the bracket line `[d1, d2]`, would read as a **section header** — its text before the first `:` is a section name such as `Verse`, `Chorus 2`, `Refrain`, `Fade Out` (path `sections[i].lines[j].delivery`). Pick another word |
    | `instrumental_plan_has_lines` | the plan is `instrumental` and the lyrics have at least one line (path `sections`; one issue, besides the per-section ones) |
+   | `vocals_on_instrumental` | the plan is instrumental but sets `suno.vocal_gender` (path `suno.vocal_gender`) |
    | `total_duration_exceeded` | planned section durations sum to more than 1800 s |
    | `unknown_section` | lyrics refer to a section the plan does not have |
    | `duplicate_section` | lyrics list the same section twice |
@@ -414,6 +428,7 @@ interface SunoExport {
   instrumental: boolean;             // the plan's track-level flag — see below
   fields: { title | style | exclude | lyrics: { length: number; limit: number | null; within_limit: boolean } };
   warnings: { code: string; section_id: UUID | null }[];
+  options: SunoPlanOptions | null;   // plan prefill, not a Suno text box
 }
 ```
 
@@ -421,6 +436,7 @@ interface SunoExport {
 
 - `style` = plan `global_style.tags`, then the project artist's `style_tags`, de-duplicated case-insensitively (first occurrence wins), then `"<tempo> BPM"` — at most one tempo item, always **last** (no tag can read as a tempo, `reserved_tempo_tag`). `exclude` = plan `global_style.avoid` then artist `global_avoid`, same de-duplication.
 - `lyrics` = one block per plan section, in plan order, separated by a blank line. Header `[Label]` or `[Label: descriptors]` where descriptors are the section's `delivery` then its `style.tags`. Label = the section's `label`, else the kind's name (`Pre-Chorus`, `Post-Chorus`, otherwise title-case); a defaulted label is numbered (`Verse 1`, `Verse 2`) when the kind occurs more than once — except `chorus`, `pre_chorus`, `post_chorus` and `hook`, which stay unnumbered. A line with `delivery` is preceded by its own `[d1, d2]` line. **An instrumental section is never rendered without a cue:** a section with `instrumental: true` whose kind is not `instrumental` gets the descriptor `instrumental` **first** in its header (`[Drop: instrumental, heavy bass]`), de-duplicated case-insensitively against its own delivery and style tags, so a long tag list cannot push it out of sight; a section of kind `instrumental` is already headed `[Instrumental]` and gets no extra cue. **No parentheses are ever generated** (Suno sings them as backing vocals); `(…)` appears only if you typed it.
+- `options` is copied from the plan's `suno` block. It is not counted in `fields`, does not change `renderer_version`, and is shown so a user can set values by hand on suno.com.
 - **`instrumental`** is the plan's track-level flag, reported next to the text because Suno takes an "Instrumental" toggle rather than a tag: switch it on and paste `lyrics` as is. It adds **no** cue to any header (section cues stay driven by each section's own flag). A plan without sections renders `lyrics: ""` (length `0`, within the limit).
 - **Never exported:** `references`, `idea`, section `notes`, `duration_seconds`, section-local `avoid`, the artist's `persona`, `voice_notes` and `aesthetic_references`.
 
@@ -473,6 +489,7 @@ interface SunoImportRequest {        // unknown fields → 400
   instrumental?: boolean | null;     // omitted/null: the CURRENT plan's flag (no plan: false). NEVER inferred from the text — send true/false to set it
   language?: string | null;          // lyrics language (same format as LyricsDocument.language)
   dry_run?: boolean;                 // false. Parse, validate, report; write nothing
+  suno_options?: SunoPlanOptions | null; // omitted carries the current plan's options; null clears them
 }
 interface SunoImportResult {
   dry_run: boolean;
@@ -493,6 +510,7 @@ interface SunoImportResult {
 ### What an import does
 
 - A real import writes the plan version and, if the Lyrics box has lyric lines, the lyrics version, both with `origin: "import"`, **both made current**, in **one transaction**: if any step fails nothing is kept. They are written like typed versions (§4), so the same rules apply, and the new versions are **children of the track's current plan / lyrics**.
+- `suno_options` is tri-state: omitted carries the current plan's block (or `null` when there is no current plan), `null` clears it, and an object replaces it. Song import fills it from the read route's `options` (`model` and the three controls); Max Mode is a cost multiplier and is never stored. Voice and vocal gender are not reported by Suno.
 - **Unchanged** (`*_unchanged: true`): the result equals the current version → no row, no version number used. The lyrics version records the plan version it was written for, so lyrics are unchanged only when the plan is unchanged too: changing only Style (say) writes a new plan version **and** a new lyrics version with the same lines, based on the new plan.
 - **A dry run** returns the same `plan`, `lyrics`, `warnings`, `round_trip` and `*_unchanged` as the real import would, and **writes nothing** — no row, no pointer, no version number — and takes no lock. Use it to preview.
 - **No lyric lines** (`lyrics: null`): the plan keeps the pasted headers as sections, no lyrics version is written and, if the track had current lyrics, the **lyrics pointer is cleared** (the old lyrics versions are kept). A headers-only paste on a track that is not instrumental is reported as `no_lyric_lines`; an empty Lyrics box is simply a plan with no sections.
@@ -619,6 +637,8 @@ Content-Type: application/json
 - `avoid_words` are normalized like tags (NFC, trimmed, a repeat or an empty item is `422`, issue `avoid_words[i]`; square brackets are refused). They match **whole words or phrases, case-insensitively**, with no stemming: `baby` matches "Oh BABY, come" and not "babysitter".
 - `line_syllables.min > max` is `422` (`line_syllables` / `syllable_range_inverted`).
 - The run writes lines for **every section of the plan that is not instrumental**; instrumental sections get none.
+
+**Suno text boxes in planner runs.** A plan draft whose rendered Style or Exclude exceeds 1000 characters is revised with `suno_style_over_limit` (`global_style.tags`) or `suno_exclude_over_limit` (`global_style.avoid`). If the artist's own items exceed the box by themselves, the plan run does not fail on that unfixable artist setting. A lyrics draft whose fully rendered Lyrics text, including section headers, exceeds 5000 characters is revised with `suno_lyrics_over_limit` (`sections`). These are hard run issues and a run that exhausts its call budget is refunded. Revise-lyrics checks the box only when its input lyrics already fit. Typed versions, imports and exports can still hold and show longer text; a Suno generation is refused separately if a field it would send exceeds its reported limit (§18).
 
 #### `kind: "revise_lyrics"` — rewrite parts of lyrics
 
@@ -1526,6 +1546,8 @@ interface SunoSongPage {
 
 The lyrics themselves are never in this response.
 
+`GET /v1/integrations/suno/songs/{song_id}` reads one complete song's text and options without downloading or storing it (`Cache-Control: no-store`). It returns `id`, `title`, `duration_ms`, `created_at`, `image_url`, `has_lyrics`, `style`, `exclude`, `lyrics`, `options` (`model`, `weirdness`, `style_influence`, `variety`, each nullable), and `max_mode`. The route never returns a download URL. A song that is not complete answers `409 suno_song_not_ready`; other errors are `400 invalid_suno_song_id`, `403 suno_access_not_enabled`, `404 suno_song_not_found`, `409 suno_not_connected` / `suno_reauth_required`, `429 suno_rate_limited`, and `503 suno_unavailable`.
+
 ### Importing a song
 
 `POST /v1/studio/tracks/{id}/imports/suno-song`
@@ -1555,7 +1577,7 @@ interface SunoSongImportResult {
 
 | `documents` | What happens | Links of the audio version |
 |---|---|---|
-| `"import"` (default) | The song's title, style, avoided style and lyrics go through the Suno importer (§10) and become the track's **current** plan and lyrics (`origin: "import"`; unchanged content writes no new version). A title over 200 characters is left out (the plan keeps its own). | exactly those versions |
+| `"import"` (default) | The song's title, style, avoided style, lyrics, model and controls go through the Suno importer (§10) and become the track's **current** plan and lyrics (`origin: "import"`; unchanged content writes no new version). Max Mode is never imported; Suno does not provide voice or vocal gender. A title over 200 characters is left out (the plan keeps its own). | exactly those versions |
 | `"current"` | Nothing is written to the documents. | the track's current plan and lyrics, whatever they are (none, if there are none) |
 | `"none"` | Audio only. | none |
 
@@ -1639,7 +1661,7 @@ Also possible on the import: `404 not_found` (not your track), `409 audio_versio
 
 A user who connected Suno **and allowed spending** generates songs **from a track's plan and lyrics**, on **their own Suno credits**. Every request makes **two songs**, which appear as **song versions** of the track — candidates, not audio versions. The user **listens** to them through Apex (nothing is downloaded or stored), then **keeps** the one they like: only then is it downloaded (a Suno **download credit**, after they confirm) and becomes an audio version linked to the exact plan and lyrics it was made from, with Suno's timing. Free in Apex.
 
-**What leaves Apex:** the rendered title, style (the plan's and the artist's tags, and the tempo), styles to avoid and lyrics (with section headers and delivery rows), plus `model`, `vocal_gender` and `voice_id` — sent only on the user's request, only to their own Suno account.
+**What leaves Apex:** the rendered title, style (the plan's and the artist's tags, and the tempo), styles to avoid and lyrics (with section headers and delivery rows), plus `model`, `vocal_gender`, `voice_id` and explicitly selected `controls` — sent only on the user's request, only to their own Suno account.
 
 ### Gating
 
@@ -1668,7 +1690,7 @@ interface SunoAccount {                       // GET /v1/integrations/suno/accou
   allowed_models: string[];                   // the `model` values you may send
   can: {
     generate_custom: boolean;                 // the plan allows it AND the link has credits:spend
-    advanced_controls: boolean;               // styles to avoid, vocal_gender
+    advanced_controls: boolean;               // styles to avoid, vocal_gender, weirdness and style_influence
     voices: boolean;
     download: boolean;
   };
@@ -1691,9 +1713,12 @@ interface SunoGenerationCreate {              // unknown fields → 400
   lyrics_version_id?: UUID | null;            //   a plan alone = no lyrics; lyrics alone = the current plan with them
   model?: string | null;                      // ^[a-z0-9][a-z0-9.-]{0,31}$; one of allowed_models
   vocal_gender?: "male" | "female" | null;
+  controls?: SunoControls;                    // explicit for this request; never filled from the plan
   voice_id?: string | null;                   // omitted = the artist's default voice; null = no voice
 }
 ```
+
+`controls` contains optional `weirdness` and `style_influence` values from 0–1 and integer `variety` from 0–4. Values are rounded to two decimals when frozen. Omitted controls, and an empty controls object, send no controls to Suno. The generation request never reads the plan's `suno` block: the client may prefill it, then must send the values explicitly.
 
 **`202`** with the queued `SunoGeneration`; **`200`** when the key replays an earlier submit with the same track and body (as sent: omitting `voice_id` and sending `null` are different bodies); the same key with anything else is `409 idempotency_conflict`. A replay is answered even if the link was disconnected since. The server renders and **freezes** what it will send now: later edits to the plan, lyrics or artist change nothing. The request never calls Suno; Apex submits and polls in the background, **with the page closed too**.
 
@@ -1718,6 +1743,7 @@ interface SunoGeneration {
   plan_version_id: UUID | null;                // what it was made from; null once deleted
   lyrics_version_id: UUID | null;              // null for no lyrics, or once deleted
   model: string | null; vocal_gender: "male" | "female" | null; voice_id: string | null;
+  controls: SunoControls | null;              // the controls explicitly frozen for this request
   voice_source: "artist" | "request" | "none";
   created_at: ISODateTime;
   submitted_at: ISODateTime | null;
@@ -1830,7 +1856,7 @@ Also from the pair: `404 not_found`, `409 plan_required`, `409 lyrics_incompatib
 - **Ask before spending a download credit** — never send `confirm_download_credit: true` on your own.
 - Say that **dismissed songs stay in the user's Suno library** (Apex only forgets them).
 - Generation takes about a minute: show the queued and submitted states, let the user leave the page, and play a song as soon as it is `streaming`.
-- Offer `model` from `allowed_models`, and the vocal gender only when `can.advanced_controls`. With a voice chosen (or an artist's default), disable the gender or send `voice_id: null`. For an instrumental plan, offer neither a voice nor a gender.
+- Offer `model` from `allowed_models`, and advanced controls only when `can.advanced_controls`; `variety` is available without that plan feature. Prefill from the plan's `options`, but send only values the user submits in this generation request. With a voice chosen (or an artist's default), disable the gender or send `voice_id: null`. For an instrumental plan, offer neither a voice nor a gender.
 - After `documents_missing: true`, say that the plan or lyrics the song was made from were deleted.
 - While a track has a queued or submitted generation, say that it cannot be deleted until the songs arrive; before deleting a track with finished ones, say that songs not kept disappear from Apex and stay in the Suno library.
 

@@ -18,8 +18,10 @@ __all__ = [
     "SunoAuthorizeRequest",
     "SunoConnectionOut",
     "SunoDocumentsMode",
+    "SunoSongDetailOut",
     "SunoSongImportOut",
     "SunoSongImportRequest",
+    "SunoSongOptionsOut",
     "SunoSongOut",
     "SunoSongPageOut",
     "SunoTimelineImportOut",
@@ -86,6 +88,29 @@ class SunoSongOut(msgspec.Struct, kw_only=True):
 class SunoSongPageOut(msgspec.Struct, kw_only=True):
     items: list[SunoSongOut]
     next_cursor: str | None
+
+
+class SunoSongOptionsOut(msgspec.Struct, kw_only=True):
+    model: str | None
+    weirdness: float | None
+    style_influence: float | None
+    variety: int | None
+
+
+class SunoSongDetailOut(msgspec.Struct, kw_only=True):
+    """One song from the caller's Suno library, with text passed through and never stored."""
+
+    id: str
+    title: str
+    duration_ms: int
+    created_at: datetime
+    image_url: str | None
+    has_lyrics: bool
+    style: str
+    exclude: str
+    lyrics: str
+    options: SunoSongOptionsOut | None
+    max_mode: bool
 
 
 class SunoAccountCapabilitiesOut(msgspec.Struct, kw_only=True):

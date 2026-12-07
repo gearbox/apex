@@ -24,10 +24,13 @@ from src.studio.planner.policy import policy_block
 from src.studio.planner.prompts import (
     lyrics_v1,
     lyrics_v2,
+    lyrics_v3,
     plan_v1,
     plan_v2,
+    plan_v3,
     revise_lyrics_v1,
     revise_lyrics_v2,
+    revise_lyrics_v3,
 )
 from src.studio.planner.prompts.memory_blocks import MEMORY_RULE_TEMPLATE, memory_rule
 from src.studio.run_requests import (
@@ -93,6 +96,22 @@ def test_the_versions_are_pinned() -> None:
     assert plan_v2.PROMPT_VERSION == "plan-v2"
     assert lyrics_v2.PROMPT_VERSION == "lyrics-v2"
     assert revise_lyrics_v2.PROMPT_VERSION == "revise-lyrics-v2"
+    assert plan_v3.PROMPT_VERSION == "plan-v3"
+    assert lyrics_v3.PROMPT_VERSION == "lyrics-v3"
+    assert revise_lyrics_v3.PROMPT_VERSION == "revise-lyrics-v3"
+
+
+def test_v3_prompts_state_sunos_rendered_box_limits() -> None:
+    assert "All tags together, with the artist's, must stay within 1000 characters" in (
+        plan_v3.build_system_prompt(ContentRating.SFW)
+    )
+    for prompt in (
+        lyrics_v3.build_system_prompt(ContentRating.SFW),
+        revise_lyrics_v3.build_system_prompt(ContentRating.SFW),
+    ):
+        assert (
+            "The whole song, section headers included, must stay within 5000 characters." in prompt
+        )
 
 
 @pytest.mark.parametrize("request_block", ["brief", "instruction"])

@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from src.api.schemas.pagination import CursorPage, decode_cursor, encode_cursor
 from src.api.schemas.studio_suno import (
+    SunoControlsOut,
     SunoGenerationDetailOut,
     SunoGenerationOut,
     SunoSongVersionOut,
@@ -77,6 +78,15 @@ def _generation_out(
         vocal_gender=payload.vocal_gender,
         voice_id=payload.voice_id,
         voice_source=SunoVoiceSource(row.voice_source),
+        controls=(
+            None
+            if payload.controls is None
+            else SunoControlsOut(
+                weirdness=payload.controls.weirdness,
+                style_influence=payload.controls.style_influence,
+                variety=payload.controls.variety,
+            )
+        ),
         created_at=row.created_at,
         submitted_at=row.submitted_at,
         finished_at=row.finished_at,

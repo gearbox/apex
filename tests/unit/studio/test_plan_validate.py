@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import msgspec
 import pytest
 
+from src.studio.documents import SunoPlanOptions
 from src.studio.planner.drafts import PlanDraft
 from src.studio.planner.mapping import plan_from_draft
 from src.studio.planner.validate import validate_plan
@@ -115,3 +117,11 @@ def test_an_empty_plan_is_valid() -> None:
     assert issues == ()
     assert plan is not None
     assert plan.sections == ()
+
+
+def test_instrumental_plan_rejects_a_suno_vocal_gender() -> None:
+    plan = plan_from_draft(make_draft(instrumental=True), brief="a brief")
+    plan = msgspec.structs.replace(plan, suno=SunoPlanOptions(vocal_gender="female"))
+    normalized, issues = validate_plan(plan)
+    assert normalized is None
+    assert ("suno.vocal_gender", "vocals_on_instrumental") in _codes(issues)

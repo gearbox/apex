@@ -338,7 +338,7 @@ class TestRunning:
         assert snapshot["input_plan_content_hash"] is not None
         assert snapshot["input_lyrics_version_id"] is None
         assert snapshot["plan_version_id"] == str(other)  # the current pair at claim
-        assert run.prompt_version == "lyrics-v2"
+        assert run.prompt_version == "lyrics-v3"
         assert run.model_id == "model-a"
         text = str(snapshot)
         assert "BRIEF-WORDS" not in text  # the brief lives on the request only
@@ -562,6 +562,46 @@ class TestOutcomes:
             (1, 1),
         )
         assert "oh [no] no" not in str(run.error_detail)
+
+    async def test_a_suno_over_limit_lyrics_draft_is_redrafted_then_saved(
+        self, run_world: RunWorld
+    ) -> None:
+        actor = await run_world.add_actor()
+        track_id, _ = await _track(run_world, actor)
+        write = await run_world.submit(actor, track_id, request=LyricsRunRequest(language="en"))
+        oversized = make_lyrics_draft(
+            section_lines("s1", *["x" * 300] * 17),
+            section_lines("s2", FOUR),
+            section_lines("s4", FOUR),
+        )
+        await run_world.drive(FakeLlm(oversized, _good()))
+
+        run = await run_world.run(write.run.id)
+
+        assert (run.status, run.llm_calls) == ("succeeded", 2)
+        assert len([v for v in await run_world.versions(track_id) if v.kind == "lyrics"]) == 1
+
+    async def test_three_over_limit_lyrics_revisions_fail_and_refund(
+        self, run_world: RunWorld
+    ) -> None:
+        actor = await run_world.add_actor()
+        track_id, _ = await _track(run_world, actor)
+        write = await run_world.submit(actor, track_id, request=LyricsRunRequest(language="en"))
+        oversized = make_lyrics_draft(
+            section_lines("s1", *["x" * 300] * 17),
+            section_lines("s2", FOUR),
+            section_lines("s4", FOUR),
+        )
+        await run_world.drive(FakeLlm(oversized, oversized, oversized, oversized))
+
+        run = await run_world.run(write.run.id)
+
+        assert (run.status, run.error_code, run.llm_calls) == ("failed", "lyrics_invalid", 4)
+        assert run.error_detail == {
+            "issues": [{"path": "sections", "code": "suno_lyrics_over_limit"}]
+        }
+        assert [v for v in await run_world.versions(track_id) if v.kind == "lyrics"] == []
+        assert await run_world.refunds_and_debits(actor) == (1, 1)
 
     async def test_lyrics_with_a_nul_fail_as_lyrics_invalid_and_refund(
         self, run_world: RunWorld

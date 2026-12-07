@@ -31,7 +31,7 @@ from src.integrations.suno.errors import (
     SunoVoiceNotFound,
 )
 from src.integrations.suno.http_client import HttpSunoClient
-from src.integrations.suno.port import SunoCreateBody
+from src.integrations.suno.port import SunoCreateBody, SunoCreateControls
 from src.integrations.suno.stream import SunoStreamFetcher
 from src.integrations.suno.transport import build_suno_http_client
 
@@ -134,6 +134,35 @@ async def test_every_unset_field_is_left_out_of_the_body() -> None:
     await suno.client.create_song(_TOKEN, SunoCreateBody(instrumental=True), idempotency_key=_KEY)
 
     assert json.loads(suno.requests[0].content) == {"instrumental": True}
+
+
+async def test_controls_are_sent_in_a_fixed_order_and_empty_controls_are_omitted() -> None:
+    suno = _json(fixture("creation"))
+
+    await suno.client.create_song(
+        _TOKEN,
+        SunoCreateBody(
+            instrumental=False,
+            controls=SunoCreateControls(style_influence=0.89, weirdness=0.63, variety=2),
+        ),
+        idempotency_key=_KEY,
+    )
+    await suno.client.create_song(
+        _TOKEN,
+        SunoCreateBody(instrumental=False, controls=SunoCreateControls()),
+        idempotency_key=f"{_KEY}-empty",
+    )
+
+    assert json.loads(suno.requests[0].content) == {
+        "instrumental": False,
+        "controls": {"style_influence": 0.89, "weirdness": 0.63, "variety": 2},
+    }
+    assert list(json.loads(suno.requests[0].content)["controls"]) == [
+        "style_influence",
+        "weirdness",
+        "variety",
+    ]
+    assert json.loads(suno.requests[1].content) == {"instrumental": False}
 
 
 async def test_a_retry_with_the_same_body_sends_byte_identical_input() -> None:
@@ -266,6 +295,20 @@ async def test_each_refused_creation_maps_by_status_and_machine_fields(
     text = json.dumps(logs, default=str) + str(caught.value) + repr(caught.value)
     for private in _PRIVATE:
         assert private not in text, private
+
+
+async def test_advanced_controls_plan_refusal_maps_to_feature_not_on_plan() -> None:
+    suno = _json({"code": "feature_not_on_plan"}, status=403)
+
+    with pytest.raises(SunoFeatureNotOnPlan):
+        await suno.client.create_song(
+            _TOKEN,
+            SunoCreateBody(
+                instrumental=False,
+                controls=SunoCreateControls(weirdness=0.63),
+            ),
+            idempotency_key=_KEY,
+        )
 
 
 async def test_a_404_with_a_voice_in_the_request_is_an_unknown_voice() -> None:

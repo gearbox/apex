@@ -5,9 +5,11 @@ from __future__ import annotations
 import unicodedata
 from uuid import UUID
 
+import msgspec
 import pytest
 
 from src.core.enums import StudioDocumentKind as D
+from src.studio.documents import SunoControls, SunoPlanOptions
 from src.studio.validation import content_hash, normalize_lyrics, normalize_plan, to_content
 from tests.studio_support import make_lyrics, make_plan, make_section
 
@@ -65,3 +67,48 @@ def test_stored_content_is_json_builtins() -> None:
     content = to_content(normalize_plan(make_plan(section)))
     assert content["sections"][0]["id"] == str(section.id)  # type: ignore[index]
     assert content["sections"][0]["kind"] == "verse"  # type: ignore[index]
+
+
+def test_suno_controls_are_rounded_before_the_plan_is_hashed() -> None:
+    base = make_plan(title="Suno")
+    precise = normalize_plan(
+        msgspec.structs.replace(
+            base,
+            suno=SunoPlanOptions(controls=SunoControls(weirdness=0.6300000001)),
+        )
+    )
+    rounded = normalize_plan(
+        msgspec.structs.replace(base, suno=SunoPlanOptions(controls=SunoControls(weirdness=0.63)))
+    )
+    assert precise.suno is not None
+    assert precise.suno.controls.weirdness == 0.63
+    assert content_hash(D.PLAN, None, precise) == content_hash(D.PLAN, None, rounded)
+
+
+def test_negative_zero_and_zero_suno_controls_hash_identically() -> None:
+    base = make_plan(title="Suno")
+    negative_zero = normalize_plan(
+        msgspec.structs.replace(
+            base,
+            suno=SunoPlanOptions(controls=SunoControls(weirdness=-0.0)),
+        )
+    )
+    zero = normalize_plan(
+        msgspec.structs.replace(
+            base,
+            suno=SunoPlanOptions(controls=SunoControls(weirdness=0.0)),
+        )
+    )
+
+    assert negative_zero.suno is not None
+    assert negative_zero.suno.controls.weirdness == 0.0
+    assert repr(negative_zero.suno.controls.weirdness) == "0.0"
+    assert content_hash(D.PLAN, None, negative_zero) == content_hash(D.PLAN, None, zero)
+
+
+def test_an_all_empty_suno_block_normalizes_to_null() -> None:
+    base = make_plan(title="Suno")
+    normalized = normalize_plan(
+        msgspec.structs.replace(base, suno=SunoPlanOptions(controls=SunoControls()))
+    )
+    assert normalized.suno is None

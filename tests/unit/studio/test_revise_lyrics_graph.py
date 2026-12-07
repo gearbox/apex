@@ -212,6 +212,21 @@ async def test_the_users_own_long_line_is_never_checked_only_the_changed_ones() 
     assert llm.call_count == 1
 
 
+async def test_revising_lyrics_already_over_sunos_box_does_not_fail_the_run() -> None:
+    already_long = doc((S1, ["x" * 300] * 17), (S2, [FOUR]), (S4, [FOUR]))
+    llm = FakeLlm(make_lyrics_revision(lines=[make_line_patch("s1", 1, "fresh line")]))
+
+    run = await _run(
+        llm,
+        _targets(lines=((S1, 0),)),
+        lyrics=already_long,
+        line_syllables=None,
+    )
+
+    assert isinstance(run.outcome, LyricsReady)
+    assert llm.call_count == 1
+
+
 async def test_an_avoid_word_in_an_untouched_line_is_not_flagged_either() -> None:
     lyrics = doc((S1, ["oh baby baby", FOUR]))
     llm = FakeLlm(make_lyrics_revision(lines=[make_line_patch("s1", 2, FOUR)]))
