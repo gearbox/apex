@@ -96,6 +96,9 @@ from src.api.services.session_termination import (
 )
 from src.api.services.sse_ticket import SSETicketService
 from src.api.services.storage import R2StorageService, R2StorageSettings, StorageError
+from src.api.services.studio_takes.events import StudioTakeEvents
+from src.api.services.studio_takes.request import StudioTakeService
+from src.api.services.studio_takes.submitter import StudioTakeSubmitter
 from src.api.services.suno_analysis import SunoAnalysisImportService
 from src.api.services.suno_generation.keep import SunoSongKeepService
 from src.api.services.suno_generation.processor import SunoGenerationProcessor
@@ -160,6 +163,7 @@ from src.workers.payment_currency_sync import PaymentCurrencySyncWorker
 from src.workers.push_dispatcher import PushDispatcher
 from src.workers.studio_chat import StudioChatSweepWorker
 from src.workers.studio_run import StudioRunWorker
+from src.workers.studio_take import StudioTakeWorker
 from src.workers.suno_generation import SunoGenerationWorker
 from src.workers.telegram_dispatcher import TelegramDispatcher
 from src.workers.telegram_link_poller import TelegramLinkPoller
@@ -232,6 +236,7 @@ class ServiceContainer:
     studio_chat_sweep_worker: StudioChatSweepWorker | None = None
     # Suno generation (only when generation is served, and workers run here)
     suno_generation_worker: SunoGenerationWorker | None = None
+    studio_take_worker: StudioTakeWorker | None = None
     content_retention_worker: ContentRetentionWorker | None = None
     media_ingestor: MediaIngestService | None = None
     provider_video_ingestor: MediaIngestService | None = None
@@ -858,6 +863,30 @@ def get_studio_storyboard_service(session: AsyncSession) -> StoryboardService:
     return StoryboardService(session)
 
 
+def get_studio_take_service(
+    session: AsyncSession,
+    settings: Settings,
+    pricing_service: PricingService,
+    library_service: LibraryService,
+    content_proxy: ContentProxyService,
+) -> StudioTakeService:
+    """Provide the shot take request side per-request (it queues; it never calls the provider).
+
+    The hold service, the library's delete and the request share the one session, so a pick and
+    its hold are written in one transaction.
+    """
+    return StudioTakeService(
+        session,
+        pricing=pricing_service,
+        billing=get_billing_service(),
+        holds=AssetHoldService(session, retention_days=settings.retention_days),
+        library=library_service,
+        content_proxy=content_proxy,
+        settings=settings,
+        events=StudioTakeEvents(_services.event_bus),
+    )
+
+
 def get_suno_analysis_import_service(session: AsyncSession) -> SunoAnalysisImportService:
     stack = suno_wiring.get_suno_stack()
     return SunoAnalysisImportService(session, accounts=stack.accounts, suno=stack.client)
@@ -1257,6 +1286,30 @@ async def _start_suno_generation_worker(
     )
     await worker.start()
     logger.info("suno_generation_worker.started")
+    return worker
+
+
+async def _start_studio_take_worker(
+    settings: Settings, generation: GenerationService, *, redis_enabled: bool
+) -> StudioTakeWorker:
+    """Build and start the worker that sends queued studio shot takes through the generation path."""
+    from src.core.redis import get_operational_redis_client
+
+    if _services.db_manager is None:
+        raise RuntimeError("the studio take worker needs the database")
+    worker = StudioTakeWorker(
+        submitter=StudioTakeSubmitter(
+            sessions=_services.db_manager.session_factory,
+            generation=generation,
+            events=StudioTakeEvents(_services.event_bus),
+            settings=settings,
+        ),
+        interval_seconds=settings.studio_take_submit_interval_seconds,
+        redis_enabled=redis_enabled,
+        redis_client_factory=get_operational_redis_client,
+    )
+    await worker.start()
+    logger.info("studio_take_worker.started")
     return worker
 
 
@@ -2034,6 +2087,14 @@ async def init_services(settings: Settings) -> JWTService:
             settings, redis_enabled=redis_enabled
         )
 
+    # Studio shot takes: a render request only queues, so this worker is what sends them to Wan
+    # through the ordinary generation path (S4b-5). Without the Wan provider the generation path
+    # refuses every take at once (model_not_allowed): a clear, fast failure, not a silent wait.
+    if settings.studio_enabled and workers_enabled and settings.studio_take_worker_in_process:
+        _services.studio_take_worker = await _start_studio_take_worker(
+            settings, _services.generation_service, redis_enabled=redis_enabled
+        )
+
     # Initialize Web Push (requires VAPID keys + Redis — see Settings.push_enabled)
     if settings.push_enabled:
         if settings.vapid_private_key is None or settings.vapid_subject is None:
@@ -2228,6 +2289,7 @@ async def init_services(settings: Settings) -> JWTService:
             _services.token_cleanup_worker,
             _services.studio_run_worker,
             _services.suno_generation_worker,
+            _services.studio_take_worker,
             _services.content_retention_worker,
             _services.aisha_job_poller,
             _services.gpu_provisioning_worker,
@@ -2305,6 +2367,10 @@ async def shutdown_services() -> None:
     # Finishes its tick (or leaves its rows to their leases) before the Suno stack and pool close.
     if _services.suno_generation_worker is not None:
         await _services.suno_generation_worker.stop()
+
+    # Finishes its tick (or leaves its takes to their leases) before the pool closes.
+    if _services.studio_take_worker is not None:
+        await _services.studio_take_worker.stop()
 
     # In-flight chat replies are failed and refunded (server_shutdown) while the pool and the HTTP
     # client are still open; then the sweep worker stops.
@@ -2463,6 +2529,7 @@ dependencies = {
     "studio_cast_service": Provide(get_studio_cast_service, sync_to_thread=False),
     "studio_track_audio_service": Provide(get_studio_track_audio_service, sync_to_thread=False),
     "studio_storyboard_service": Provide(get_studio_storyboard_service, sync_to_thread=False),
+    "studio_take_service": Provide(get_studio_take_service, sync_to_thread=False),
     "suno_analysis_import_service": Provide(get_suno_analysis_import_service, sync_to_thread=False),
     "studio_timeline_service": Provide(get_studio_timeline_service, sync_to_thread=False),
     "studio_memory_service": Provide(get_studio_memory_service, sync_to_thread=False),

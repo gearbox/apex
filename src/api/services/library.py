@@ -48,7 +48,6 @@ from src.api.services.media_ingest.audio import DETAIL_BUCKET_MS, MAX_DETAIL_BUC
 from src.core.enums import (
     AssetDeleteOutcome,
     GenerationType,
-    JobStatus,
     LibraryBadge,
     LibraryGroupSourceType,
     LibrarySort,
@@ -62,7 +61,12 @@ from src.db.models.library import HOLD_ASSET_FKS
 from src.db.models.storage import GenerationOutput, UserImage
 from src.db.repositories.generation_job_source import GenerationJobSourceRepository
 from src.db.repositories.job import JobRepository
-from src.db.repositories.library import UNSET_UPDATE, LibraryRepository, _UnsetUpdate
+from src.db.repositories.library import (
+    UNSET_UPDATE,
+    LibraryRepository,
+    _UnsetUpdate,
+    is_library_visible,
+)
 from src.db.repositories.library_audio import LibraryAudioProfileRepository
 from src.db.repositories.library_hold import LibraryHoldRepository
 from src.db.repositories.library_project import LibraryProjectRepository
@@ -1658,24 +1662,17 @@ class LibraryService:
     ) -> GenerationJob | None:
         """Resolve ``output``'s owning job iff it's visible; else None.
 
-        Visible means: present, same-product, completed, and not
-        soft-deleted — the exact predicate the list/detail UNION applies
-        (``GenerationJob.status == COMPLETED AND is_deleted == False``, see
-        ``LibraryRepository._build_output_branch``). Lineage must not
-        surface an output the list path would hide, whether as the focus
-        node or as an ancestor/descendant.
+        Visible means: present, same product, and :func:`is_library_visible` (completed, not
+        soft-deleted, not hidden), the Python twin of the listing's ``library_visible_job``.
+        Lineage must not surface an output the listing would hide, whether as the focus node or as
+        an ancestor; a hidden ancestor ends the walk like a deleted one.
 
         Returns the job itself (not just a bool) so callers already walking
         the ancestor chain can reuse it for parent-column resolution
         instead of fetching it again on the next step.
         """
         job = await job_repo.get(output.job_id, user_id=user_id)
-        if (
-            job is None
-            or job.product_id != product_id
-            or job.status != JobStatus.COMPLETED
-            or job.is_deleted
-        ):
+        if job is None or job.product_id != product_id or not is_library_visible(job):
             return None
         return job
 
@@ -1689,9 +1686,9 @@ class LibraryService:
         """Typed, owner+product-scoped fetch of the lineage focus asset.
 
         For an OUTPUT ref, the owning job must also be visible (completed,
-        not soft-deleted) — an invisible focus returns None here, which the
-        caller turns into an identical 404 to a missing asset (no leak of
-        *why*). The UPLOAD branch is unchanged: uploads have no owning job.
+        not soft-deleted, not hidden) — an invisible focus returns None here,
+        which the caller turns into an identical 404 to a missing asset (no
+        leak of *why*). The UPLOAD branch is unchanged: uploads have no owning job.
         """
         if ref.source == LibraryAssetSource.UPLOAD:
             image = await UserImageRepository(session).get(ref.asset_id, user_id=user_id)
@@ -1723,8 +1720,8 @@ class LibraryService:
 
         Every fetch is owner+product scoped. Stops on: no parent column
         set, parent row missing (SET NULL raced), a resolved output ancestor
-        whose owning job isn't visible (not completed / soft-deleted — a
-        natural graph boundary, not truncation, matching the list/detail
+        whose owning job isn't visible (not completed / soft-deleted / hidden — a
+        natural graph boundary, not truncation, matching the listing's
         hide rule), a cycle (impossible by construction today, cheap
         insurance forever), or the depth cap — only the depth cap sets
         ``truncated=True``. Deliberately an iterative per-table walk, not a

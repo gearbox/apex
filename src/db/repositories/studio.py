@@ -1335,17 +1335,33 @@ class StudioRunRepository:
         return result.first() is not None
 
     async def active_run_uses_audio(self, track_id: UUID, audio_id: UUID) -> bool:
-        return await self._active_storyboard_input(track_id, "audio_version_id", audio_id)
+        """A director run (its audio) or a shot-prompt run (the audio of its storyboard)."""
+        return await self._active_storyboard_input(
+            track_id,
+            "audio_version_id",
+            audio_id,
+            kinds=(StudioRunKind.STORYBOARD, StudioRunKind.SHOT_PROMPT),
+        )
+
+    async def active_run_uses_storyboard(self, track_id: UUID, storyboard_id: UUID) -> bool:
+        """A shot-prompt run reads the storyboard: deleting it would lose the paid rewrite."""
+        return await self._active_storyboard_input(
+            track_id, "storyboard_id", storyboard_id, kinds=(StudioRunKind.SHOT_PROMPT,)
+        )
 
     async def active_run_uses_timeline(self, track_id: UUID, timeline_id: UUID) -> bool:
-        return await self._active_storyboard_input(track_id, "timeline_id", timeline_id)
+        return await self._active_storyboard_input(
+            track_id, "timeline_id", timeline_id, kinds=(StudioRunKind.STORYBOARD,)
+        )
 
-    async def _active_storyboard_input(self, track_id: UUID, key: str, value: UUID) -> bool:
+    async def _active_storyboard_input(
+        self, track_id: UUID, key: str, value: UUID, *, kinds: Sequence[StudioRunKind]
+    ) -> bool:
         return (
             await self._session.scalar(
                 select(StudioRun.id).where(
                     StudioRun.track_id == track_id,
-                    StudioRun.kind == StudioRunKind.STORYBOARD.value,
+                    StudioRun.kind.in_([kind.value for kind in kinds]),
                     StudioRun.status.in_([status.value for status in StudioRunStatus.active()]),
                     StudioRun.inputs[key].astext == str(value),
                 )
@@ -1440,6 +1456,7 @@ class StudioRunRepository:
         completion_tokens: int,
         result_lyrics_version_id: UUID | None,
         result_storyboard_id: UUID | None = None,
+        result_text: str | None = None,
     ) -> StudioRun | None:
         """``running → succeeded``; a plan run sets the plan result, the others the lyrics one.
 
@@ -1455,6 +1472,7 @@ class StudioRunRepository:
                 result_plan_version_id=result_plan_version_id,
                 result_lyrics_version_id=result_lyrics_version_id,
                 result_storyboard_id=result_storyboard_id,
+                result_text=result_text,
                 warnings=[dict(w) for w in warnings],
                 llm_calls=llm_calls,
                 prompt_tokens=prompt_tokens,

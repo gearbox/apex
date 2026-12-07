@@ -14,6 +14,7 @@ from src.db.repositories.studio import (
     StudioTrackRepository,
 )
 from src.db.repositories.studio_suno import StudioSunoRepository
+from src.db.repositories.studio_takes import StudioShotPickRepository, StudioTakeRepository
 from src.db.repositories.studio_track_audio import StudioTrackAudioRepository
 from src.studio.constraints import collect_text_issues
 from src.studio.errors import (
@@ -22,6 +23,7 @@ from src.studio.errors import (
     StudioDocumentInvalid,
     StudioNotFound,
     SunoGenerationInProgress,
+    TakesInProgress,
     TrackLimitReached,
     TrackOrderMismatch,
 )
@@ -226,6 +228,7 @@ class TrackService:
             StudioNotFound: No such track for the caller.
             RunInProgress: The track has a queued or running run.
             SunoGenerationInProgress: The track has a queued or submitted Suno generation.
+            TakesInProgress: A take of one of its audio versions is queued or still rendering.
         """
         # Lock order is always profile -> track, so a delete cannot interleave with a reorder.
         track = await self._tracks.get(track_id, user_id=user_id, product_id=product_id)
@@ -243,8 +246,18 @@ class TrackService:
         # submit needs this track's lock too, and the worker only moves active rows on.
         if await self._generations.has_active_for_track(track_id):
             raise SunoGenerationInProgress
+        # A cascade would remove takes that are queued or still rendering - paid work (S4b-13).
+        # A render needs this track's lock too (through its audio version), so none can be
+        # queued after this check.
+        if await StudioTakeRepository(self._session).has_in_flight_for_track(track_id):
+            raise TakesInProgress
         # Taken under the track lock, which every attach needs too: no hold can appear after this.
-        hold_ids = await self._audio.hold_ids_of_track(track_id)
+        # The shot picks hold their takes' files; the cascade removes the picks and runs no
+        # Python, so their holds are released here, with the audio versions' own.
+        hold_ids = [
+            *await self._audio.hold_ids_of_track(track_id),
+            *await StudioShotPickRepository(self._session).hold_ids_of_track(track_id),
+        ]
         await self._tracks.delete(track_id, user_id=user_id, product_id=product_id)
         await self._holds.release(hold_ids)
         logger.info(

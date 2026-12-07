@@ -17,7 +17,7 @@ from src.api.schemas.studio_storyboards import StoryboardOut, StoryboardSummaryO
 from src.core.enums import StudioDocumentKind, StudioStoryboardOrigin
 from src.db.integrity import violated_constraint
 from src.db.models.studio import STORYBOARD_PARENT_FK, TRACK_AUDIO_CURRENT_STORYBOARD_FK
-from src.db.repositories.studio import StudioDocumentVersionRepository
+from src.db.repositories.studio import StudioDocumentVersionRepository, StudioRunRepository
 from src.db.repositories.studio_cast import StudioCastLookRepository, StudioCastMemberRepository
 from src.db.repositories.studio_storyboard import StudioStoryboardRepository
 from src.db.repositories.studio_timeline import StudioAudioTimelineRepository
@@ -27,6 +27,7 @@ from src.studio.errors import (
     AudioVersionNotFound,
     InvalidCursor,
     StoryboardHasChildren,
+    StoryboardInUseByRun,
     StoryboardIsCurrent,
     StoryboardLimitReached,
     StoryboardNotFound,
@@ -295,6 +296,12 @@ class StoryboardService:
         except AudioVersionNotFound as exc:
             raise StoryboardNotFound from exc
         await self._get(storyboard_id, user_id, product_id)
+        # P2a-41: a run that reads this storyboard may not lose it. A shot-prompt run is submitted
+        # under the track lock this request holds too, so none can start between check and delete.
+        if await StudioRunRepository(self._session).active_run_uses_storyboard(
+            audio.track_id, storyboard_id
+        ):
+            raise StoryboardInUseByRun
         if audio.current_storyboard_id == storyboard_id:
             raise StoryboardIsCurrent
         if await self._storyboards.has_children(audio.id, storyboard_id):

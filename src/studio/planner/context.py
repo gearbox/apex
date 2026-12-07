@@ -21,7 +21,12 @@ from uuid import UUID
 from msgspec import Struct
 
 from src.core.enums import StudioSectionKind
-from src.studio.director.context import AnalysisSummary, CastSnapshot, DirectorSnapshot
+from src.studio.director.context import (
+    AnalysisSummary,
+    CastSnapshot,
+    DirectorSnapshot,
+    ShotPromptSnapshot,
+)
 from src.studio.director.cuts import CutPoint
 
 __all__ = [
@@ -119,6 +124,7 @@ class RunContextSnapshot(Struct, frozen=True, kw_only=True):
     analysis: AnalysisSummary | None = None
     cuts: tuple[CutPoint, ...] = ()
     director: DirectorSnapshot | None = None
+    shot_prompt: ShotPromptSnapshot | None = None
 
 
 @dataclass(frozen=True, slots=True)

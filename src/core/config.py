@@ -1061,6 +1061,7 @@ class Settings(BaseSettings):
             StudioRunKind.LYRICS: 1,
             StudioRunKind.REVISE_LYRICS: 1,
             StudioRunKind.STORYBOARD: 1,
+            StudioRunKind.SHOT_PROMPT: 1,
         },
         description=(
             "Tokens charged per run kind (env STUDIO_RUN_PRICES, a JSON object). Reserved when the "
@@ -1093,6 +1094,69 @@ class Settings(BaseSettings):
         description=(
             "Start the studio run worker in-process. Set false only when another process runs it; "
             "without any worker, runs stay queued (and can be cancelled)."
+        ),
+    )
+
+    # Studio shot takes (S4b): video takes of storyboard shots, sent to Wan by a worker that is
+    # not the request. They spend Wan tokens through the ordinary generation path.
+    studio_takes_in_flight_per_user: int = Field(
+        default=3,
+        ge=1,
+        le=20,
+        description=(
+            "Takes one user may have being rendered at the same time (env "
+            "STUDIO_TAKES_IN_FLIGHT_PER_USER): the submitter sends no more while this many of "
+            "their jobs are queued or running. FIFO per user."
+        ),
+    )
+    studio_takes_queued_per_user: int = Field(
+        default=60,
+        ge=1,
+        le=1000,
+        description=(
+            "Takes one user may have queued or in flight (env STUDIO_TAKES_QUEUED_PER_USER); a "
+            "render request that would pass it is 409 takes_queue_full."
+        ),
+    )
+    studio_takes_per_shot: int = Field(
+        default=20,
+        ge=1,
+        le=200,
+        description=(
+            "Takes one audio version keeps per shot (env STUDIO_TAKES_PER_SHOT); delete some to "
+            "render more (409 shot_take_limit)."
+        ),
+    )
+    studio_take_submit_interval_seconds: int = Field(
+        default=3, ge=1, le=60, description="Seconds between submitter ticks."
+    )
+    studio_take_submit_batch: int = Field(
+        default=10, ge=1, le=100, description="Takes the submitter claims per tick."
+    )
+    studio_take_worker_in_process: bool = Field(
+        default=True,
+        description=(
+            "Start the take submitter in the API process (env STUDIO_TAKE_WORKER_IN_PROCESS). "
+            "Set false only when a standalone worker (python -m src.workers.studio_take) runs: "
+            "nothing else sends takes, and without it they stay queued."
+        ),
+    )
+    studio_take_queue_deadline_seconds: int = Field(
+        default=3600,
+        ge=60,
+        le=86_400,
+        description=(
+            "A take still queued this long after the request fails submit_timeout (it was never "
+            "sent, so nothing is charged)."
+        ),
+    )
+    studio_take_lease_seconds: int = Field(
+        default=120,
+        ge=30,
+        le=900,
+        description=(
+            "How long a claimed take is the claimer's alone. It outlives one submit (the upstream "
+            "call included); a claimer that dies leaves the take to be claimed again after it."
         ),
     )
 
@@ -2525,8 +2589,9 @@ class Settings(BaseSettings):
         never an environment value (the API key itself is looked up when the registry is built,
         see ``src/llm/registry.py``).
         """
-        # Existing deployments can supply a prices map from before Storyboard was added.
+        # Existing deployments can supply a prices map from before Storyboard / ShotPrompt existed.
         self.studio_run_prices.setdefault(StudioRunKind.STORYBOARD, 1)
+        self.studio_run_prices.setdefault(StudioRunKind.SHOT_PROMPT, 1)
         if missing_prices := set(StudioRunKind) - self.studio_run_prices.keys():
             raise ValueError(
                 "studio_run_prices must price every run kind (missing: "

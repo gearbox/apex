@@ -57,6 +57,7 @@ class EventType(StrEnum):
     STUDIO_CHAT_MESSAGE_UPDATED = "studio.chat.message.updated"
     STUDIO_MEMORY_DRAFT_UPDATED = "studio.memory_draft.updated"
     STUDIO_SUNO_GENERATION_UPDATED = "studio.suno_generation.updated"
+    STUDIO_TAKE_UPDATED = "studio.take.updated"
 
 
 # --- Payloads ---
@@ -151,6 +152,22 @@ class StudioRunUpdatedPayload(msgspec.Struct, kw_only=True):
     status: str
     stage: str | None
     revision: int
+    error_code: str | None = None
+
+
+class StudioTakeUpdatedPayload(msgspec.Struct, kw_only=True):
+    """Emitted after a take's own state changes: queued, submitted (its job exists) or failed.
+
+    What happens to the job afterwards (running, completed ...) is announced by the ordinary
+    ``job.status_changed`` frames of ``job_id``. Ids, a status and a code only - never the prompt.
+    Delivery is lossy: ``GET /v1/studio/storyboards/{id}/shots`` is the fallback.
+    """
+
+    take_id: UUID
+    audio_version_id: UUID
+    shot_id: UUID
+    status: str
+    job_id: UUID | None = None
     error_code: str | None = None
 
 

@@ -22,6 +22,7 @@ from src.studio.run_requests import (
     PlanRunRequest,
     ReviseLyricsRunRequest,
     RunRequest,
+    ShotPromptRunRequest,
     StoryboardRunRequest,
 )
 
@@ -32,6 +33,7 @@ __all__ = [
     "RunOut",
     "RunRequest",
     "RunWarningOut",
+    "ShotPromptRunRequest",
     "StoryboardRunRequest",
 ]
 
@@ -60,6 +62,9 @@ class RunOut(msgspec.Struct, kw_only=True):
     result_plan_version_id: UUID | None
     result_lyrics_version_id: UUID | None
     result_storyboard_id: UUID | None
+    result_text: str | None
+    """The rewritten prompt of a succeeded ``shot_prompt`` run (<= 4,096 characters, the owner's
+    own text); ``null`` for every other kind and for a run that did not succeed."""
     cast_member_ids_used: list[UUID]
     warnings: list[RunWarningOut]
     memory_ids_used: list[UUID]

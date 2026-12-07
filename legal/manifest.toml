@@ -32,6 +32,10 @@ privacy = [
   { version = 2026-12-03, requires_reacceptance = false, sha256 = "371de2311878f93a6cc47bda018a094bfcc847ffe72ed56ec5c46be71e451ef3" },
   # Discloses the storyboard director and its text-only cast inputs.
   { version = 2026-12-04, requires_reacceptance = false, sha256 = "92626e5120ed660d36041328b822ec0772aa4f0611708f502b3b5e52d920225f" },
+  # Discloses shot takes: the shot prompt and the cast's reference images go to Alibaba Cloud
+  # Model Studio, and how long takes and picked takes are kept. synthara requires no acceptance,
+  # so none is forced.
+  { version = 2026-12-05, requires_reacceptance = false, sha256 = "10ad2c322710811634404a3af5bf77bf76d0e34598bb9b6f6983bd81d1d7cf4d" },
 ]
 sensitive_data_consent = [
   { version = 2026-09-25, requires_reacceptance = true, sha256 = "30f1d9e06c70891fdf5b57bff274116f1e7b57ee785830971f41d5bfdd48c864" },

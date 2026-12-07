@@ -1,7 +1,7 @@
-# Frontend Contract — Media Project Studio (S1-P1 / S1-P1b / S1-P2a / S1-P2b / S1-P2c / S1-P3 / S2a / S3a / Suno link / S2b: Studio Foundation, Suno import, Planner and lyrics runs, Artist memories, Artist chat, Cast, Track audio, Timelines, Suno link, Suno generation)
+# Frontend Contract — Media Project Studio (S1-P1 / S1-P1b / S1-P2a / S1-P2b / S1-P2c / S1-P3 / S2a / S3a / Suno link / S2b / S4a / S4b: Studio Foundation, Suno import, Planner and lyrics runs, Artist memories, Artist chat, Cast, Track audio, Timelines, Suno link, Suno generation, Storyboards, Shots and takes)
 
 > **Audience:** `gearbox/apex-frontend` (artists, studio projects, track editor, version history, Suno export and import).
-> **Backend source:** branches `feat/studio-foundation` (migration `055_studio_foundation`), `feat/studio-suno-import` (migration `056_studio_plan_schema_v2`, plan **schema v2**) `feat/studio-planner-runs` (migration `057_studio_runs`), `feat/studio-lyrics-runs` (migration `058_studio_run_inputs`), `feat/studio-artist-memories` (migration `059_studio_artist_memories`) and `feat/studio-artist-chat` (migration `060_studio_artist_chat`) and `feat/studio-cast` (migration `061_studio_cast_asset_holds`) and `feat/studio-track-audio` (migration `062_studio_track_audio`) and `feat/studio-timelines` (migration `063_studio_audio_timelines`) and `feat/studio-suno-link` (migration `064_suno_link`, §17) and `feat/studio-suno-generation` (migration `065_suno_generation`, §18).
+> **Backend source:** branches `feat/studio-foundation` (migration `055_studio_foundation`), `feat/studio-suno-import` (migration `056_studio_plan_schema_v2`, plan **schema v2**) `feat/studio-planner-runs` (migration `057_studio_runs`), `feat/studio-lyrics-runs` (migration `058_studio_run_inputs`), `feat/studio-artist-memories` (migration `059_studio_artist_memories`) and `feat/studio-artist-chat` (migration `060_studio_artist_chat`) and `feat/studio-cast` (migration `061_studio_cast_asset_holds`) and `feat/studio-track-audio` (migration `062_studio_track_audio`) and `feat/studio-timelines` (migration `063_studio_audio_timelines`) and `feat/studio-suno-link` (migration `064_suno_link`, §17) and `feat/studio-suno-generation` (migration `065_suno_generation`, §18), storyboards (migration `066_studio_storyboards`, §19) and `feat/studio-shot-takes` (migration `068_studio_shot_takes`, §20).
 > **Authority:** `gen:api` (OpenAPI `schema.json`) is authoritative for **types**. This document is authoritative for **semantics**: limits, normalization, error codes, idempotency, the "current pair" rules and what the Suno export does and does not contain.
 > **Scope of this phase:** artists, a studio profile on a library project, tracks, versioned Plan / Lyrics documents, a deterministic Suno export and its inverse, a deterministic Suno-text import (§10). and — behind a separate switch — LLM **planner runs** that draft a plan, write lyrics or revise them (§11), grounded in an artist's **memories** (§12) — and, behind its own switch, an **artist chat** (§13): "interview your artist", whose answers you can turn into new memories. and a **cast** (§14): people and characters with labelled reference images that the library keeps for as long as they are used. and **track audio** (§15): your own finished tracks, uploaded as audio files and attached to a track as numbered versions, and **timelines** (§16): where each section and lyric line happens in an audio version, with LRC / SRT lyric files; and, behind its own switch, the **Suno link** (§17): a user's own Suno account, whose songs import into tracks with their lyrics, style and Suno's word timing — and, behind one more switch, **Suno generation** (§18): songs made from a track's plan and lyrics on the user's own Suno credits. **No audio generation on Apex's own account and no fan channels** — those arrive in later phases and will extend, not break, this contract.
 
@@ -23,6 +23,7 @@
 - You can **time** an audio version (§16): mark when each plan section and, optionally, each lyric line happens, save it as immutable **timeline** versions, and export **LRC / SRT**. The server never invents a time. Free.
 - A user can **connect their own Suno account** (§17) and import a song from it into a track: its audio (`origin: "suno"`), its lyrics and style, and Suno's word timing as a timeline the user reviews before making it current. Free in Apex.
 - A user who also allows spending can **generate songs with Suno** (§18) from a track's plan and lyrics: two songs per request, listened to through Apex, and downloaded only when the user **keeps** one. Their Suno credits pay; free in Apex.
+- You can render **takes** of a storyboard's shots as Wan videos (§20): quote, confirm, queue; a worker sends them a few at a time. A take carries over between storyboard versions while its shot's picture is unchanged, and you **pick** one take per shot (a pick keeps its file). Takes are hidden from the Gallery unless you show one. The price is charged when each take is sent.
 - A plan has a track-level **`instrumental`** flag (independent of its sections and of the lyrics) and may have **no sections** at all (plan **schema v2**, §2.1).
 - Everything sits behind a feature flag: when studio is off for the product (or globally) **every** `/v1/studio/*` route answers `404`, even before authentication.
 
@@ -575,7 +576,7 @@ Other statuses: `404` (not your track, any product mismatch, studio off), `400` 
 
 ## 11. Planner runs
 
-A **run** is an asynchronous LLM job on a track. There are four kinds in the wire union on `kind`:
+A **run** is an asynchronous LLM job on a track. There are five kinds in the wire union on `kind`:
 
 | `kind` | What it does | Result |
 |---|---|---|
@@ -583,10 +584,11 @@ A **run** is an asynchronous LLM job on a track. There are four kinds in the wir
 | `lyrics` | the model writes lyrics for a plan version | a new **lyrics** version |
 | `revise_lyrics` | the model rewrites whole sections and/or single lines of existing lyrics, following an instruction | a new **lyrics** version |
 | `storyboard` | the director cuts a music video to an audio version and complete timeline (§19) | a new **storyboard** version |
+| `shot_prompt` | the model rewrites the video prompt of **one storyboard shot** for a take (§20) | **text**: `RunOut.result_text` (no version) |
 
-In every case the server validates what the model returns **exactly as it would validate a document typed by the user**, and saves it as an **ordinary version** (`origin: "llm"`, never made current).
+For the first four kinds the server validates what the model returns **exactly as it would validate a document typed by the user**, and saves it as an **ordinary version** (`origin: "llm"`, never made current). A `shot_prompt` run saves nothing but its text on the run itself, and does not hold the track (see its subsection).
 
-> **Privacy — tell the user.** What a run sends to the **configured LLM provider**: the track title, the project concept, the artist (name, persona, voice notes, style tags, things to avoid, aesthetic references) and the **artist memories the run uses** (title, date, salience, themes, imagery and body: §12); for `plan` the brief and a short summary of the track's current plan; for `lyrics` the **whole plan** (title, idea, tempo, tags, every section with its delivery, tags and notes), the optional brief and the avoid words; for `revise_lyrics` the plan, the **current lyrics**, the targets, the instruction and the avoid words. A `storyboard` run also sends audio timing and analysis summaries, the requested aspect ratio, and the selected cast's text fields (§19). Nothing else leaves the server; a run is never traced to any third-party observability service. The server never logs any of it.
+> **Privacy — tell the user.** What a run sends to the **configured LLM provider**: the track title, the project concept, the artist (name, persona, voice notes, style tags, things to avoid, aesthetic references) and the **artist memories the run uses** (title, date, salience, themes, imagery and body: §12); for `plan` the brief and a short summary of the track's current plan; for `lyrics` the **whole plan** (title, idea, tempo, tags, every section with its delivery, tags and notes), the optional brief and the avoid words; for `revise_lyrics` the plan, the **current lyrics**, the targets, the instruction and the avoid words. A `storyboard` run also sends audio timing and analysis summaries, the requested aspect ratio, and the selected cast's text fields (§19). A `shot_prompt` run sends the shot (its description, camera, the scene's setting, the storyboard's style), the shot's cast (names, appearance notes, the look's name), the lyric lines sung during the shot, the prompt it starts from and the optional instruction (§20). Nothing else leaves the server; a run is never traced to any third-party observability service. The server never logs any of it.
 
 ### Gating
 
@@ -619,7 +621,7 @@ Content-Type: application/json
 
 - `brief`: 1–4000 characters. It is NFC-normalized like every studio string, and the 4000 limit is re-checked **after** normalization (`422 document_invalid`, issue `brief` `too_long_after_normalization`; a blank brief is `empty_after_normalization`).
 - `memory_ids` (≤ 50) and `auto_fill` exist on **every** kind and mean the same everywhere; see "Artist memories in a run" below and §12.
-- Unknown fields are refused (`400`) in every kind. `kind` is the discriminant: `plan`, `lyrics`, `revise_lyrics` or `storyboard` (§19).
+- Unknown fields are refused (`400`) in every kind. `kind` is the discriminant: `plan`, `lyrics`, `revise_lyrics`, `storyboard` (§19) or `shot_prompt` (below). `shot_prompt` takes no `memory_ids` or `auto_fill`: it uses no artist memories.
 - The response is a **`RunOut`** (below) with `status: "queued"`, `revision: 1`. `202` means "accepted"; the work happens in the background.
 
 #### `kind: "lyrics"` — write lyrics for a plan
@@ -657,6 +659,25 @@ Content-Type: application/json
 - `targets` must name **something** (`422`, `targets` / `targets_required`), without repeats (`duplicate_target`) and without a line whose section is also a section target (`overlapping_targets`). Paths are `targets.sections[i]` / `targets.lines[i]`.
 - **Everything not targeted stays byte-identical** to the input lyrics. A section target **may** name a vocal section that has no lines yet: the revision writes it. A line target never changes the number of lines.
 - The revision starts from the **input lyrics' own plan** (`based_on_plan_version_id` of that lyrics version), which need not be the track's current plan. The language is the lyrics' own.
+
+#### `kind: "shot_prompt"` — rewrite one shot's video prompt
+
+```jsonc
+{ "kind": "shot_prompt",
+  "storyboard_id": "…",            // a storyboard version of THIS track
+  "shot_id": "…",                  // a shot of that storyboard
+  "instruction": "more rain",      // optional, ≤ 500 characters
+  "current_prompt": "…" }          // optional, 1–4096 characters: what the user has edited so far
+```
+
+The "AI" button of a take (§20). The model is shown the shot, its scene and the storyboard's style, the shot's cast (names, appearance, the look's name and the **image names** the template gives their references), the lyric lines sung during the shot, and the prompt to start from: `current_prompt` if the request carries one, else the server's template. It returns one video prompt of at most **1,200 characters**.
+
+- The result is **text**: a succeeded run has `result_text` set (and no `result_*_version_id`, no storyboard). **Nothing is saved and no take is queued**: the user reads it and sends it as the prompt of a take with `prompt_source: "ai"`.
+- **Image names survive.** Every `Image N` / `Image N–M` name of the starting prompt must appear, unchanged in meaning, in the result: the numbers tell the video model which reference picture is whom. The server checks that (dashes and spacing do not matter); a prompt that dropped one, is empty, is over the limit or holds U+0000 is sent back **once** with the issues. A second failure ends the run `failed` / `shot_prompt_invalid` (refunded); `error_detail` is `{ "issues": [{ "path": "prompt", "code": "image_marker_missing" | "too_long" | "empty_after_normalization" | "invalid_character" }] }` (or `{ "path": "", "code": "invalid_draft" }` when the model never produced a usable reply). At most **2** model calls.
+- A content-policy refusal is `content_policy_refused` (refunded), as for every kind.
+- **It does not hold the track.** A `shot_prompt` run does not count toward "one active run per track": it can run beside a planner or director run. Instead there is **one active `shot_prompt` run per shot of a storyboard** (a second for the same shot is `409 run_in_progress`); runs on different shots of one track run at the same time. It still counts toward the user's active-run limit and the hourly limit, and its price is `STUDIO_RUN_PRICES["shot_prompt"]` (default 1).
+- While such a run is active, its storyboard cannot be deleted (`409 storyboard_in_use_by_run`) nor its audio version (`409 audio_in_use_by_run`, §19), and its track cannot be deleted (`409 run_in_progress`).
+- Errors at submit: `404 storyboard_not_found` (unknown, another user's, or **another track's** storyboard), `404 shot_not_found` (the storyboard has no such shot). Nothing is charged for either.
 
 #### What a run works on is fixed when it is accepted
 
@@ -713,8 +734,9 @@ The same `Idempotency-Key` with the same body returns the **same run** with `200
 | `402` | `insufficient_balance` | the account cannot cover the price — nothing was written |
 | `404` | `not_found` | runs disabled, or the track is not yours |
 | `404` | `plan_version_not_found` / `lyrics_version_not_found` | the named input is not a version of this track and kind |
+| `404` | `storyboard_not_found` / `shot_not_found` | `shot_prompt`: the storyboard is not this track's, or has no such shot |
 | `409` | `plan_required` / `lyrics_required` | `lyrics` / `revise_lyrics` with nothing to work on |
-| `409` | `run_in_progress` | the track already has a `queued` or `running` run (**one active run per track**) |
+| `409` | `run_in_progress` | the track already has a `queued` or `running` run (**one active run per track**; a `shot_prompt` run is the exception: one per storyboard shot, and it does not hold the track) |
 | `409` | `run_limit_reached` | you already have 3 active runs (configurable) |
 | `409` | `idempotency_conflict` | see above |
 | `422` | `document_invalid` | the body is invalid after normalization, an input cannot be used (the table above), or a pinned memory cannot be used (the memories table above) — `detail.issues` |
@@ -726,7 +748,7 @@ The same `Idempotency-Key` with the same body returns the **same run** with `200
 
 ```jsonc
 { "id": "…", "track_id": "…",
-  "kind": "plan | lyrics | revise_lyrics",
+  "kind": "plan | lyrics | revise_lyrics | storyboard | shot_prompt",
   "status": "queued | running | succeeded | failed | cancelled",
   "stage": null,                      // running only: "context" | "drafting" | "validating" | "revising" | "saving"
   "revision": 1,                      // strictly increases with every status or stage change
@@ -734,6 +756,7 @@ The same `Idempotency-Key` with the same body returns the **same run** with `200
   "result_plan_version_id": null,     // set when a plan run succeeded
   "result_lyrics_version_id": null,   // set when a lyrics / revise_lyrics run succeeded
   "result_storyboard_id": null,       // set when a storyboard run succeeded
+  "result_text": null,                // set when a shot_prompt run succeeded: the rewritten prompt (≤ 4,096 characters; the owner's own text)
   "cast_member_ids_used": [],         // set from the director's cast snapshot at claim
   "warnings": [],                     // [{ "code", "path", "count" }] (path / count null when they do not apply)
   "memory_ids_used": [],              // artist memories the model was given, in prompt order — ids only
@@ -755,7 +778,7 @@ queued ──claim──▶ running ──▶ succeeded
 
 - A run is **terminal once**: `succeeded`, `failed` and `cancelled` never change again. `finished_at` is set exactly when the run is terminal.
 - `running` carries a `stage`: `context` (the worker froze what the model will be told) → `drafting` (first model call) → `validating` → `revising` ↔ `validating` (at most twice) → `saving`. Stages are informational; `status` is authoritative.
-- **Budget:** a `plan` run makes at most **3** model calls (the first draft and two revisions), a `lyrics` run at most **5** (the draft and three fix rounds), a `revise_lyrics` run at most **3** (the revision and two fix rounds). A reply that is not valid JSON for the schema, or that answers lines nobody asked about, is re-asked inside the same budget. A fix round asks the model for replacements of exactly the lines that were rejected, one for one — every accepted line is frozen — or, when something structural is wrong (a missing section), for the whole reply again. The whole run has a **180 s** deadline; a run whose worker died is failed `run_timeout` and refunded — it is never executed twice.
+- **Budget:** a `shot_prompt` run makes at most **2** model calls (the rewrite and one revision). A `plan` run makes at most **3** model calls (the first draft and two revisions), a `lyrics` run at most **5** (the draft and three fix rounds), a `revise_lyrics` run at most **3** (the revision and two fix rounds). A reply that is not valid JSON for the schema, or that answers lines nobody asked about, is re-asked inside the same budget. A fix round asks the model for replacements of exactly the lines that were rejected, one for one — every accepted line is frozen — or, when something structural is wrong (a missing section), for the whole reply again. The whole run has a **180 s** deadline; a run whose worker died is failed `run_timeout` and refunded — it is never executed twice.
 - **Cancel** works only while `queued`: `POST …/cancel` → `200` with `status: "cancelled"` and a full refund. A `running` or finished run answers `409 run_not_cancellable` (no free spend by start-and-cancel). Another user's run is `404`.
 
 #### `error_code` of a `failed` run
@@ -769,6 +792,7 @@ queued ──claim──▶ running ──▶ succeeded
 | `content_policy_refused` | the model declined the brief **or one of the artist memories it was given** under the product's content policy | `{ "memory_ids": ["…"] }` when the model named the memories that caused it, else `null` — see "A refusal names its memories" below |
 | `brief_unusable` | the model found the brief (or, for a revision, the instruction) too empty, unclear or contradictory to act on | — |
 | `plan_invalid` | after the allowed revisions the plan still failed validation | `{ "issues": [{ "path", "code" }] }` — the §4 vocabulary, with paths in the **plan document** |
+| `shot_prompt_invalid` | a `shot_prompt` rewrite still failed the server's checks (an `Image N` name dropped, empty, over 1,200 characters, a NUL) after its one revision | `{ "issues": [{ "path", "code" }] }` — see the kind's subsection |
 | `lyrics_invalid` | after the allowed rounds the lyrics still failed a **hard** check (a bracket in a line, a delivery that reads as a section header, a line over 300 characters, a section over 64 lines, a missing section ...). Soft misses never cause this | `{ "issues": [{ "path", "code" }] }` — paths in the **input plan's sections**: `sections[p]` or `sections[p].lines[j]`, `p` = the section's index in the plan, `j` = the 0-based line. No lyrics document was saved, so these are the only paths that mean something |
 | `run_timeout` | the 180 s deadline passed, or the worker died | — |
 | *any §4–§6 code* | the save step was refused, e.g. `version_limit_reached` | — |
@@ -1983,7 +2007,8 @@ takes `{storyboard_id}`, with `null` clearing selection. A summary has `id`, `au
 | `storyboard_is_current` | 409 | Clear or change the current storyboard before deleting it |
 | `storyboard_has_children` | 409 | Delete descendants first |
 | `timeline_has_storyboards` | 409 | The timeline is cited by storyboard versions. `detail.count` is their number |
-| `audio_in_use_by_run` / `timeline_in_use_by_run` | 409 | An active director run uses that audio or timeline |
+| `audio_in_use_by_run` / `timeline_in_use_by_run` | 409 | An active director run uses that audio or timeline; an active `shot_prompt` run (§11) also holds the audio of its storyboard |
+| `storyboard_in_use_by_run` | 409 | An active `shot_prompt` run (§11, §20) is rewriting a prompt for a shot of this storyboard |
 
 Deleting the audio version removes its timelines and storyboards together. Users edit shot
 timings directly in milliseconds.
@@ -2054,3 +2079,174 @@ looks (`422 document_invalid`).
 
 `storyboard_invalid`, `content_policy_refused` and `storyboard_limit_reached` are refunded run
 failures. The default price is one token.
+
+
+---
+
+## 20. Shots and takes
+
+A **take** is one video rendered from **one shot** of a storyboard (§19). The user renders takes of one shot, several, or every shot that has no usable take yet, **after confirming a price**, and then **picks one take per shot**. A later phase assembles the picks into the music video; this section stops at the picks.
+
+A take is an ordinary **Wan 3.0** video generation (the same billing, job and polling machinery as `POST /v1/generate`), built from the shot. The studio adds three things on top: a **queue** (a request never calls the video provider), **carry-over** between storyboard versions, and **picks** that keep a take's file.
+
+> **Privacy — tell the user.** A take sends the **prompt** and the **reference images of the shot's cast** to the video provider (Alibaba Cloud Model Studio), and nothing else about the project. An "AI" prompt (§11, `shot_prompt`) additionally sends the shot's text to the configured LLM provider. The server never logs a prompt.
+
+### Gating and requirements
+
+The studio gate of §1 (`404` while it is off); **no separate switch**. The video provider must be configured on the deployment: without it every take **fails at once** (`error_code: "model_not_allowed"`), never silently waiting. Mutations are legal-enforced like every studio mutation. Every route is scoped to the caller: another user's storyboard, audio version or take is `404`.
+
+### Vocabulary
+
+| Word | Meaning |
+|---|---|
+| **take** | one render of one shot; it belongs to an **audio version and a shot id**, not to a storyboard version |
+| **fingerprint** | `sha256` of what the storyboard says about the shot's **picture**: the storyboard's `style` and `aspect_ratio`, the scene's `setting`, the shot's `description`, `camera` and `cast` (member and look ids, in order). It leaves out the shot's **times**, the resolution, the prompt actually sent and the cast's reference images |
+| **usable** | for a shot of a storyboard version: the take has the shot's id **and** fingerprint, its job **completed** with an output that has **not expired**, and its clip is **at least as long** as the shot (`duration_s × 1000 ≥ end_ms − start_ms`) |
+| **stale** | the take's fingerprint differs from the storyboard's shot: it was rendered from an earlier wording of the shot |
+| **expired** | the take was sent but its video is gone (retention swept it, or its job was deleted) |
+| **pick** | the take chosen for a shot of an audio version; one per `(audio version, shot)` |
+
+**Carry-over.** Any storyboard version of the audio whose shot has the same id and fingerprint can use a take. Editing a shot's wording makes only **that** shot's takes stale; retiming a shot keeps a take that is still long enough and drops one that is not. Stale takes are still listed (marked `stale`), so nothing paid for disappears from view.
+
+### Endpoints
+
+| Method | Path | Success | Notes |
+|---|---|---|---|
+| `GET` | `/v1/studio/storyboards/{storyboard_id}/takes/quote` | `200` `TakeQuote` | `?scope=missing\|shots` (default `missing`), `?shot_ids=` (repeated or comma-separated; required for `shots`), `?resolution=480p\|720p\|1080p` (default `720p`). Read-only |
+| `POST` | `/v1/studio/storyboards/{storyboard_id}/takes` | `202` `{ takes }` · `200` replay | **`Idempotency-Key` required** (1–128 chars). Nothing is sent to the provider in this request |
+| `GET` | `/v1/studio/storyboards/{storyboard_id}/shots` | `200` `ShotsOut` | every shot with its takes and its pick |
+| `GET` | `/v1/studio/takes/{take_id}` | `200` `TakeDetailOut` | the only read that carries the **prompt** |
+| `PATCH` | `/v1/studio/takes/{take_id}` | `200` `TakeDetailOut` | `{ "in_library": bool }` |
+| `DELETE` | `/v1/studio/takes/{take_id}` | `204` | not while picked or in flight |
+| `PUT` | `/v1/studio/audio/{audio_id}/shots/{shot_id}/pick` | `200` `{ audio_version_id, shot_id, take_id }` | `{ "take_id": uuid \| null }`; `null` unpicks |
+
+### Quote, then render
+
+```http
+GET /v1/studio/storyboards/{id}/takes/quote?scope=missing&resolution=720p
+→ 200 { "resolution": "720p",
+        "takes": [ { "shot_id": "…", "mode": "r2v", "reference_count": 3, "duration_s": 4, "tokens": 17 }, … ],
+        "total_tokens": 61 }
+```
+
+`scope=missing` prices **every shot without a usable take that is completed or on its way**: a queued take, or one whose job is still working, with the shot's fingerprint, a long enough clip, **and the requested resolution or higher** covers it. A 720p take does not cover `missing` at 1080p, which is how a draft board is upgraded; a 1080p take does cover `missing` at 720p. A shot that only has **stale** takes counts as missing. A client showing a “render missing” count must use this quote's `takes.length` for the chosen resolution, not count `usable` flags. The price of a take is what the ordinary generation path charges for it (`billed_seconds = duration_s`, one input per reference, the resolution): a **confirmation, not a reservation**.
+
+```http
+POST /v1/studio/storyboards/{id}/takes
+Idempotency-Key: 6f1c…
+{ "scope": "missing" | "shots",
+  "shot_ids": ["…"],                  // 1–300, required for "shots", not allowed for "missing"
+  "resolution": "720p",               // 480p | 720p | 1080p
+  "prompts": { "<shot id>": "…" },    // optional; "shots" only; 1–4096 characters each
+  "prompt_sources": { "<shot id>": "edited" | "ai" },   // required for every entry of "prompts"
+  "expected_tokens": 61 }             // the quote's total_tokens
+```
+
+The server recomputes the price under the track and audio locks; a different total is **`409 quote_changed`** with `detail.total_tokens`: show the new price and ask again. It then checks that the balance covers it (**`402 insufficient_balance`**, the billing error's shape) and the limits below, and writes one **`queued` take per shot**, in document order. `202` means "queued"; a take is **charged when the worker sends it** (one reservation per take, by the ordinary path), not here. A request that selects nothing (`missing` and everything is covered) answers `202` with `takes: []`.
+
+- **Prompt.** A shot's prompt is the **server template** unless `prompts` carries one for it: `Style: …`, `Setting: …`, the shot's description, `Camera: …`, then one line per cast member (`Image 1–3 are Mira: <appearance>`, or `Mira: <appearance>` for a member without references). Empty parts are left out. The take stores the exact text sent and its `prompt_source` (`template`, `edited` or `ai`). A prompt over 4,096 characters **after normalization** is `422 shot_prompt_too_long`: it is never truncated.
+- **Mode.** A shot whose cast has references is **`r2v`** (reference-to-video) with up to **8** reference images; a shot without any is **`t2v`** (text only). Each cast member with references gets `⌊8 / k⌋` of the 8 slots, `k` being how many members have any, and the remainder goes to the earliest; a member takes the look's references when the shot names a look, else all of theirs, in their stored order. The prompt names them: `Image 1–3 are Mira; Image 4–5 are Jo`.
+- **Duration.** `ceil(shot length / 1 s)`, within the model's `2 … 30` s (a shot under 2 s renders 2 s; the assembly trims it).
+- **Cast.** Cast is never frozen into a storyboard. A shot that names a member or look that has been deleted is **`422 document_invalid`** with the issue `scenes[i].shots[j].cast[k].cast_member_id` / `cast_member_not_found` (or `.look_id` / `cast_look_not_found`): nothing is queued, nothing charged. A cast **reference** deleted after the take was queued fails the take (`reference_missing`) rather than sending other images than the prompt names.
+- **Idempotency.** The same key with the same body replays the same takes (`200`); the same key with another body is `409 idempotency_conflict`. One request makes at most one take per shot.
+
+**Limits.** At most `STUDIO_TAKES_QUEUED_PER_USER` (default **60**) takes queued or rendering per user (`409 takes_queue_full`, `detail.limit`) and at most `STUDIO_TAKES_PER_SHOT` (default **20**) per `(audio version, shot)` (`409 shot_take_limit`, `detail.limit`): delete some to render more.
+
+### A take's life
+
+```
+queued ──sent──▶ submitted ──(the job's own status)──▶ completed | failed | cancelled …
+   └──refused / overdue──▶ failed
+```
+
+A take owns **three** states: `queued` (nothing sent yet), `submitted` (its `job_id` exists) and `failed` (it failed **before** a job existed). After `submitted` the take's state is **the job's own status**, read through the join and never copied: `TakeOut.job_status` is the job's. (`job.status_changed` events of the job id keep arriving as for any generation.) The worker sends queued takes **oldest first, at most `STUDIO_TAKES_IN_FLIGHT_PER_USER` (default 3) at a time per user**.
+
+- **Throttled** (the model's rate limit, or the provider's): the take **stays queued** and is tried again after a growing backoff (15 s, doubling to 5 min). A take still queued after `STUDIO_TAKE_QUEUE_DEADLINE_SECONDS` (default 3,600) fails `submit_timeout`: it was never sent, so nothing is charged.
+- **Refused for good**: that take fails, the others are unaffected, and nothing is charged.
+- **Unexpected**: it is retried, and fails `internal_error` after five claims.
+
+| `error_code` of a `failed` take | Meaning |
+|---|---|
+| `insufficient_tokens` | the balance no longer covered it when it was sent |
+| `model_not_allowed` | the video model is not served (provider not configured, disabled, or not allowed for the product) |
+| `reference_missing` | a cast reference was deleted after the take was queued |
+| `submit_timeout` | waited in the queue past the deadline |
+| `invalid_request` | the provider or the generation checks refused the request |
+| `internal_error` | anything unexpected |
+
+### Reading shots
+
+`GET …/shots` returns every shot **in document order**:
+
+```jsonc
+{ "storyboard_id": "…",
+  "shots": [ {
+    "shot_id": "…", "fingerprint": "…", "duration_ms": 4000,
+    "takes": [ {                       // newest first; takes of an earlier wording too
+      "id": "…", "shot_id": "…",
+      "status": "queued | submitted | failed",
+      "job_status": null,              // the job's own status once sent, else null
+      "usable": true, "stale": false, "expired": false,
+      "mode": "r2v", "duration_s": 4, "resolution": "720p",
+      "prompt_source": "template | edited | ai",
+      "in_library": false,
+      "output": { "id": "…", "content_url": "/v1/content/outputs/…" },   // null until it has a video
+      "error_code": null, "created_at": "…" } ],
+    "pick": { "take_id": "…", "usable": true } } ] }   // null without a pick
+```
+
+`usable` and `stale` are **against this storyboard version**; `usable` does not depend on resolution; read the take's `resolution` to compare. `pick.usable` says whether the picked take fits this version's shot (a pick is per shot and may name a take that no longer fits a later storyboard: the assembly checks the storyboard it assembles). `output.content_url` is the content proxy URL of the owner's own cookie. The list carries no prompt.
+
+### Picks
+
+`PUT …/audio/{audio_id}/shots/{shot_id}/pick { "take_id": … }` picks a take for the shot.
+
+- The take must be **this audio's and this shot's** (`404 take_not_found`), **sent and completed** (`409 take_not_ready`) and **not expired** (`409 take_expired`). It need **not** be usable for any particular storyboard.
+- **A pick holds the take's file** against retention (a library hold, §14): the file is kept while it is picked. Re-picking moves the hold in one transaction (the old file is released, its retention clock restarts); `null` unpicks and releases. Unpicked takes follow the normal retention (7 days by default): an expired take shows `expired` and cannot be picked.
+- Deleting the audio version or the track removes its takes and picks and releases every pick's hold **in the same transaction**.
+
+### Showing a take in the library
+
+With `in_library: false`, a take is absent from `GET /v1/library` and its counts, returns `404` as a lineage focus, ends an ancestor walk when encountered as an ancestor, and is absent as a lineage descendant. A hidden ancestor ends the walk; lineage does not skip over it to show its parents. These rules apply to library browsing and lineage. Direct reads by a known ref or id remain available to the owner: asset detail (`GET /v1/library/assets/{ref}`), group detail (`GET /v1/library/groups/{job_id}`), the content URL (`output.content_url`), using the output as source media, `GET /v1/jobs/{id}`, and bulk metadata actions on a ref the client already holds. `PATCH /v1/studio/takes/{id} { "in_library": true }` restores all library and lineage visibility; `false` hides it again. It is `409 take_not_ready` before the take has a job.
+
+### Deleting
+
+- A take can be deleted unless it is **picked** (`409 take_is_picked`) or **in flight** — queued, or its job still working (`409 take_in_progress`). The video goes through the library's own delete (database first, then storage), and the take row with it; if something else holds the video (a hold of another feature), `409 asset_held` and nothing changes.
+- **An audio version or a track with a queued or rendering take cannot be deleted**: `409 takes_in_progress` (paid work never cascades away mid-flight). Once the jobs are finished, the delete goes through and removes the takes, picks and their holds.
+- A video whose take is deleted with its audio version is no longer reachable from the studio; it expires with normal retention.
+
+### Event: `studio.take.updated`
+
+Published on the user's SSE channel after a take's **own** state changes (queued, submitted, failed):
+
+```json
+{ "event_type": "studio.take.updated",
+  "payload": { "take_id": "…", "audio_version_id": "…", "shot_id": "…",
+               "status": "submitted", "job_id": "…", "error_code": null } }
+```
+
+Delivery is lossy: refetch `GET …/shots` on connect and when in doubt. What happens to the job afterwards arrives as the job's own `job.status_changed` frames (use `job_id`).
+
+### Errors
+
+| Status | `error` | When |
+|---|---|---|
+| `400` | `idempotency_key_required` / *(validation)* | header missing; malformed body, unknown field, bad `scope` or `resolution`, negative `expected_tokens` |
+| `402` | `insufficient_balance` | the balance does not cover the quote |
+| `404` | `storyboard_not_found` / `take_not_found` / `shot_not_found` / `audio_version_not_found` | unknown, or not yours |
+| `409` | `quote_changed` | the price changed since the quote; `detail.total_tokens` |
+| `409` | `takes_queue_full` / `shot_take_limit` | the limits above; `detail.limit` |
+| `409` | `idempotency_conflict` | the key was used for another request |
+| `409` | `take_not_ready` / `take_expired` | pick or show-in-library before the take is ready / after its video is gone |
+| `409` | `take_is_picked` / `take_in_progress` / `takes_in_progress` | deleting, see above |
+| `409` | `asset_held` | deleting a take whose video another feature holds |
+| `422` | `document_invalid` | the body does not fit together (`prompts`, `prompt_sources`, `shot_ids`), or a shot names deleted cast |
+| `422` | `shot_prompt_too_long` | a prompt over 4,096 characters after normalization |
+
+### Notes for the UI
+
+- Always **quote first**, show the total, and send the quote's `total_tokens` as `expected_tokens`; on `409 quote_changed` show the new price.
+- Takes are **hidden from the Gallery by default**; offer "Show in library" per take (`PATCH`).
+- An edited shot's old takes stay visible as **stale** — offer them, marked, rather than hiding paid work; "Render missing" re-renders only the shots whose picture changed.
+- A `queued` take with a growing wait is throttled, not stuck: show it as waiting. A `failed` take never charged the user.
+- The "AI" button submits a `shot_prompt` run (§11), shows `result_text` for the user to accept, and sends it as the take's prompt with `prompt_source: "ai"`.

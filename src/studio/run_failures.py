@@ -24,6 +24,7 @@ from src.studio.planner.outcome import (
     PlanReady,
     RunRefused,
     RunRejected,
+    ShotPromptReady,
     StoryboardReady,
 )
 
@@ -43,6 +44,7 @@ __all__ = [
     "ERR_LLM_UNAVAILABLE",
     "ERR_LYRICS_INVALID",
     "ERR_PLAN_INVALID",
+    "ERR_SHOT_PROMPT_INVALID",
     "ERR_STORYBOARD_INVALID",
     "ERR_TIMEOUT",
     "RunFailure",
@@ -57,6 +59,7 @@ ERR_LLM_INVALID: Final = "llm_output_invalid"
 ERR_CONTENT_POLICY: Final = "content_policy_refused"
 ERR_BRIEF_UNUSABLE: Final = "brief_unusable"
 ERR_STORYBOARD_INVALID: Final = "storyboard_invalid"
+ERR_SHOT_PROMPT_INVALID: Final = "shot_prompt_invalid"
 ERR_PLAN_INVALID: Final = "plan_invalid"
 ERR_LYRICS_INVALID: Final = "lyrics_invalid"
 ERR_TIMEOUT: Final = "run_timeout"
@@ -67,6 +70,7 @@ _INVALID_CODE: Final[Mapping[StudioRunKind, str]] = {
     StudioRunKind.STORYBOARD: ERR_STORYBOARD_INVALID,
     StudioRunKind.LYRICS: ERR_LYRICS_INVALID,
     StudioRunKind.REVISE_LYRICS: ERR_LYRICS_INVALID,
+    StudioRunKind.SHOT_PROMPT: ERR_SHOT_PROMPT_INVALID,
 }
 """The code of a run whose last draft still failed validation, per kind - one entry for **every**
 kind (a test holds it to that), so a new kind cannot fall into another kind's code."""
@@ -105,7 +109,9 @@ def _issues_detail(issues: Sequence[DocumentIssue]) -> dict[str, object]:
 
 
 @overload
-def failure_of_outcome(outcome: PlanReady | LyricsReady | StoryboardReady) -> None: ...
+def failure_of_outcome(
+    outcome: PlanReady | LyricsReady | StoryboardReady | ShotPromptReady,
+) -> None: ...
 @overload
 def failure_of_outcome(outcome: RunRefused | RunRejected) -> RunFailure: ...
 @overload
@@ -113,7 +119,7 @@ def failure_of_outcome(outcome: RunOutcome) -> RunFailure | None: ...
 def failure_of_outcome(outcome: RunOutcome) -> RunFailure | None:
     """The failure a finished graph stands for; ``None`` when it produced a valid document."""
     match outcome:
-        case PlanReady() | LyricsReady() | StoryboardReady():
+        case PlanReady() | LyricsReady() | StoryboardReady() | ShotPromptReady():
             return None
         case RunRefused(reason=DraftRefusal.BRIEF_UNUSABLE):
             return RunFailure(ERR_BRIEF_UNUSABLE)

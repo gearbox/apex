@@ -44,6 +44,9 @@ _PRIVACY_PINS = {
     (Product.SYNTHARA, date(2026, 12, 4)): (
         "92626e5120ed660d36041328b822ec0772aa4f0611708f502b3b5e52d920225f"
     ),
+    (Product.SYNTHARA, date(2026, 12, 5)): (
+        "10ad2c322710811634404a3af5bf77bf76d0e34598bb9b6f6983bd81d1d7cf4d"
+    ),
 }
 
 
@@ -61,6 +64,7 @@ def test_published_documents_load_on_every_version_date() -> None:
         date(2026, 12, 2),
         date(2026, 12, 3),
         date(2026, 12, 4),
+        date(2026, 12, 5),
     ):
         assert _load(today) is not None
 
@@ -335,3 +339,39 @@ def test_synthara_privacy_discloses_director_cast_text_from_2026_12_04() -> None
     assert "cast names, descriptions, appearance notes" in policy.content_md
     assert "The storyboard director receives cast text only." in policy.content_md
     assert policy.requires_reacceptance is False
+
+
+_TAKES_DISCLOSURE = (
+    "When you render a shot of a storyboard as a video take, the prompt for that shot (generated"
+    " from the storyboard, or written or edited by you) and the reference images of the cast"
+    " members that appear in the shot, which are images you uploaded or generated and added to a"
+    " cast member, are sent to Alibaba Cloud Model Studio, which generates the video. No other"
+    " Studio content is sent for a take."
+)
+_TAKES_RETENTION = (
+    "| Studio takes (videos rendered from a storyboard shot) | Like Outputs: [X days] or until you"
+    " delete them, whichever is earlier; a take you pick for a shot is kept for as long as it is"
+    " picked, and the period starts again when it is no longer picked |"
+)
+
+
+def test_synthara_privacy_discloses_shot_takes_from_2026_12_05() -> None:
+    """S4b: the 12-04 text says the director gets cast text only and never says that reference
+    images go to the video provider, so takes need a version of their own; no acceptance is
+    forced (synthara requires none), and the earlier version keeps its text."""
+    before = _load(date(2026, 12, 4)).current(
+        Product.SYNTHARA, LegalDocumentType.PRIVACY, today=date(2026, 12, 4)
+    )
+    after = _load(date(2026, 12, 5)).current(
+        Product.SYNTHARA, LegalDocumentType.PRIVACY, today=date(2026, 12, 5)
+    )
+
+    assert before.version == date(2026, 12, 4)
+    assert _TAKES_DISCLOSURE not in before.content_md
+    assert _TAKES_RETENTION not in before.content_md
+    assert after.version == date(2026, 12, 5)
+    assert _TAKES_DISCLOSURE in after.content_md
+    assert _TAKES_RETENTION in after.content_md
+    # the director's cast-text-only statement stays true and stays said
+    assert "The storyboard director receives cast text only." in after.content_md
+    assert after.requires_reacceptance is False
