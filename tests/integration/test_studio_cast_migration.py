@@ -46,7 +46,7 @@ _LATER = (
     ("064_suno_link.py", "revision_064"),
     ("065_suno_generation.py", "revision_065"),
     ("066_studio_storyboards.py", "revision_066"),
-    ("067_studio_shot_takes.py", "revision_067"),
+    ("068_studio_shot_takes.py", "revision_068"),
 )
 
 
@@ -67,7 +67,7 @@ def _run(connection: Connection, action: str) -> None:
 def _run_next(connection: Connection, action: str) -> None:
     """The later revisions that sit on 061's tables (062's track audio points at the holds, 063's
     timelines at 062's audio, 064 widens 062's audio versions, 065's Suno generations point at
-    062's unique key on the tracks, 066's storyboards reference the audio and timelines, and 067's
+    062's unique key on the tracks, 066's storyboards reference the audio and timelines, and 068's
     takes and picks reference the audio and the holds)."""
     revisions = _LATER if action == "upgrade" else tuple(reversed(_LATER))
     for file_name, module_name in revisions:

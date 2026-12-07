@@ -1,7 +1,7 @@
 """Studio shot takes and picks (S4b): video takes rendered from storyboard shots.
 
-Revision ID: 067
-Revises: 066
+Revision ID: 068
+Revises: 067
 
 * ``generation_jobs.hidden_from_library``: a generic flag; the library listing leaves the outputs
   of such a job out (the studio hides the takes it renders).
@@ -22,8 +22,8 @@ from sqlalchemy.dialects import postgresql
 
 from alembic import op
 
-revision: str = "067"
-down_revision: str | Sequence[str] | None = "066"
+revision: str = "068"
+down_revision: str | Sequence[str] | None = "067"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -308,7 +308,7 @@ def downgrade() -> None:
                 OR EXISTS (SELECT 1 FROM studio_runs WHERE kind = 'shot_prompt')
             THEN
                 RAISE EXCEPTION
-                    'Cannot downgrade 067 while shot takes, take requests, picks or shot_prompt runs exist';
+                    'Cannot downgrade 068 while shot takes, take requests, picks or shot_prompt runs exist';
             END IF;
         END $$;
         """)

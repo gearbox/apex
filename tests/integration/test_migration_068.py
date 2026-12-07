@@ -1,4 +1,4 @@
-"""Migration 067 (shot takes and picks), its downgrade and its database backstops."""
+"""Migration 068 (shot takes and picks), its downgrade and its database backstops."""
 
 from __future__ import annotations
 
@@ -167,13 +167,13 @@ async def _insert_pick(
 
 async def test_up_down_up_keeps_jobs_and_defaults_the_flag(fresh_database_url: str) -> None:  # noqa: F811
     url = fresh_database_url
-    _alembic(url, "upgrade", "066")
+    _alembic(url, "upgrade", "067")
     engine = create_async_engine(url, poolclass=NullPool)
     try:
         async with engine.begin() as connection:
             ids = await _seed_track(connection)
             job = await _insert_job(connection, ids)
-        _alembic(url, "upgrade", "067")
+        _alembic(url, "upgrade", "068")
         async with engine.connect() as connection:
             assert await _exists(connection, "studio_shot_takes")
             assert await _exists(connection, "studio_shot_picks")
@@ -182,7 +182,7 @@ async def test_up_down_up_keeps_jobs_and_defaults_the_flag(fresh_database_url: s
                 text("SELECT hidden_from_library FROM generation_jobs WHERE id = :id"), {"id": job}
             )
             assert hidden is False
-        _alembic(url, "downgrade", "066")
+        _alembic(url, "downgrade", "067")
         async with engine.connect() as connection:
             assert not await _exists(connection, "studio_shot_takes")
             assert not await _exists(connection, "studio_shot_picks")
@@ -194,7 +194,7 @@ async def test_up_down_up_keeps_jobs_and_defaults_the_flag(fresh_database_url: s
                 )
             )
             assert columns.first() is None
-        _alembic(url, "upgrade", "067")
+        _alembic(url, "upgrade", "068")
         async with engine.connect() as connection:
             assert await _exists(connection, "studio_shot_takes")
             assert await _exists(connection, "studio_take_requests")
@@ -212,7 +212,7 @@ async def test_downgrade_refuses_while_takes_or_picks_exist(
     blocked_by: str,
 ) -> None:
     url = fresh_database_url
-    _alembic(url, "upgrade", "067")
+    _alembic(url, "upgrade", "068")
     engine = create_async_engine(url, poolclass=NullPool)
     try:
         async with engine.begin() as connection:
@@ -224,10 +224,10 @@ async def test_downgrade_refuses_while_takes_or_picks_exist(
                     take,
                 )
                 await _insert_pick(connection, ids, take)
-        refused = _run_alembic(url, "downgrade", "066")
+        refused = _run_alembic(url, "downgrade", "067")
         assert refused.returncode != 0
         assert (
-            "Cannot downgrade 067 while shot takes, take requests, picks or shot_prompt runs exist"
+            "Cannot downgrade 068 while shot takes, take requests, picks or shot_prompt runs exist"
             in refused.stderr
         )
     finally:
@@ -499,18 +499,18 @@ async def test_the_downgrade_refuses_while_a_shot_prompt_run_exists_and_restores
     fresh_database_url: str,  # noqa: F811
 ) -> None:
     url = fresh_database_url
-    _alembic(url, "upgrade", "067")
+    _alembic(url, "upgrade", "068")
     engine = create_async_engine(url, poolclass=NullPool)
     try:
         async with engine.begin() as connection:
             ids = await _seed_audio(connection)
             await _insert_run(connection, ids)
-        refused = _run_alembic(url, "downgrade", "066")
+        refused = _run_alembic(url, "downgrade", "067")
         assert refused.returncode != 0
         assert "shot_prompt runs exist" in refused.stderr
         async with engine.begin() as connection:
             await connection.execute(text("DELETE FROM studio_runs WHERE kind = 'shot_prompt'"))
-        _alembic(url, "downgrade", "066")
+        _alembic(url, "downgrade", "067")
         async with engine.connect() as connection:
             columns = await connection.execute(
                 text(
