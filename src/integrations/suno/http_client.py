@@ -401,9 +401,7 @@ class HttpSunoClient:
     def _song_max_mode(value: object) -> tuple[bool, bool]:
         if value is True:
             return True, False
-        if value is False or value is None:
-            return False, False
-        return False, True
+        return (False, False) if value is False or value is None else (False, True)
 
     async def _open_stream_response(
         self, token: str, song_id: str, range_header: str | None
