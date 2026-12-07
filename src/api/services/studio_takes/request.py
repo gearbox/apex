@@ -93,6 +93,7 @@ from src.studio.takes import (
     ShotRenderPlan,
     iter_shots,
     plan_shot,
+    resolution_covers,
     shot_fingerprint,
     take_usable,
 )
@@ -285,15 +286,22 @@ class StudioTakeService:
     # ----------------------------------------------------------------------------------------
 
     @staticmethod
-    def _covered(rows: Sequence[TakeRow], shot: Shot, fingerprint: str) -> bool:
+    def _covered(
+        rows: Sequence[TakeRow],
+        shot: Shot,
+        fingerprint: str,
+        resolution: VideoResolution,
+    ) -> bool:
         """A usable take, or one on its way (queued, or its job working), already stands for the
-        shot: same id and fingerprint, and long enough once it is done."""
+        shot: same id and fingerprint, long enough once it is done, and rendered at the requested
+        resolution or higher (a 720p take does not cover ``missing`` at 1080p)."""
         for row in rows:
             take = row.take
             if (
                 take.shot_id != shot.id
                 or take.fingerprint != fingerprint
                 or take.duration_s * 1000 < shot.end_ms - shot.start_ms
+                or not resolution_covers(take.resolution, resolution)
             ):
                 continue
             if take_in_flight(row) or take_usable(take_view(row), shot, fingerprint):
@@ -307,6 +315,7 @@ class StudioTakeService:
         *,
         scope: str,
         shot_ids: Sequence[UUID],
+        resolution: VideoResolution,
     ) -> list[_Pick]:
         """The shots a request means, in document order, each with the path that names it.
 
@@ -322,7 +331,10 @@ class StudioTakeService:
                     if shot.id in wanted:
                         chosen.append(_Pick(scene, shot, path))
                 elif not self._covered(
-                    takes.get(shot.id, ()), shot, shot_fingerprint(document, scene, shot)
+                    takes.get(shot.id, ()),
+                    shot,
+                    shot_fingerprint(document, scene, shot),
+                    resolution,
                 ):
                     chosen.append(_Pick(scene, shot, path))
         if scope == "shots" and len(chosen) != len(wanted):
@@ -422,18 +434,26 @@ class StudioTakeService:
         """What rendering would cost. Read-only, no lock; a confirmation, not a reservation.
 
         ``scope="missing"`` prices every shot without a usable take that is completed or on its
-        way (a queued take, or one whose job is working, with the shot's fingerprint covers it).
+        way (a queued take, or one whose job is working, with the shot's fingerprint, enough
+        duration, and the requested resolution or higher covers it).
 
         Raises:
             StoryboardNotFound: No such storyboard for the caller.
             ShotNotFound: A named shot is not in the storyboard.
-            StudioDocumentInvalid: A shot names cast that was deleted.
+            StudioDocumentInvalid: A shot names cast that was deleted, or its template prompt is
+                empty.
         """
         board = await self._board(storyboard_id, user_id, product_id)
         rows = await self._takes.list_for_audio(
             board.audio_id, user_id=user_id, product_id=product_id
         )
-        picks = self._select(board.document, _by_shot(rows), scope=scope, shot_ids=shot_ids)
+        picks = self._select(
+            board.document,
+            _by_shot(rows),
+            scope=scope,
+            shot_ids=shot_ids,
+            resolution=resolution,
+        )
         plans = await self._plans(board, picks, user_id, product_id)
         items: list[TakeQuoteItemOut] = []
         for pick in plans:
@@ -565,7 +585,11 @@ class StudioTakeService:
             board.audio_id, user_id=user_id, product_id=product_id
         )
         picks = self._select(
-            board.document, _by_shot(rows), scope=normalized.scope, shot_ids=normalized.shot_ids
+            board.document,
+            _by_shot(rows),
+            scope=normalized.scope,
+            shot_ids=normalized.shot_ids,
+            resolution=normalized.resolution,
         )
         if not picks:
             return RenderWrite(views=(), changed=False)

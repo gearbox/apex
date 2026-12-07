@@ -367,6 +367,7 @@ class TakeWorld:
         hidden: bool = True,
         error_code: str | None = None,
         output_expired: bool = False,
+        resolution: VideoResolution = VideoResolution.RES_720P,
     ) -> tuple[StudioShotTake, GenerationOutput | None]:
         """Insert a take directly, with the job and output a finished render leaves behind."""
         from datetime import UTC, datetime, timedelta
@@ -396,7 +397,7 @@ class TakeWorld:
                 prompt_source="template",
                 reference_ids=(),
                 duration_s=duration_s or -(-(shot.end_ms - shot.start_ms) // 1000),
-                resolution="720p",
+                resolution=resolution.value,
                 aspect_ratio="16:9",
                 quoted_tokens=10,
             )

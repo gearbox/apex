@@ -11,6 +11,7 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from msgspec.structs import replace
 
+from src.core.enums import VideoResolution
 from src.core.library_ref import LibraryAssetSource
 from src.studio.storyboard import Scene, Shot, ShotCast, StoryboardDocument
 from src.studio.takes import (
@@ -24,6 +25,7 @@ from src.studio.takes import (
     missing_image_markers,
     pick_references,
     plan_shot,
+    resolution_covers,
     shot_fingerprint,
     take_duration_s,
     take_usable,
@@ -569,6 +571,37 @@ def test_a_clip_shorter_than_the_shot_is_not_usable_and_an_equal_one_is() -> Non
 def test_a_retimed_shot_that_got_shorter_keeps_its_take() -> None:
     shot = _shot(1_000, 3_000)
     assert take_usable(_view(shot, "fp"), shot, "fp")
+
+
+def test_the_resolution_rank_covers_the_enum() -> None:
+    from src.studio.takes import _RESOLUTION_RANK
+
+    assert set(_RESOLUTION_RANK) == set(VideoResolution)
+
+
+@pytest.mark.parametrize(
+    ("have", "want", "covers"),
+    [
+        (VideoResolution.RES_480P, VideoResolution.RES_480P, True),
+        (VideoResolution.RES_480P, VideoResolution.RES_720P, False),
+        (VideoResolution.RES_480P, VideoResolution.RES_1080P, False),
+        (VideoResolution.RES_720P, VideoResolution.RES_480P, True),
+        (VideoResolution.RES_720P, VideoResolution.RES_720P, True),
+        (VideoResolution.RES_720P, VideoResolution.RES_1080P, False),
+        (VideoResolution.RES_1080P, VideoResolution.RES_480P, True),
+        (VideoResolution.RES_1080P, VideoResolution.RES_720P, True),
+        (VideoResolution.RES_1080P, VideoResolution.RES_1080P, True),
+    ],
+)
+def test_resolution_covers_full_grid(
+    have: VideoResolution, want: VideoResolution, covers: bool
+) -> None:
+    assert resolution_covers(have.value, want) is covers
+
+
+def test_resolution_covers_rejects_unknown_stored_values() -> None:
+    with pytest.raises(ValueError):
+        resolution_covers("4k", VideoResolution.RES_1080P)
 
 
 # -- navigation ----------------------------------------------------------------------------------

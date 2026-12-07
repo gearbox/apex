@@ -1046,6 +1046,112 @@ async def test_nothing_missing_queues_nothing(take_world: TakeWorld) -> None:
     assert len(await _takes(take_world)) == 4
 
 
+async def test_missing_scope_respects_the_requested_resolution(take_world: TakeWorld) -> None:
+    shot_id = take_world.shot_ids[0]
+    await take_world.take(shot_id, resolution=VideoResolution.RES_720P)
+
+    async with take_world.sessions()() as session:
+        service = take_world.service(session)
+        high = await service.quote(
+            take_world.storyboard_id,
+            scope="missing",
+            shot_ids=(),
+            resolution=VideoResolution.RES_1080P,
+            user_id=take_world.user_id,
+            product_id=PRODUCT,
+        )
+        low = await service.quote(
+            take_world.storyboard_id,
+            scope="missing",
+            shot_ids=(),
+            resolution=VideoResolution.RES_720P,
+            user_id=take_world.user_id,
+            product_id=PRODUCT,
+        )
+
+    assert len(high.takes) == 4
+    assert shot_id in {take.shot_id for take in high.takes}
+    assert len(low.takes) == 3
+    assert shot_id not in {take.shot_id for take in low.takes}
+
+
+async def test_a_higher_resolution_take_covers_same_and_lower_missing_requests(
+    take_world: TakeWorld,
+) -> None:
+    shot_id = take_world.shot_ids[0]
+    await take_world.take(shot_id, resolution=VideoResolution.RES_1080P)
+
+    for resolution in (VideoResolution.RES_720P, VideoResolution.RES_1080P):
+        async with take_world.sessions()() as session:
+            quote = await take_world.service(session).quote(
+                take_world.storyboard_id,
+                scope="missing",
+                shot_ids=(),
+                resolution=resolution,
+                user_id=take_world.user_id,
+                product_id=PRODUCT,
+            )
+        assert len(quote.takes) == 3
+        assert shot_id not in {take.shot_id for take in quote.takes}
+
+
+async def test_a_queued_lower_resolution_take_does_not_cover_a_higher_request(
+    take_world: TakeWorld,
+) -> None:
+    shot_id = take_world.shot_ids[0]
+    await take_world.take(shot_id, status="queued", resolution=VideoResolution.RES_720P)
+
+    async with take_world.sessions()() as session:
+        quote = await take_world.service(session).quote(
+            take_world.storyboard_id,
+            scope="missing",
+            shot_ids=(),
+            resolution=VideoResolution.RES_1080P,
+            user_id=take_world.user_id,
+            product_id=PRODUCT,
+        )
+    assert len(quote.takes) == 4
+    assert shot_id in {take.shot_id for take in quote.takes}
+
+
+async def test_missing_render_matches_higher_resolution_quote_and_keeps_old_take_usable(
+    take_world: TakeWorld,
+) -> None:
+    shot_id = take_world.shot_ids[0]
+    old_take, _ = await take_world.take(shot_id, resolution=VideoResolution.RES_720P)
+    write = await _render(take_world, resolution=VideoResolution.RES_1080P)
+
+    assert {take.resolution for take in write.rows} == {"1080p"}
+    assert shot_id in {take.shot_id for take in write.rows}
+    assert any(
+        take.id == old_take.id and take.resolution == "720p" for take in await _takes(take_world)
+    )
+    async with take_world.sessions()() as session:
+        shots = await take_world.service(session).shots(
+            take_world.storyboard_id, take_world.user_id, PRODUCT
+        )
+    listed = next(item for item in shots.shots if item.shot_id == shot_id)
+    assert next(take for take in listed.takes if take.id == old_take.id).usable is True
+
+
+async def test_scope_shots_still_renders_at_requested_resolution_when_better_take_exists(
+    take_world: TakeWorld,
+) -> None:
+    shot_id = take_world.shot_ids[0]
+    await take_world.take(shot_id, resolution=VideoResolution.RES_1080P)
+
+    write = await _render(
+        take_world,
+        scope="shots",
+        shot_ids=(shot_id,),
+        resolution=VideoResolution.RES_720P,
+    )
+
+    assert len(write.rows) == 1
+    assert write.rows[0].shot_id == shot_id
+    assert write.rows[0].resolution == "720p"
+
+
 async def test_a_deleted_cast_member_is_422_at_the_shots_path(take_world: TakeWorld) -> None:
     ghost = uuid4()
     document = take_world.with_cast(take_world.shot_ids[1], ShotCast(cast_member_id=ghost))

@@ -2129,7 +2129,7 @@ GET /v1/studio/storyboards/{id}/takes/quote?scope=missing&resolution=720p
         "total_tokens": 61 }
 ```
 
-`scope=missing` prices **every shot without a usable take that is completed or on its way**: a queued take, or one whose job is still working, with the shot's fingerprint (and a long enough clip) covers it. A shot that only has **stale** takes counts as missing. The price of a take is what the ordinary generation path charges for it (`billed_seconds = duration_s`, one input per reference, the resolution): a **confirmation, not a reservation**.
+`scope=missing` prices **every shot without a usable take that is completed or on its way**: a queued take, or one whose job is still working, with the shot's fingerprint, a long enough clip, **and the requested resolution or higher** covers it. A 720p take does not cover `missing` at 1080p, which is how a draft board is upgraded; a 1080p take does cover `missing` at 720p. A shot that only has **stale** takes counts as missing. A client showing a “render missing” count must use this quote's `takes.length` for the chosen resolution, not count `usable` flags. The price of a take is what the ordinary generation path charges for it (`billed_seconds = duration_s`, one input per reference, the resolution): a **confirmation, not a reservation**.
 
 ```http
 POST /v1/studio/storyboards/{id}/takes
@@ -2195,7 +2195,7 @@ A take owns **three** states: `queued` (nothing sent yet), `submitted` (its `job
     "pick": { "take_id": "…", "usable": true } } ] }   // null without a pick
 ```
 
-`usable` and `stale` are **against this storyboard version**; `pick.usable` says whether the picked take fits this version's shot (a pick is per shot and may name a take that no longer fits a later storyboard: the assembly checks the storyboard it assembles). `output.content_url` is the content proxy URL of the owner's own cookie. The list carries no prompt.
+`usable` and `stale` are **against this storyboard version**; `usable` does not depend on resolution; read the take's `resolution` to compare. `pick.usable` says whether the picked take fits this version's shot (a pick is per shot and may name a take that no longer fits a later storyboard: the assembly checks the storyboard it assembles). `output.content_url` is the content proxy URL of the owner's own cookie. The list carries no prompt.
 
 ### Picks
 

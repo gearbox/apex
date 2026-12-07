@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 from uuid import UUID
 
+from src.core.enums import VideoResolution
 from src.core.library_ref import LibraryAssetSource
 from src.studio.constraints import TAKE_MAX_REFERENCES
 from src.studio.validation import normalize_block
@@ -49,6 +50,7 @@ __all__ = [
     "missing_image_markers",
     "pick_references",
     "plan_shot",
+    "resolution_covers",
     "shot_fingerprint",
     "take_duration_s",
     "take_usable",
@@ -57,6 +59,11 @@ __all__ = [
 _EN_DASH: Final = "\N{EN DASH}"
 _DASHES: Final = str.maketrans({_EN_DASH: "-", "\N{EM DASH}": "-", "\N{MINUS SIGN}": "-"})
 _IMAGE_MARKER: Final = re.compile(r"\bImage\s+(\d{1,2})(?:\s*-\s*(\d{1,2}))?", re.IGNORECASE)
+_RESOLUTION_RANK: Final[dict[VideoResolution, int]] = {
+    VideoResolution.RES_480P: 0,
+    VideoResolution.RES_720P: 1,
+    VideoResolution.RES_1080P: 2,
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -340,6 +347,19 @@ def take_usable(take: TakeView, shot: Shot, fingerprint: str) -> bool:
         and not take.expired
         and take.duration_s * 1000 >= shot.end_ms - shot.start_ms
     )
+
+
+def resolution_covers(have: str, want: VideoResolution) -> bool:
+    """Whether ``have`` is the same resolution as ``want`` or higher.
+
+    Resolution is a property of the request, not of the storyboard (the fingerprint leaves it
+    out), so it is checked where a request exists: ``scope=missing`` (S4b-1). A lower take still
+    stands for its shot (:func:`take_usable`); it just does not satisfy a higher request.
+
+    Raises:
+        ValueError: ``have`` is not a known resolution (W3 makes a stored take always one).
+    """
+    return _RESOLUTION_RANK[VideoResolution(have)] >= _RESOLUTION_RANK[want]
 
 
 def image_markers(text: str) -> frozenset[str]:
