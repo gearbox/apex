@@ -159,8 +159,9 @@ class TestUpgrade:
             assert digest == content_hash(D.PLAN, None, document)
 
         replay_document = normalize_plan(second_document)
-        assert content == msgspec.json.decode(msgspec.json.encode(replay_document))
-        assert digest == content_hash(D.PLAN, None, replay_document)
+        _, replay_content, replay_digest = await _stored(w, second.version.id)
+        assert replay_content == msgspec.json.decode(msgspec.json.encode(replay_document))
+        assert replay_digest == content_hash(D.PLAN, None, replay_document)
 
         replay, created = await w.plan(
             track,
@@ -194,14 +195,16 @@ class TestDowngrade:
         self, enabled_studio: StudioWorld, overflow: str
     ) -> None:
         w = enabled_studio
+        entity_id: UUID
+        before: object
         if overflow == "artist":
             artist = await w.artists.create(
                 w.user_id,
                 w.product_id,
                 ArtistCreate(name="Long artist", style_tags=["a" * 61]),
             )
+            entity_id = artist.id
             before = artist
-            track_id = None
         else:
             track_id = await w.new_track()
             document = (
@@ -210,15 +213,16 @@ class TestDowngrade:
                 else make_plan(make_section(K.VERSE, delivery=("d" * 41,)), title="Long delivery")
             )
             out, _ = await w.plan(track_id, document)
+            entity_id = out.version.id
             before = await _stored(w, out.version.id)
 
         with pytest.raises(RuntimeError, match="exceed the v2 limits"):
             await _migrate(w, "downgrade")
 
-        if track_id is not None:
-            assert await _stored(w, out.version.id) == before
+        if overflow == "artist":
+            assert await w.artists.get(entity_id, w.user_id, w.product_id) == before
         else:
-            assert await w.artists.get(artist.id, w.user_id, w.product_id) == before
+            assert await _stored(w, entity_id) == before
 
     async def test_downgrades_a_representable_v3_plan(self, enabled_studio: StudioWorld) -> None:
         w = enabled_studio

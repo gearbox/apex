@@ -131,7 +131,7 @@ def _rewrite(rows: list[tuple[Any, bytes]], schema_version: int) -> None:
 
 
 def _has_legacy_overflow() -> bool:
-    def any_long(values: Any, maximum: int) -> bool:
+    def any_long(values: object, maximum: int) -> bool:
         return isinstance(values, list) and any(
             isinstance(value, str) and len(value) > maximum for value in values
         )

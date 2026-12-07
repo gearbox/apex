@@ -38,6 +38,7 @@ from src.integrations.suno.errors import (
     SunoUnavailable,
     SunoVoiceNotFound,
 )
+from src.integrations.suno.port import SunoCreateBody
 from tests.suno_generation_support import (
     LYRIC_SENTINEL,
     PRODUCT,
@@ -337,7 +338,10 @@ async def test_advanced_controls_refusal_fails_with_feature_code(world: Generati
     row = await world.generation(generation_id)
     assert (row.status, row.error_code) == ("failed", "suno_feature_not_on_plan")
     call = world.suno.called("create_song")[0]
-    assert call["body"].controls.weirdness == 0.63
+    body = call["body"]
+    assert isinstance(body, SunoCreateBody)
+    assert body.controls is not None
+    assert body.controls.weirdness == 0.63
 
 
 async def test_an_idempotency_conflict_is_a_bug_reported_as_one(world: GenerationWorld) -> None:
