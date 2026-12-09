@@ -10,6 +10,8 @@ import pytest
 from src.core.enums import StudioSectionKind as K
 from src.studio.documents import LyricLine, PlanDocument, SyllableRange
 from src.studio.errors import ImportInvalid
+from src.studio.importers.suno import parse_suno
+from src.studio.importers.suno_build import _match_parent_sections
 from src.studio.renderers.base import ArtistRenderInput
 from src.studio.section_names import rendered_labels
 from src.studio.validation import normalize_plan
@@ -70,6 +72,11 @@ class TestGoldenSongRoundTrip:
 
 
 class TestSectionIds:
+    def test_an_empty_header_name_does_not_match_a_parent_by_name(self) -> None:
+        section = parse_suno(style="", exclude="", lyrics=f"[{'x' * 61}]").sections[0]
+        assert section.header_name == ""
+        assert _match_parent_sections([section], [""], ["[A different header]"]) == [None]
+
     def test_ids_survive_an_edited_line(self) -> None:
         song = golden_song()
         edited = GOLDEN_LYRICS.replace("Chorus one", "Chorus uno")
@@ -523,6 +530,33 @@ class TestLabelsAndKinds:
     def test_unknown_names_keep_their_label_and_warn(self) -> None:
         plan, _, built = import_text(lyrics="[Guitar Duel]\n\n[Verse]")
         assert (plan.sections[0].kind, plan.sections[0].label) == (K.INTERLUDE, "Guitar Duel")
+        assert codes(built) == [("unknown_section_name", 1), ("no_lyric_lines", None)]
+
+    @pytest.mark.parametrize(
+        ("header", "descriptors", "instrumental"),
+        [
+            (f"[{'x' * 61}]", ("x" * 61,), False),
+            (f"[{'x' * 61} - soft]", ("x" * 61, "soft"), False),
+            (f"[{'x' * 55}, instrumental - soft]", ("x" * 55, "soft"), True),
+        ],
+    )
+    def test_long_unknown_names_have_no_label_and_keep_descriptors_in_order(
+        self, header: str, descriptors: tuple[str, ...], instrumental: bool
+    ) -> None:
+        plan, _, built = import_text(lyrics=header)
+        section = plan.sections[0]
+        assert (section.kind, section.label, section.style.tags, section.instrumental) == (
+            K.INTERLUDE,
+            None,
+            descriptors,
+            instrumental,
+        )
+        assert codes(built) == [("section_header_as_descriptors", 1), ("no_lyric_lines", None)]
+
+    def test_a_sixty_character_unknown_name_keeps_its_label_and_warning(self) -> None:
+        name = "x" * 60
+        plan, _, built = import_text(lyrics=f"[{name}]")
+        assert (plan.sections[0].kind, plan.sections[0].label) == (K.INTERLUDE, name)
         assert codes(built) == [("unknown_section_name", 1), ("no_lyric_lines", None)]
 
     def test_the_flag_is_set_by_the_cue_but_not_by_the_kind(self) -> None:

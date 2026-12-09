@@ -20,6 +20,7 @@ from enum import Enum, auto
 from typing import Final
 
 from src.core.enums import StudioSectionKind
+from src.studio.constraints import SECTION_LABEL_MAX
 from src.studio.errors import DocumentIssue, ImportInvalid
 from src.studio.renderers.base import dedupe_ci
 from src.studio.section_names import is_header_text, resolve_kind, split_header
@@ -223,17 +224,26 @@ class _Draft:
 def _header_draft(line: _Line, warnings: list[ImportWarning]) -> _Draft:
     name, raw_descriptors = split_header(line.content)
     if not name:
-        # "[: x]": nothing before the colon to read as a name, so the whole text is the name.
+        # "[: x]", "[| x]" or "[ - x]": no name before the separator, so use all the text.
         name, raw_descriptors = line.content, []
+    kind = resolve_kind(name)
+    long_unknown_name = kind is None and len(normalize_text(name)) > SECTION_LABEL_MAX
+    if long_unknown_name:
+        raw_descriptors = [*split_items(name), *raw_descriptors]
+        name = ""
     instrumental = any(item.casefold() == _INSTRUMENTAL for item in raw_descriptors)
     kept = [item for item in raw_descriptors if item.casefold() != _INSTRUMENTAL]
     descriptors = dedupe_ci(kept)
     if len(descriptors) != len(kept):
         warnings.append(ImportWarning("duplicate_descriptor", line.number))
-    kind = resolve_kind(name)
     if kind is None:
         kind = StudioSectionKind.INTERLUDE
-        warnings.append(ImportWarning("unknown_section_name", line.number))
+        warnings.append(
+            ImportWarning(
+                "section_header_as_descriptors" if long_unknown_name else "unknown_section_name",
+                line.number,
+            )
+        )
     return _Draft(
         header_name=name,
         header_line=f"[{line.content}]",

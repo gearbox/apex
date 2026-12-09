@@ -664,6 +664,9 @@ class TestReservedNames:
             ("fade out",),
             ("BREAK",),
             ("Verse: whispered",),
+            ("break - soft",),
+            ("Final chorus",),
+            ("chorus | airy",),
         ],
     )
     def test_a_line_delivery_that_reads_as_a_header_is_reserved(
@@ -684,6 +687,8 @@ class TestReservedNames:
             ("Verse x",),
             ("end of line",),
             ("Verse", "soft"),  # written "[Verse, soft]": the name part is "Verse, soft"
+            ("sub-bass",),
+            ("whisper - soft",),
         ],
     )
     def test_ordinary_delivery_is_fine(self, delivery: tuple[str, ...]) -> None:

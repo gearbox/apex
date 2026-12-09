@@ -519,8 +519,24 @@ interface SunoImportResult {
 ### How the text is read
 
 - **Style / Exclude:** split on `,`, each item NFC-normalized and trimmed, empty items skipped, repeats removed case-insensitively (first wins, `duplicate_style_item`). In Style, the **first** item like `120 BPM` / `120bpm` (40–240, anywhere in the list) becomes `tempo_bpm`; **later tempo items are dropped** (`duplicate_tempo`) — a tag that reads as a tempo is reserved (`reserved_tempo_tag`, §4), so the plan could not hold it; anything out of range (`300 BPM`) is an ordinary tag. The export writes the tempo last, so for an unchanged song this is an exact inverse. The **project artist's tags are taken back out** — the exact inverse of the export's merge — so they are not copied into the plan; if the current plan's own tags already render to the pasted text they are kept as they are.
-- **Lyrics:** lines are NFC-normalized and trimmed; `\r\n` and `\r` are line breaks. A **bracket line** (`[…]`) is a *section header* if it opens a blank-line-separated block, or if what it holds reads as a header (its text before the first `:` is a known section name, optionally followed by a number: `Verse`, `Verse 2`, `Pre-Chorus`, `Refrain`, `Fade Out`, `Break`, `Solo`, …). Any other bracket line is the **delivery of the next text line**. A text line belongs to the current section; a blank line then a text line (not a header) continues it.
-- **Header → section.** `[Name: a, b]` splits at the **first** `:`; the descriptors are split on `,`. The name becomes the section's `kind` (via the alias table; an unknown name becomes `interlude` with the name kept as its label and the warning `unknown_section_name`). The `label` is `null` exactly when the name equals the header the export would write by default for that position (case-sensitive), otherwise the name is kept. A descriptor `instrumental` (any case, any position) sets the section's `instrumental` flag and is removed — a section of kind `instrumental` does **not** set it by itself. Every other descriptor becomes a section style tag (the delivery/tag split of the export is not recoverable from text).
+- **Lyrics:** lines are NFC-normalized and trimmed; `\r\n` and `\r` are line breaks. A **bracket line** (`[…]`) is a *section header* if it opens a blank-line-separated block, or if its text before the **first separator** (`:`, `|`, or `-`, `–`, `—` with whitespace on both sides) is a known section name, optionally preceded by `Final` / `Last` and optionally followed by a number: `Verse`, `Verse 2`, `Final Chorus`, `Pre-Chorus`, `Refrain`, `Fade Out`, `Break`, `Solo`, …). Any other bracket line is the **delivery of the next text line**. A text line belongs to the current section; a blank line then a text line (not a header) continues it.
+- **Header → section.** A header splits at the earliest `:` or `|` (anywhere), or `-`, `–` or `—` with whitespace on both sides. The text before it is the name; descriptors after it split on `,`. A dash without whitespace on both sides remains part of the name (`Pre-Chorus`, `Build-up`, `sub-bass`). One leading `Final` or `Last` followed by whitespace is ignored for kind resolution, while the written name is kept as the label when it differs from the default. An unknown name of at most 60 characters after normalization becomes an `interlude`, keeps its name as the label and warns with `unknown_section_name`. An unknown name longer than 60 characters becomes an `interlude` without a label; its comma-separated text is put before the header's descriptors and handled by the normal `instrumental` / duplicate-descriptor rules, with `section_header_as_descriptors`. The `label` is `null` exactly when the name equals the header the export would write by default for that position (case-sensitive), otherwise the name is kept. A descriptor `instrumental` (any case, any position) sets the section's `instrumental` flag and is removed — a section of kind `instrumental` does **not** set it by itself. Every other descriptor becomes a section style tag (the delivery/tag split of the export is not recoverable from text).
+
+  | Header | kind | label | descriptors | warning |
+  |---|---|---|---|---|
+  | `[Chorus: soft, airy]` | chorus | — | soft, airy | — |
+  | `[Chorus - soft, airy]` | chorus | — | soft, airy | — |
+  | `[Chorus – soft]` / `[Chorus — soft]` | chorus | — | soft | — |
+  | `[Chorus \| soft]` / `[Chorus\|soft]` | chorus | — | soft | — |
+  | `[Pre-Chorus - lift]` | pre_chorus | — | lift | — |
+  | `[Verse 1 - x: y]` | verse | — | `x: y` | — |
+  | `[Final Chorus - restrained]` | chorus | Final Chorus | restrained | — |
+  | `[Last Verse 2]` | verse | Last Verse 2 | — | — |
+  | `[Chorus-soft]` | interlude | Chorus-soft | — | `unknown_section_name` |
+  | `[Spoken word intro with heavy reverb, distant crowd noise, rain]` (> 60) | interlude | — | Spoken word intro with heavy reverb, distant crowd noise, rain | `section_header_as_descriptors` |
+  | `[Drop - instrumental, riser]` | drop (instrumental) | — | riser | — |
+
+  A numbered default such as `Verse 1` is label-free when it is the first of repeated verses; label defaults depend on the full section order.
 - **Section ids (stable).** Each pasted section reuses the id of a not-yet-used section of the *current plan*, found in **two passes**, each taking the first unused match in order: (1) the section whose **whole rendered header line** equals the pasted one (so a label that itself contains `:`, like `Verse 1: The Return`, finds its section again, and an unchanged header reclaims its own section even when sections were reordered); then (2) for what is left, the section whose rendered header *name* equals the pasted name. A section with no counterpart gets the deterministic id `uuid5(track_id, "suno-import:<ordinal>:<header name>")` (ordinal = 0-based position among the pasted sections), so importing the same text twice gives the same ids. Lyrics therefore keep pointing at the right sections across edits.
 - **What the text cannot say is carried over from the current plan/lyrics**, so `export → Suno → import` of an unchanged song changes nothing: a matched section whose **whole header line is identical** to the current plan's is copied verbatim (kind, label, the delivery/tag split, instrumental, local avoid list, planned duration, notes); any other matched section keeps its planned duration, notes and local `avoid`; the plan keeps its `idea` and `references`; the lyrics keep `line_syllables`. Pasting into a track with no plan creates everything from the text alone.
 - **Language** (needed only when there are lyric lines): the request's `language`, else the current lyrics' language, else the project artist's `default_language`, else `422 language_required`.
@@ -533,7 +549,8 @@ interface SunoImportResult {
 | `no_section_headers` | first text line | lyric lines but no header at all: read as one `verse` |
 | `text_before_first_header` | first such line | text above the first header: read as an implicit `verse` |
 | `dangling_delivery` | the bracket line | a delivery line with no text line after it (or replaced by a second one): dropped |
-| `unknown_section_name` | the header | the header name is not a known section: kind `interlude`, label kept |
+| `unknown_section_name` | the header | the header name is not known and is at most 60 characters: kind `interlude`, label kept |
+| `section_header_as_descriptors` | the header | the header has no known section name and its name is longer than a label (60): kind `interlude`, no label, the text becomes its descriptors |
 | `duplicate_descriptor` | the header / delivery line | a repeated descriptor (case-insensitive): collapsed |
 | `no_lyric_lines` | — | headers only, no lyric line, and `instrumental` was not set |
 | `duplicate_style_item` | — | a repeated Style / Exclude item (case-insensitive): dropped |
@@ -544,6 +561,8 @@ Every warning has a `code`; ones that come from the Lyrics box carry the **1-bas
 ### `round_trip`
 
 For each box: after canonicalisation (NFC, `\n` line ends, lines trimmed, runs of blank lines collapsed and the ends trimmed; for Style / Exclude: split on `,`, trimmed, rejoined with `", "`), does **rendering the imported documents give back exactly what was pasted**? `false` is information, never an error: `120bpm` is written back as `120 BPM`, a tempo that was not the last Style item (`120 BPM, rock`) is written back last (`rock, 120 BPM`), a dropped dangling bracket is gone, a repeated descriptor (`[Verse: soft, Soft]`) or Style item is collapsed, an empty item (`a,,b`) is skipped. Show a "this will be normalized as…" hint for any `false`.
+
+Headers pasted with `|` or a spaced dash are rendered back with `:`; their `round_trip.lyrics` is therefore `false`, as expected.
 
 ### `422 import_invalid`
 

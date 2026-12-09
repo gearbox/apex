@@ -9,6 +9,12 @@ import pytest
 from src.core.enums import StudioSectionKind as K
 from src.studio.errors import DocumentIssue, ImportInvalid
 from src.studio.importers.suno import ImportWarning, ParsedSuno, parse_suno
+from tests.studio_import import import_text
+from tests.studio_suno_header_cases import (
+    HEADER_CASES,
+    SUNO_HEADER_SEPARATORS_LYRICS,
+    HeaderCase,
+)
 from tests.studio_support import GOLDEN_EXCLUDE, GOLDEN_LYRICS, GOLDEN_STYLE
 
 pytestmark = pytest.mark.unit
@@ -66,6 +72,66 @@ class TestGoldenRendererOutput:
 
 
 class TestHeaders:
+    @pytest.mark.parametrize("case", HEADER_CASES, ids=lambda case: case.header)
+    def test_contract_examples(self, case: HeaderCase) -> None:
+        parsed = parse(case.header)
+        (section,) = parsed.sections
+        expected_name = "" if case.warning == "section_header_as_descriptors" else case.name
+        assert (section.header_name, section.kind) == (expected_name, case.kind)
+        assert (section.descriptors, section.instrumental) == (
+            case.descriptors,
+            case.instrumental,
+        )
+        assert codes(parsed) == ([(case.warning, 1)] if case.warning else [])
+
+        # The contract's ``Verse 1`` label example is the first of repeated verses, so its
+        # position-sensitive default is ``Verse 1`` (a lone verse defaults to ``Verse``).
+        build_lyrics = f"{case.header}\n\n[Verse 2]" if case.name == "Verse 1" else case.header
+        plan, _, built = import_text(lyrics=build_lyrics)
+        assert (plan.sections[0].kind, plan.sections[0].label) == (case.kind, case.label)
+        assert [warning.code for warning in built.warnings if warning.code != "no_lyric_lines"] == (
+            [case.warning] if case.warning else []
+        )
+
+    def test_the_reported_lyrics_box_imports_as_ten_sections_without_warnings(self) -> None:
+        parsed = parse(SUNO_HEADER_SEPARATORS_LYRICS)
+        assert len(parsed.sections) == 10
+        assert [(section.header_name, section.kind) for section in parsed.sections] == [
+            ("Intro", K.INTRO),
+            ("Verse 1", K.VERSE),
+            ("Drop", K.DROP),
+            ("Chorus", K.CHORUS),
+            ("Instrumental", K.INSTRUMENTAL),
+            ("Verse 2", K.VERSE),
+            ("Bridge", K.BRIDGE),
+            ("Drop", K.DROP),
+            ("Final Chorus", K.CHORUS),
+            ("Outro", K.OUTRO),
+        ]
+        assert parsed.warnings == ()
+        typo_drop = parsed.sections[7]
+        assert "instrunental" in typo_drop.descriptors
+        assert not typo_drop.instrumental
+        final_chorus = parsed.sections[8]
+        assert final_chorus.descriptors == ("restrained fragile vocal", "no vocal climax")
+
+        plan, lyrics, built = import_text(lyrics=SUNO_HEADER_SEPARATORS_LYRICS)
+        assert [section.kind for section in plan.sections] == [
+            K.INTRO,
+            K.VERSE,
+            K.DROP,
+            K.CHORUS,
+            K.INSTRUMENTAL,
+            K.VERSE,
+            K.BRIDGE,
+            K.DROP,
+            K.CHORUS,
+            K.OUTRO,
+        ]
+        assert plan.sections[8].label == "Final Chorus"
+        assert lyrics is not None
+        assert built.warnings == ()
+
     def test_hand_written_text_without_blank_lines(self) -> None:
         parsed = parse("[Verse 1]\nline one\nline two\n[Chorus]\nsing it\n[Verse 2]\nagain")
         assert [(s.header_name, [ln.text for ln in s.lines]) for s in parsed.sections] == [
@@ -136,6 +202,34 @@ class TestHeaders:
     def test_an_empty_name_makes_the_whole_text_the_name(self) -> None:
         section = parse("[: odd]").sections[0]
         assert (section.header_name, section.descriptors) == (": odd", ())
+
+    @pytest.mark.parametrize("header", ["[: odd]", "[| odd]", "[ - odd]"])
+    def test_an_empty_name_before_any_separator_uses_the_whole_text(self, header: str) -> None:
+        section = parse(header).sections[0]
+        assert (section.header_name, section.descriptors) == (header[1:-1].strip(), ())
+
+    @pytest.mark.parametrize(
+        ("header", "descriptors", "instrumental"),
+        [
+            (f"[{'x' * 61}]", ("x" * 61,), False),
+            (f"[{'x' * 61} - soft]", ("x" * 61, "soft"), False),
+            (f"[{'x' * 55}, instrumental - soft]", ("x" * 55, "soft"), True),
+        ],
+    )
+    def test_a_long_unknown_name_becomes_descriptors(
+        self, header: str, descriptors: tuple[str, ...], instrumental: bool
+    ) -> None:
+        parsed = parse(header)
+        (section,) = parsed.sections
+        assert (section.header_name, section.kind) == ("", K.INTERLUDE)
+        assert (section.descriptors, section.instrumental) == (descriptors, instrumental)
+        assert codes(parsed) == [("section_header_as_descriptors", 1)]
+
+    def test_a_sixty_character_unknown_name_keeps_the_existing_warning_and_label_name(self) -> None:
+        name = "x" * 60
+        section = parse(f"[{name}]").sections[0]
+        assert (section.header_name, section.kind) == (name, K.INTERLUDE)
+        assert codes(parse(f"[{name}]")) == [("unknown_section_name", 1)]
 
     def test_header_padding_is_canonicalised(self) -> None:
         section = parse("[  Verse   1 :  soft  ]").sections[0]
