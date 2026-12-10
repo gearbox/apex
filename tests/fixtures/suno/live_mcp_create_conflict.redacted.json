@@ -1,0 +1,18 @@
+{
+  "answer": {
+    "id": 2,
+    "jsonrpc": "2.0",
+    "result": {
+      "content": {
+        "<list>": 2,
+        "first": {
+          "text": "<str:110>",
+          "type": "text"
+        }
+      },
+      "isError": true
+    }
+  },
+  "content_type": "application/json",
+  "status": 200
+}

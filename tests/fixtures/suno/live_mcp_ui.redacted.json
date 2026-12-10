@@ -1,14 +1,20 @@
 {
-  "audio_wait_result": null,
+  "audio_wait_result": {
+    "meta_keys": [],
+    "status": 200,
+    "url_hosts": []
+  },
   "audio_wait_ui_resource": null,
   "tools": [
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "account-me",
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": true,
       "meta_keys": [
         "ui",
@@ -20,42 +26,49 @@
       ]
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "account-usage",
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "albums-list",
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "albums-list-clips",
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "audio-analysis",
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "audio-covers-create",
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "audio-create",
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": true,
       "meta_keys": [
         "ui",
@@ -67,54 +80,63 @@
       ]
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "audio-edit",
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "audio-extensions-create",
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "audio-full-song",
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "audio-like",
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "audio-listen",
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "audio-listen-wait",
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "audio-lyrics-alignment",
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "audio-mashups-create",
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": true,
       "meta_keys": [
         "ui",
@@ -126,36 +148,42 @@
       ]
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "audio-retrieve",
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "audio-settings",
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "audio-stems-create",
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "audio-stems-retrieve",
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "audio-unlike",
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [
         "openai/widgetAccessible"
@@ -164,6 +192,7 @@
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": true,
       "meta_keys": [
         "openai/fileParams",
@@ -177,30 +206,35 @@
       ]
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "audio-wait",
       "ui_keys": []
     },
     {
+      "has_output_schema": true,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "characters-list",
       "ui_keys": []
     },
     {
+      "has_output_schema": true,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "characters-save",
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "custom-models-list",
       "ui_keys": []
     },
     {
+      "has_output_schema": true,
       "has_ui_resource": true,
       "meta_keys": [
         "openai/widgetAccessible",
@@ -213,24 +247,28 @@
       ]
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "library-liked",
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "library-list",
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "library-search",
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [
         "openai/widgetAccessible"
@@ -239,6 +277,7 @@
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": true,
       "meta_keys": [
         "openai/fileParams",
@@ -251,48 +290,56 @@
       ]
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "playlists-add-clips",
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "playlists-create",
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "playlists-list",
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "playlists-list-clips",
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "playlists-remove-clips",
       "ui_keys": []
     },
     {
+      "has_output_schema": true,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "sequence-create",
       "ui_keys": []
     },
     {
+      "has_output_schema": true,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "sequence-export",
       "ui_keys": []
     },
     {
+      "has_output_schema": true,
       "has_ui_resource": true,
       "meta_keys": [
         "openai/widgetAccessible",
@@ -305,6 +352,7 @@
       ]
     },
     {
+      "has_output_schema": true,
       "has_ui_resource": false,
       "meta_keys": [
         "openai/widgetAccessible"
@@ -313,12 +361,14 @@
       "ui_keys": []
     },
     {
+      "has_output_schema": true,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "sequence-list",
       "ui_keys": []
     },
     {
+      "has_output_schema": true,
       "has_ui_resource": false,
       "meta_keys": [
         "openai/widgetAccessible"
@@ -327,24 +377,28 @@
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "sounds-create",
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "speech-create",
       "ui_keys": []
     },
     {
+      "has_output_schema": true,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "video-assemble",
       "ui_keys": []
     },
     {
+      "has_output_schema": true,
       "has_ui_resource": true,
       "meta_keys": [
         "openai/widgetAccessible",
@@ -357,6 +411,7 @@
       ]
     },
     {
+      "has_output_schema": true,
       "has_ui_resource": true,
       "meta_keys": [
         "ui",
@@ -368,24 +423,28 @@
       ]
     },
     {
+      "has_output_schema": true,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "visuals-library",
       "ui_keys": []
     },
     {
+      "has_output_schema": true,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "visuals-models",
       "ui_keys": []
     },
     {
+      "has_output_schema": true,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "visuals-show",
       "ui_keys": []
     },
     {
+      "has_output_schema": true,
       "has_ui_resource": false,
       "meta_keys": [
         "openai/widgetAccessible"
@@ -394,6 +453,7 @@
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [
         "openai/visibility",
@@ -406,6 +466,7 @@
       ]
     },
     {
+      "has_output_schema": true,
       "has_ui_resource": true,
       "meta_keys": [
         "openai/fileParams",
@@ -419,6 +480,7 @@
       ]
     },
     {
+      "has_output_schema": true,
       "has_ui_resource": false,
       "meta_keys": [
         "openai/widgetAccessible"
@@ -427,12 +489,14 @@
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "voices-list",
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": true,
       "meta_keys": [
         "ui",
@@ -444,18 +508,21 @@
       ]
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "workspaces-create",
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "workspaces-list",
       "ui_keys": []
     },
     {
+      "has_output_schema": false,
       "has_ui_resource": false,
       "meta_keys": [],
       "name": "workspaces-update-clips",
