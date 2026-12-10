@@ -1,0 +1,10 @@
+{
+  "capability_keys": [
+    "prompts",
+    "resources",
+    "tools"
+  ],
+  "content_type": "application/json",
+  "has_session_id": false,
+  "protocolVersion": "2025-11-25"
+}
