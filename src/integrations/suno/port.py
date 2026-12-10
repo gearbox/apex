@@ -1,8 +1,8 @@
-"""The port the application talks to Suno through, and the values it returns.
+"""The ports the application uses to talk to Suno, and the values they return.
 
-The values are ours, not Suno's: the REST adapter converts the wire Structs (``wire.py``) into
-them, so no caller depends on Suno's response layout. Text a user wrote or Suno generated from it
-(titles, lyrics, style, sung words, voice names) and every URL are kept out of every ``repr``.
+The values are ours, not Suno's: the REST and MCP adapters convert their wire responses into them,
+so no caller depends on Suno's response layout. User or generated text and every URL are kept out of
+every ``repr``.
 """
 
 from __future__ import annotations
@@ -177,8 +177,8 @@ class SunoCreation:
     """The songs the request made, in Suno's order; never empty, no duplicates."""
     status: str
     """Suno's state at the answer; a replay reads it live."""
-    replayed: bool
-    """Suno recognised the idempotency key: nothing new was made (or charged)."""
+    replayed: bool | None
+    """Suno recognised the key; ``None`` means this transport does not say."""
 
 
 @dataclass(frozen=True, slots=True)

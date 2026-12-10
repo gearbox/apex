@@ -30,6 +30,7 @@ import msgspec
 import structlog
 
 from src.core.suno import SUNO_MODEL_PATTERN, SUNO_VARIETY_MAX
+from src.integrations.suno.creation_body import creation_arguments
 from src.integrations.suno.download import REDIRECT_STATUSES
 from src.integrations.suno.errors import (
     DEFAULT_RATE_LIMIT_RETRY_AFTER_S,
@@ -85,7 +86,7 @@ if TYPE_CHECKING:
     )
     from src.integrations.suno.stream import SunoStreamFetcher
 
-__all__ = ["HttpSunoClient"]
+__all__ = ["HttpSunoClient", "log_call"]
 
 logger = structlog.get_logger(__name__)
 _SUNO_MODEL = re.compile(SUNO_MODEL_PATTERN)
@@ -108,6 +109,39 @@ _REQUEST_ID: Final = re.compile(r"\A[0-9a-fA-F-]{8,64}\Z")
 _AUDIO_TYPE: Final = re.compile(r"\Aaudio/[a-z0-9.+-]{1,60}\Z")
 _CONTENT_RANGE: Final = re.compile(r"\Abytes \d{1,18}-\d{1,18}/(\d{1,18}|\*)\Z")
 _STREAMABLE_STATUSES: Final = frozenset({200, 206})
+
+
+def log_call(
+    method: str,
+    template: str,
+    status: int | None,
+    started: float,
+    error: SunoError | None,
+    *,
+    suno_code: str | None = None,
+    suno_reason: str | None = None,
+    suno_request_id: str | None = None,
+) -> None:
+    """Log one Suno call using only a path template and validated machine fields."""
+    log = logger.info if error is None else logger.warning
+    machine_fields = (
+        {}
+        if error is None
+        else {
+            "suno_code": suno_code,
+            "suno_reason": suno_reason,
+            "suno_request_id": suno_request_id,
+        }
+    )
+    log(
+        "suno.call",
+        method=method,
+        path=template,
+        status=status,
+        duration_ms=round((time.monotonic() - started) * 1000),
+        error=None if error is None else error.code,
+        **machine_fields,
+    )
 
 
 class _Operation(StrEnum):
@@ -244,7 +278,7 @@ class HttpSunoClient:
             token,
             _Operation.CREATE,
             WireCreation,
-            json=_creation_json(body),
+            json=creation_arguments(body),
             extra_headers={"Idempotency-Key": idempotency_key},
             sent_voice=body.voice_id is not None,
         )
@@ -622,24 +656,15 @@ class HttpSunoClient:
         suno_reason: str | None = None,
         suno_request_id: str | None = None,
     ) -> None:
-        log = logger.info if error is None else logger.warning
-        machine_fields = (
-            {}
-            if error is None
-            else {
-                "suno_code": suno_code,
-                "suno_reason": suno_reason,
-                "suno_request_id": suno_request_id,
-            }
-        )
-        log(
-            "suno.call",
-            method=method,
-            path=template,
-            status=status,
-            duration_ms=round((time.monotonic() - started) * 1000),
-            error=None if error is None else error.code,
-            **machine_fields,
+        log_call(
+            method,
+            template,
+            status,
+            started,
+            error,
+            suno_code=suno_code,
+            suno_reason=suno_reason,
+            suno_request_id=suno_request_id,
         )
 
 
@@ -668,34 +693,6 @@ def _creation_refusal(
         code = body.code
         return SunoRequestRefused(code if code and _SUNO_CODE.match(code) else None)
     return SunoUnavailable()
-
-
-def _creation_json(body: SunoCreateBody) -> dict[str, object]:
-    """The request body in a fixed order, so a retry sends byte-identical input; every ``None``
-    is left out."""
-    controls: dict[str, object] = {}
-    if body.controls is not None:
-        controls = {
-            name: value
-            for name, value in (
-                ("style_influence", body.controls.style_influence),
-                ("weirdness", body.controls.weirdness),
-                ("variety", body.controls.variety),
-            )
-            if value is not None
-        }
-    fields: tuple[tuple[str, object], ...] = (
-        ("title", body.title),
-        ("style", body.style),
-        ("negative_style", body.negative_style),
-        ("lyrics", body.lyrics),
-        ("instrumental", body.instrumental),
-        ("model", body.model),
-        ("vocal_gender", body.vocal_gender),
-        ("voice_id", body.voice_id),
-        ("controls", controls or None),
-    )
-    return {name: value for name, value in fields if value is not None}
 
 
 def _https_only(url: str | None) -> str | None:
