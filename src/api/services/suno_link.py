@@ -48,6 +48,7 @@ from src.core.suno_scopes import SUNO_LINK_REQUIRED_SCOPES, SUNO_SPEND_SCOPE
 from src.integrations.suno.errors import SunoError
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from uuid import UUID
 
     from src.api.services.external_accounts import ExternalAccountService
@@ -65,6 +66,24 @@ __all__ = [
 ]
 
 logger = structlog.get_logger(__name__)
+
+# RFC 6749 §4.1.2.1: authorize endpoint errors; only these values may reach logs.
+_AUTHORIZE_ERRORS: Final = frozenset(
+    {
+        "invalid_request",
+        "unauthorized_client",
+        "access_denied",
+        "unsupported_response_type",
+        "invalid_scope",
+        "server_error",
+        "temporarily_unavailable",
+    }
+)
+_ERROR_CODES: Final[Mapping[str, SunoLinkErrorCode]] = {
+    "access_denied": SunoLinkErrorCode.ACCESS_DENIED,
+    "server_error": SunoLinkErrorCode.UNAVAILABLE,
+    "temporarily_unavailable": SunoLinkErrorCode.UNAVAILABLE,
+}
 
 SUNO_LINK_RETURN_PATH: Final = "/app/studio/integrations"
 """Where the callback sends the browser when the flow named no ``return_to``."""
@@ -91,9 +110,10 @@ class LinkRedirect:
 
 
 class _Refused(Exception):
-    def __init__(self, code: SunoLinkErrorCode) -> None:
+    def __init__(self, code: SunoLinkErrorCode, *, provider_error: str | None = None) -> None:
         super().__init__(code.value)
         self.code = code
+        self.provider_error = provider_error
 
 
 class SunoLinkService:
@@ -170,7 +190,9 @@ class SunoLinkService:
             return_to = flow.return_to
             tokens = await self._connect(flow, product, code, error)
         except _Refused as refused:
-            return self._failed(product, return_to, refused.code)
+            return self._failed(
+                product, return_to, refused.code, provider_error=refused.provider_error
+            )
         except SunoError:
             return self._failed(product, return_to, SunoLinkErrorCode.UNAVAILABLE)
         except Exception as exc:
@@ -209,7 +231,11 @@ class SunoLinkService:
     ) -> TokenSet:
         """Exchange the code and store the grant; the tokens that became the link."""
         if error is not None:
-            raise _Refused(SunoLinkErrorCode.ACCESS_DENIED)
+            provider_error = error if error in _AUTHORIZE_ERRORS else "other"
+            raise _Refused(
+                _ERROR_CODES.get(error, SunoLinkErrorCode.INTERNAL_ERROR),
+                provider_error=provider_error,
+            )
         if not code:
             raise _Refused(SunoLinkErrorCode.INVALID_STATE)
         tokens = await self._oauth.exchange(code, flow.code_verifier)
@@ -233,9 +259,18 @@ class SunoLinkService:
             raise _Refused(SunoLinkErrorCode.ACCOUNT_INACTIVE) from None
 
     def _failed(
-        self, product: ProductConfig, return_to: str | None, code: SunoLinkErrorCode
+        self,
+        product: ProductConfig,
+        return_to: str | None,
+        code: SunoLinkErrorCode,
+        *,
+        provider_error: str | None = None,
     ) -> LinkRedirect:
-        logger.info("suno_link.callback_refused", product_id=product.slug, code=code.value)
+        fields: dict[str, str] = {"product_id": product.slug, "code": code.value}
+        if provider_error is not None:
+            fields["provider_error"] = provider_error
+        log = logger.warning if code is SunoLinkErrorCode.INTERNAL_ERROR else logger.info
+        log("suno_link.callback_refused", **fields)
         return LinkRedirect(
             url=self._url(product, return_to, {"suno_error": code.value}), connected=False
         )

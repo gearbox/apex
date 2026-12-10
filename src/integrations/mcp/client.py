@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, Protocol
 
 import httpx
 import msgspec
@@ -31,6 +31,7 @@ __all__ = [
     "SUPPORTED_PROTOCOL_VERSIONS",
     "McpHttpClient",
     "McpToolCall",
+    "McpToolCaller",
 ]
 
 logger = structlog.get_logger(__name__)
@@ -38,13 +39,26 @@ logger = structlog.get_logger(__name__)
 SUPPORTED_PROTOCOL_VERSIONS: Final = ("2025-11-25", "2025-06-18", "2025-03-26")
 """The first version is offered; only these versions are accepted from a server."""
 
-_MAX_CONTENT_TYPE: Final = frozenset({"application/json", "text/event-stream"})
+_ANSWER_CONTENT_TYPES: Final = frozenset({"application/json", "text/event-stream"})
 
 
 @dataclass(frozen=True, slots=True)
 class McpToolCall:
     result: ToolResult
     protocol_version: str
+
+
+class McpToolCaller(Protocol):
+    """The tool-call operation used by MCP-backed integrations."""
+
+    async def call_tool(
+        self,
+        url: str,
+        *,
+        bearer: str,
+        name: str,
+        arguments: Mapping[str, object],
+    ) -> McpToolCall: ...
 
 
 class McpHttpClient:
@@ -58,12 +72,18 @@ class McpHttpClient:
         client_name: str,
         client_version: str,
         max_body_bytes: int = 1_048_576,
+        answer_timeout_s: float = 60.0,
     ) -> None:
+        if max_body_bytes < 1:
+            raise ValueError("max_body_bytes must be positive")
+        if answer_timeout_s <= 0:
+            raise ValueError("answer_timeout_s must be positive")
         self._http = http
         self._server_label = server_label
         self._client_name = client_name
         self._client_version = client_version
         self._max_body_bytes = max_body_bytes
+        self._answer_timeout_s = answer_timeout_s
 
     async def call_tool(
         self,
@@ -205,24 +225,43 @@ class McpHttpClient:
         response_headers = httpx.Headers(response.headers)
         status = response.status_code
         try:
-            if not response.is_success:
-                body = await self._read_limited(response)
-                error = f"http_{status}"
-                raise McpHttpError(
-                    status,
-                    www_authenticate=response.headers.get("www-authenticate"),
-                    retry_after=response.headers.get("retry-after"),
-                    body=body,
-                )
-            if allowed_statuses is not None and status not in allowed_statuses:
-                error = "malformed_message"
-                raise McpProtocolError("malformed_message")
-            body = b"" if ignore_body else await self._read_limited(response)
-            decoded = None if decode is None or ignore_body else decode(body, response_headers)
+            async with asyncio.timeout(self._answer_timeout_s):
+                if not response.is_success:
+                    body = await self._read_limited(response)
+                    error = f"http_{status}"
+                    raise McpHttpError(
+                        status,
+                        www_authenticate=response.headers.get("www-authenticate"),
+                        retry_after=response.headers.get("retry-after"),
+                        body=body,
+                    )
+                if allowed_statuses is not None and status not in allowed_statuses:
+                    error = "malformed_message"
+                    raise McpProtocolError("malformed_message")
+                if ignore_body:
+                    body = b""
+                    decoded = None
+                elif decode is None:
+                    body = await self._read_limited(response)
+                    decoded = None
+                elif _content_type(response_headers) == "text/event-stream":
+                    request_id = None if json_body is None else json_body.get("id")
+                    body, decoded = await self._read_sse_answer(
+                        response,
+                        response_headers,
+                        request_id,
+                        decode,
+                    )
+                else:
+                    body = await self._read_limited(response)
+                    decoded = decode(body, response_headers)
         except McpError as exc:
             if error is None:
                 error = _error_name(exc)
             raise
+        except TimeoutError:
+            error = "transport_error"
+            raise McpTransportError() from None
         except asyncio.CancelledError:
             error = "transport_error"
             raise
@@ -256,33 +295,56 @@ class McpHttpClient:
             chunks.append(chunk)
         return b"".join(chunks)
 
+    async def _read_sse_answer[T](
+        self,
+        response: httpx.Response,
+        headers: httpx.Headers,
+        request_id: object,
+        decode: Callable[[bytes, httpx.Headers], T],
+    ) -> tuple[bytes, T]:
+        reader = _SseReader()
+        size = 0
+
+        def answer(events: list[tuple[str | None, bytes]]) -> tuple[bytes, T] | None:
+            for event, data in events:
+                if event not in (None, "message"):
+                    continue
+                candidate = _decode_json(data)
+                if not isinstance(candidate, dict):
+                    raise McpProtocolError("malformed_message")
+                if "method" in candidate or candidate.get("id") != request_id:
+                    continue
+                body = msgspec.json.encode(candidate)
+                json_headers = httpx.Headers(headers)
+                json_headers["content-type"] = "application/json"
+                return body, decode(body, json_headers)
+            return None
+
+        async for chunk in response.aiter_bytes():
+            size += len(chunk)
+            if size > self._max_body_bytes:
+                raise McpProtocolError("body_too_large")
+            parsed = answer(reader.feed(chunk))
+            if parsed is not None:
+                return parsed
+        parsed = answer(reader.close())
+        if parsed is not None:
+            return parsed
+        raise McpProtocolError("no_response")
+
     @staticmethod
     def _answer(body: bytes, headers: httpx.Headers, request_id: int) -> JsonRpcResponse:
         content_type = headers.get("content-type", "").split(";", 1)[0].strip().lower()
-        if content_type not in _MAX_CONTENT_TYPE:
+        if content_type not in _ANSWER_CONTENT_TYPES:
             raise McpProtocolError("unexpected_content_type")
-        if content_type == "application/json":
-            answer = _decode_rpc_response(_decode_json(body))
-            if answer.id != request_id:
-                raise McpProtocolError("no_response")
-            if answer.error is not None:
-                raise McpProtocolError("jsonrpc_error", code=answer.error.code)
-            return answer
-
-        for event, data in _sse_events(body):
-            if event not in (None, "message"):
-                continue
-            candidate = _decode_json(data)
-            if not isinstance(candidate, dict):
-                raise McpProtocolError("malformed_message")
-            # Notifications and server requests are skipped regardless of their ids.
-            if "method" in candidate or candidate.get("id") != request_id:
-                continue
-            answer = _decode_rpc_response(candidate)
-            if answer.error is not None:
-                raise McpProtocolError("jsonrpc_error", code=answer.error.code)
-            return answer
-        raise McpProtocolError("no_response")
+        if content_type != "application/json":
+            raise McpProtocolError("unexpected_content_type")
+        answer = _decode_rpc_response(_decode_json(body))
+        if answer.id != request_id:
+            raise McpProtocolError("no_response")
+        if answer.error is not None:
+            raise McpProtocolError("jsonrpc_error", code=answer.error.code)
+        return answer
 
     @classmethod
     def _initialize_answer(
@@ -337,27 +399,63 @@ def _decode_rpc_response(candidate: object) -> JsonRpcResponse:
         raise McpProtocolError("malformed_message") from None
 
 
-def _sse_events(body: bytes) -> list[tuple[str | None, bytes]]:
-    try:
-        text = body.decode("utf-8")
-    except UnicodeDecodeError:
-        raise McpProtocolError("malformed_message") from None
-    events: list[tuple[str | None, bytes]] = []
-    event: str | None = None
-    data: list[str] = []
+def _content_type(headers: httpx.Headers) -> str:
+    value: str = headers.get("content-type", "")
+    return value.split(";", 1)[0].strip().lower()
 
-    def finish() -> None:
-        nonlocal event, data
-        if data:
-            events.append((event, "\n".join(data).encode("utf-8")))
-        event = None
-        data = []
 
-    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-        if line == "":
-            finish()
+class _SseReader:
+    """Incremental SSE parser that retains incomplete bytes and lines across chunks."""
+
+    def __init__(self) -> None:
+        self._buffer = bytearray()
+        self._event: str | None = None
+        self._data: list[str] = []
+
+    def feed(self, chunk: bytes) -> list[tuple[str | None, bytes]]:
+        self._buffer.extend(chunk)
+        return self._lines(final=False)
+
+    def close(self) -> list[tuple[str | None, bytes]]:
+        events = self._lines(final=True)
+        self._finish(events)
+        return events
+
+    def _lines(self, *, final: bool) -> list[tuple[str | None, bytes]]:
+        events: list[tuple[str | None, bytes]] = []
+        while True:
+            ending = self._line_ending(final=final)
+            if ending is None:
+                if final and self._buffer:
+                    line = bytes(self._buffer)
+                    self._buffer.clear()
+                    self._line(line, events)
+                break
+            index, width = ending
+            line = bytes(self._buffer[:index])
+            del self._buffer[: index + width]
+            self._line(line, events)
+        return events
+
+    def _line_ending(self, *, final: bool) -> tuple[int, int] | None:
+        for index, value in enumerate(self._buffer):
+            if value == 10:
+                return index, 1
+            if value == 13:
+                if index + 1 == len(self._buffer) and not final:
+                    return None
+                return index, 2 if self._buffer[index + 1] == 10 else 1
+        return None
+
+    def _line(self, raw: bytes, events: list[tuple[str | None, bytes]]) -> None:
+        try:
+            line = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            raise McpProtocolError("malformed_message") from None
+        if not line:
+            self._finish(events)
         elif line.startswith(":"):
-            continue
+            return
         else:
             field, separator, value = line.partition(":")
             if not separator:
@@ -365,11 +463,15 @@ def _sse_events(body: bytes) -> list[tuple[str | None, bytes]]:
             elif value.startswith(" "):
                 value = value[1:]
             if field == "event":
-                event = value
+                self._event = value
             elif field == "data":
-                data.append(value)
-    finish()
-    return events
+                self._data.append(value)
+
+    def _finish(self, events: list[tuple[str | None, bytes]]) -> None:
+        if self._data:
+            events.append((self._event, "\n".join(self._data).encode("utf-8")))
+        self._event = None
+        self._data = []
 
 
 def _error_name(error: McpError) -> str:

@@ -17,7 +17,6 @@ _ORCHESTRATORS = frozenset(
         "src/api/services/suno_analysis.py",
         "src/api/services/suno_generation/processor.py",
         "src/api/services/suno_generation/keep.py",
-        "src/api/services/suno_generation/stream.py",
     }
 )
 # The request and read sides of Suno generation know nothing of the adapter.
@@ -127,3 +126,12 @@ def test_the_generation_request_and_read_sides_never_import_an_integration() -> 
     for name in _ADAPTER_FREE:
         offenders = {m for m in _imports(_ROOT / name) if _under(m, "src.integrations")}
         assert not offenders, name
+
+
+def test_rest_adapter_and_port_do_not_expose_creation_or_streaming() -> None:
+    from src.integrations.suno.http_client import HttpSunoClient
+    from src.integrations.suno.port import SunoClientPort
+
+    for method in ("create_song", "open_stream"):
+        assert not hasattr(HttpSunoClient, method)
+        assert not hasattr(SunoClientPort, method)

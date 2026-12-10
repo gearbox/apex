@@ -33,7 +33,6 @@ REQUESTS = [
     ("GET", f"/v1/studio/suno-generations/{_ID}"),
     ("POST", f"/v1/studio/suno-songs/{_ID}/keep"),
     ("DELETE", f"/v1/studio/suno-songs/{_ID}"),
-    ("GET", f"/v1/content/suno-songs/{_ID}"),
     ("GET", "/v1/integrations/suno/account"),
     ("GET", "/v1/integrations/suno/voices"),
 ]
@@ -159,11 +158,17 @@ def test_the_route_table_is_exactly_the_documented_endpoints() -> None:
             ("GET", "/v1/studio/suno-generations/{generation_id:uuid}"),
             ("POST", "/v1/studio/suno-songs/{song_id:uuid}/keep"),
             ("DELETE", "/v1/studio/suno-songs/{song_id:uuid}"),
-            ("GET", "/v1/content/suno-songs/{song_id:uuid}"),
             ("GET", "/v1/integrations/suno/account"),
             ("GET", "/v1/integrations/suno/voices"),
         ]
     )
+
+
+async def test_suno_song_stream_route_is_gone() -> None:
+    async with AsyncTestClient(app=_app(SYNTHARA_CONFIG)) as client:
+        response = await client.get(f"/v1/content/suno-songs/{_ID}")
+
+    assert response.status_code == 404
 
 
 def test_the_openapi_schema_builds_with_the_new_shapes() -> None:
@@ -177,3 +182,7 @@ def test_the_openapi_schema_builds_with_the_new_shapes() -> None:
 
     components = set(schema["components"]["schemas"])
     assert {"SunoGenerationOut", "SunoSongVersionOut", "SunoAccountOut"} <= components
+    assert not any("/content/suno-songs/" in path for path in schema["paths"])
+    song_properties = schema["components"]["schemas"]["SunoSongVersionOut"]["properties"]
+    assert "song_url" in song_properties
+    assert "stream_url" not in song_properties

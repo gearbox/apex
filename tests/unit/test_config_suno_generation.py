@@ -48,7 +48,7 @@ def test_the_defaults_are_the_locked_ones() -> None:
     assert settings.suno_generation_batch_size == 20
     assert settings.suno_generation_submit_deadline_seconds == 600
     assert settings.suno_generation_deadline_seconds == 900
-    assert settings.suno_stream_host_suffixes == ""
+    assert settings.suno_mcp_url == "https://api.suno.com/mcp"
     assert SUNO_SPEND_SCOPE == "credits:spend"
 
 
@@ -71,7 +71,6 @@ def test_a_disabled_generation_never_blocks_boot() -> None:
         suno_generation_enabled=False,
         suno_download_host_suffixes="cdn1.suno.ai",
         suno_generate_scopes="",
-        suno_stream_host_suffixes="com",
     )
 
     assert not settings.suno_generation_active
@@ -110,12 +109,14 @@ def test_generate_scopes_without_spending_fail_boot() -> None:
     assert "suno_generate_scopes" in str(caught.value)
 
 
-@pytest.mark.parametrize("suffixes", ["com", "https://cdn1.suno.ai", "10.0.0.1"])
-def test_a_bad_stream_suffix_fails_boot_naming_the_setting(suffixes: str) -> None:
+@pytest.mark.parametrize(
+    "url", ["http://api.suno.com/mcp", "/mcp", "https://api.suno.com/mcp#fragment"]
+)
+def test_suno_mcp_url_must_be_https(url: str) -> None:
     with pytest.raises(ValidationError) as caught:
-        _build(suno_stream_host_suffixes=suffixes)
+        _build(suno_mcp_url=url)
 
-    assert "suno_stream_host_suffixes" in str(caught.value)
+    assert "suno_mcp_url" in str(caught.value)
 
 
 def test_the_submit_deadline_stays_below_sunos_idempotency_window() -> None:

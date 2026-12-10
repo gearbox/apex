@@ -8,7 +8,7 @@ Endpoints:
   POST   /v1/studio/suno-songs/{id}/keep         — keep a song: download it as an audio version
   DELETE /v1/studio/suno-songs/{id}              — dismiss a song version (204)
 
-Listening is ``GET /v1/content/suno-songs/{id}`` (``routes/content.py``). Everything answers 404
+Songs open on Suno at ``song_url`` until they are kept as Apex track audio. Everything answers 404
 unless ``SUNO_GENERATION_ENABLED``, the Suno link and the studio are on and the product has the
 ``studio`` feature. The request only queues: the generation worker talks to Suno. Free in Apex
 (Suno's credits pay). Contract: docs/contracts/studio-contract.md §18.

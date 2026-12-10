@@ -20,11 +20,9 @@ Where the shapes come from (Suno publishes none):
   S2b): the account usage, the voices page, the download's ``requires_credit`` (its
   ``credits_remaining``) and ``ok`` answers, and a clip while ``streaming`` (``song_url``; no
   ``duration`` yet);
-* **from Suno's tool definitions, proven by the paid live test**
-  (``tests/live/test_suno_generation_live.py``): the creation path ``POST /audio``, its
-  ``Idempotency-Key`` header and ``Idempotency-Replayed`` answer header, the creation answer (the
-  recorded tool answer ``{clip_ids, created_at, id, status}``), and the ``/audio/{id}/stream``
-  route.
+* the MCP ``audio-create`` answer is read from the leading JSON value of its first text block
+  (E11, D5 prime); the paid live fixture records only the block count, leading JSON key/value types and
+  whether trailing prose follows it.
 
 The opt-in live tests (``tests/live/test_suno_live.py``, ``test_suno_generation_live.py``) are what
 check all of this against Suno.
@@ -129,13 +127,12 @@ class WireDownload(Struct, frozen=True, kw_only=True):
 
 
 class WireCreation(Struct, frozen=True, kw_only=True):
-    """``POST /audio``: the tool layer's ``{clip_ids, created_at, id, status}``; the REST path and
-    the ``Idempotency-Key`` header are from the tool definition, proven by the paid live test."""
+    """Suno's ``audio-create`` creation answer (MCP, the leading JSON of its text block; E11):
+    ``{clip_ids, created_at, id, status}``."""
 
     id: Annotated[str, Meta(min_length=1)]
     status: str
-    clip_ids: list[str] | None = None
-    """Absent: the answer is the one clip ``id``."""
+    clip_ids: Annotated[list[str], Meta(min_length=1)]
 
 
 class WireAccountPlan(Struct, frozen=True, kw_only=True):

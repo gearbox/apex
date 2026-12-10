@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import TYPE_CHECKING
 
@@ -13,7 +14,7 @@ from src.integrations.mcp.client import McpHttpClient
 from src.integrations.mcp.errors import McpHttpError, McpProtocolError, McpTransportError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import AsyncIterator, Callable
 
 _URL = "https://mcp.example.test/mcp"
 _TOKEN = "secret-bearer-9c2"
@@ -31,6 +32,9 @@ def _rpc_result(request_id: int, result: object) -> dict[str, object]:
 
 def _client(
     handler: Callable[[httpx.Request], httpx.Response],
+    *,
+    answer_timeout_s: float = 60.0,
+    max_body_bytes: int = 1_048_576,
 ) -> tuple[McpHttpClient, httpx.AsyncClient, list[httpx.Request]]:
     requests: list[httpx.Request] = []
 
@@ -40,10 +44,41 @@ def _client(
 
     http = httpx.AsyncClient(follow_redirects=False, transport=httpx.MockTransport(answer))
     return (
-        McpHttpClient(http, server_label="test-mcp", client_name="apex", client_version="0.58.2"),
+        McpHttpClient(
+            http,
+            server_label="test-mcp",
+            client_name="apex",
+            client_version="0.58.2",
+            answer_timeout_s=answer_timeout_s,
+            max_body_bytes=max_body_bytes,
+        ),
         http,
         requests,
     )
+
+
+class _ChunkStream(httpx.AsyncByteStream):
+    def __init__(
+        self,
+        chunks: list[bytes],
+        *,
+        keep_open: bool = False,
+        interval_s: float = 0.01,
+    ) -> None:
+        self.chunks = chunks
+        self.keep_open = keep_open
+        self.interval_s = interval_s
+        self.closed = False
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for chunk in self.chunks:
+            yield chunk
+        while self.keep_open:
+            await asyncio.sleep(self.interval_s)
+            yield b": keep-alive\n\n"
+
+    async def aclose(self) -> None:
+        self.closed = True
 
 
 def _successful_handler(
@@ -157,6 +192,122 @@ async def test_sse_without_matching_id_is_no_response() -> None:
     async with http:
         with pytest.raises(McpProtocolError, match="no_response"):
             await client.call_tool(_URL, bearer=_TOKEN, name="audio-create", arguments={})
+
+
+async def test_sse_answer_returns_while_the_stream_stays_open() -> None:
+    stream = _ChunkStream(
+        [b'data: {"jsonrpc":"2.0","id":2,"result":{"structuredContent":{"ok":true}}}\n\n'],
+        keep_open=True,
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and json.loads(request.content).get("method") == "tools/call":
+            return httpx.Response(200, stream=stream, headers={"content-type": "text/event-stream"})
+        return _successful_handler(request)
+
+    client, http, _ = _client(handler)
+    async with http:
+        answer = await asyncio.wait_for(
+            client.call_tool(_URL, bearer=_TOKEN, name="audio-create", arguments={}), timeout=3
+        )
+
+    assert answer.result.structuredContent == {"ok": True}
+    assert stream.closed
+
+
+async def test_sse_event_split_across_chunks() -> None:
+    stream = _ChunkStream(
+        [
+            b"eve",
+            b"nt: message\r",
+            b"\n",
+            b"da",
+            b'ta: {"jsonrpc":"2.0",\r',
+            b"\n",
+            b'data: "id":2,"result":{"structuredContent":{"ok":true}}}\r',
+            b"\n\r",
+            b"\n",
+        ]
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and json.loads(request.content).get("method") == "tools/call":
+            return httpx.Response(200, stream=stream, headers={"content-type": "text/event-stream"})
+        return _successful_handler(request)
+
+    client, http, _ = _client(handler)
+    async with http:
+        answer = await client.call_tool(_URL, bearer=_TOKEN, name="audio-create", arguments={})
+
+    assert answer.result.structuredContent == {"ok": True}
+
+
+async def test_sse_multibyte_character_split_across_chunks() -> None:
+    payload = '{"jsonrpc":"2.0","id":2,"result":{"structuredContent":{"text":"café"}}}'
+    encoded = f"data: {payload}\n\n".encode()
+    split = encoded.index("é".encode()) + 1
+    stream = _ChunkStream([encoded[:split], encoded[split:]])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and json.loads(request.content).get("method") == "tools/call":
+            return httpx.Response(200, stream=stream, headers={"content-type": "text/event-stream"})
+        return _successful_handler(request)
+
+    client, http, _ = _client(handler)
+    async with http:
+        answer = await client.call_tool(_URL, bearer=_TOKEN, name="audio-create", arguments={})
+
+    assert answer.result.structuredContent == {"text": "café"}
+
+
+async def test_sse_keepalives_without_answer_hit_the_deadline() -> None:
+    stream = _ChunkStream([], keep_open=True, interval_s=0.03)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and json.loads(request.content).get("method") == "tools/call":
+            return httpx.Response(200, stream=stream, headers={"content-type": "text/event-stream"})
+        return _successful_handler(request)
+
+    client, http, _ = _client(handler, answer_timeout_s=0.5)
+    async with http:
+        with pytest.raises(McpTransportError, match="transport_error"):
+            await client.call_tool(_URL, bearer=_TOKEN, name="audio-create", arguments={})
+
+    assert stream.closed
+
+
+async def test_sse_endless_stream_hits_the_byte_cap() -> None:
+    stream = _ChunkStream([b":" + b"x" * 128 + b"\n\n"], keep_open=True)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and json.loads(request.content).get("method") == "tools/call":
+            return httpx.Response(200, stream=stream, headers={"content-type": "text/event-stream"})
+        return _successful_handler(request)
+
+    client, http, _ = _client(handler, max_body_bytes=256)
+    async with http:
+        with pytest.raises(McpProtocolError, match="body_too_large"):
+            await client.call_tool(_URL, bearer=_TOKEN, name="audio-create", arguments={})
+
+    assert stream.closed
+
+
+async def test_sse_stream_is_closed_after_the_answer() -> None:
+    stream = _ChunkStream(
+        [b'data: {"jsonrpc":"2.0","id":2,"result":{"structuredContent":{"ok":true}}}\n\n'],
+        keep_open=True,
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and json.loads(request.content).get("method") == "tools/call":
+            return httpx.Response(200, stream=stream, headers={"content-type": "text/event-stream"})
+        return _successful_handler(request)
+
+    client, http, _ = _client(handler)
+    async with http:
+        await client.call_tool(_URL, bearer=_TOKEN, name="audio-create", arguments={})
+
+    assert stream.closed
 
 
 async def test_unsupported_protocol_version_is_refused_before_tools_call() -> None:

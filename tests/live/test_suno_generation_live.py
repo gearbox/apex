@@ -25,7 +25,13 @@ import httpx
 import pytest
 from uuid_utils.compat import uuid7
 
-from src.integrations.mcp.client import SUPPORTED_PROTOCOL_VERSIONS, McpHttpClient, _sse_events
+from src.integrations.mcp.client import (
+    SUPPORTED_PROTOCOL_VERSIONS,
+    McpHttpClient,
+    McpToolCall,
+    _SseReader,
+)
+from src.integrations.mcp.content import first_text_block
 from src.integrations.suno import mcp_creation as mcp_creation_module
 from src.integrations.suno.mcp_creation import McpSunoCreator
 from src.integrations.suno.oauth import SunoOAuthClient
@@ -103,7 +109,8 @@ def _rpc_payload(response: httpx.Response, request_id: int) -> dict[str, Any]:
             return {}
         return value if isinstance(value, dict) else {}
     if content_type == "text/event-stream":
-        for event, data in _sse_events(response.content):
+        reader = _SseReader()
+        for event, data in [*reader.feed(response.content), *reader.close()]:
             if event not in (None, "message"):
                 continue
             try:
@@ -249,6 +256,7 @@ def _tool_summaries(tools: list[Any]) -> list[dict[str, object]]:
         summaries.append(
             {
                 "name": name if isinstance(name, str) else "<unknown>",
+                "has_output_schema": "outputSchema" in tool,
                 "has_ui_resource": _ui_resource_uri(tool) is not None,
                 "meta_keys": sorted(meta) if isinstance(meta, dict) else [],
                 "ui_keys": sorted(ui) if isinstance(ui, dict) else [],
@@ -367,16 +375,28 @@ def _answer_record(
         if isinstance(result, dict):
             content = result.get("content")
             blocks = content if isinstance(content, list) else []
-            record["result"] = {
-                "content": [
-                    {"type": block["type"]}
+            is_error = result.get("isError", False)
+            first_text = next(
+                (
+                    block
                     for block in blocks
-                    if isinstance(block, dict) and isinstance(block.get("type"), str)
-                ],
+                    if isinstance(block, dict)
+                    and block.get("type") == "text"
+                    and isinstance(block.get("text"), str)
+                ),
+                None,
+            )
+            record["result"] = {
+                "content_block_count": len(blocks),
+                "content": (
+                    [_content_block_summary(first_text)]
+                    if not is_error and first_text is not None
+                    else []
+                ),
                 "structuredContent": _shape(result.get("structuredContent"))
                 if "structuredContent" in result
                 else None,
-                "isError": result.get("isError", False),
+                "isError": is_error,
             }
         elif "error" in envelope:
             record["jsonrpc_error"] = _shape(envelope["error"])
@@ -385,6 +405,88 @@ def _answer_record(
     else:
         record["answer"] = _shape(envelope)
     return record
+
+
+class _RecordingMcp:
+    """Retain the redacted tool envelope after the generic client decodes JSON or SSE."""
+
+    def __init__(
+        self,
+        client: McpHttpClient,
+        response_metadata: list[dict[str, object]],
+        records: list[dict[str, object]],
+    ) -> None:
+        self._client = client
+        self._response_metadata = response_metadata
+        self._records = records
+
+    async def call_tool(self, url: str, **kwargs: Any) -> McpToolCall:
+        call = await self._client.call_tool(url, **kwargs)
+        metadata = self._response_metadata.pop(0)
+        first_text = None if call.result.isError else first_text_block(call.result)
+        self._records.append(
+            {
+                **metadata,
+                "result": {
+                    "content_block_count": len(call.result.content),
+                    "content": (
+                        [_content_block_summary({"type": "text", "text": first_text})]
+                        if first_text is not None
+                        else []
+                    ),
+                    "structuredContent": (
+                        _shape(call.result.structuredContent)
+                        if call.result.structuredContent is not None
+                        else None
+                    ),
+                    "isError": call.result.isError,
+                },
+            }
+        )
+        return call
+
+
+def _content_block_summary(block: Any) -> dict[str, object]:
+    if not isinstance(block, dict) or not isinstance(block.get("type"), str):
+        return {"type": "<malformed>"}
+    if block["type"] != "text" or not isinstance(block.get("text"), str):
+        return {"type": block["type"]}
+    text = block["text"]
+    leading = text.lstrip()
+    summary: dict[str, object] = {
+        "type": "text",
+        "text_length": len(text),
+        "starts_with_brace": leading.startswith("{"),
+    }
+    try:
+        decoded, end = json.JSONDecoder().raw_decode(leading)
+    except json.JSONDecodeError:
+        summary["leading_json"] = {"decodes": False}
+    else:
+        keys = decoded if isinstance(decoded, dict) else {}
+        summary["leading_json"] = {
+            "decodes": True,
+            "keys": {
+                key: (value if key == "status" and isinstance(value, str) else _value_type(value))
+                for key, value in sorted(keys.items())
+            },
+            "trailing_length": len(leading) - end,
+        }
+    return summary
+
+
+def _value_type(value: Any) -> str:
+    if isinstance(value, list):
+        return f"list[{len(value)}]"
+    if isinstance(value, dict):
+        return "object"
+    if isinstance(value, str):
+        return "str"
+    if isinstance(value, bool):
+        return "bool"
+    if value is None:
+        return "null"
+    return type(value).__name__
 
 
 async def test_record_suno_mcp_creation_and_free_shapes(
@@ -502,6 +604,7 @@ async def test_record_suno_mcp_creation_and_free_shapes(
             "creation_arguments",
             lambda body: {**real_arguments(body), "duration": _DURATION_S},
         )
+        create_response_metadata: list[dict[str, object]] = []
         create_records: list[dict[str, object]] = []
         insufficient_scope: list[str] = []
 
@@ -520,19 +623,24 @@ async def test_record_suno_mcp_creation_and_free_shapes(
                     if match:
                         insufficient_scope.extend(match.group(1).split())
                     return
-            await response.aread()
-            envelope = _rpc_payload(response, int(request.get("id", 2)))
-            create_records.append(_answer_record(response, envelope, result_envelope=True))
+            create_response_metadata.append(
+                {"status": response.status_code, "content_type": _content_type(response)}
+            )
 
         http.event_hooks["response"].append(capture_paid_create)
         creator = McpSunoCreator(
-            McpHttpClient(
-                http,
-                server_label="suno",
-                client_name="apex",
-                client_version=_CLIENT_VERSION,
+            _RecordingMcp(
+                McpHttpClient(
+                    http,
+                    server_label="suno",
+                    client_name="apex",
+                    client_version=_CLIENT_VERSION,
+                ),
+                create_response_metadata,
+                create_records,
             ),
             url=_MCP_URL,
+            max_clips=2,
         )
         try:
             creation = await creator.create_song(tokens.access, _BODY, idempotency_key=key)
@@ -540,9 +648,11 @@ async def test_record_suno_mcp_creation_and_free_shapes(
             if insufficient_scope:
                 pytest.fail("Suno MCP requires additional scopes: " + " ".join(insufficient_scope))
             raise
+        finally:
+            if create_records:
+                _save("create_ok", create_records[-1])
         assert len(creation.clip_ids) == 2, "paid audio-create did not return two clips"
         assert create_records, "paid audio-create response was not captured"
-        _save("create_ok", create_records[-1])
 
         # Check creation argument names against Suno's advertised input schema.
         list_session, _ = await _open_session(http, tokens.access)
