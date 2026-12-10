@@ -23,6 +23,7 @@ from msgspec import Meta, Struct
 from src.core.enums import StudioDocumentKind, StudioSectionKind
 from src.studio.constraints import (
     DELIVERY_ITEM_MAX,
+    SECTION_LABEL_MAX,
     STYLE_ITEM_MAX,
     SUNO_MODEL_PATTERN,
     SUNO_VARIETY_MAX,
@@ -80,7 +81,7 @@ class PlanSection(Struct, frozen=True, kw_only=True, forbid_unknown_fields=True)
 
     id: UUID
     kind: StudioSectionKind
-    label: Annotated[str, Meta(min_length=1, max_length=60)] | None = None
+    label: Annotated[str, Meta(min_length=1, max_length=SECTION_LABEL_MAX)] | None = None
     duration_seconds: Annotated[int, Meta(ge=1, le=600)] | None = None  # planned, not exported
     style: StyleSpec = StyleSpec()
     delivery: Annotated[tuple[DeliveryTag, ...], Meta(max_length=12)] = ()

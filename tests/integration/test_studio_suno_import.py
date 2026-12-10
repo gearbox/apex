@@ -48,6 +48,7 @@ from tests.integration.test_studio_routes import (
     _lyrics_body,
     _plan_body,
 )
+from tests.studio_suno_header_cases import SUNO_HEADER_SEPARATORS_LYRICS
 from tests.studio_support import (
     GOLDEN_EXCLUDE,
     GOLDEN_LYRICS,
@@ -184,6 +185,39 @@ async def _store_legacy_tempo_tag(session: AsyncSession, version_id: UUID, tag: 
 
 
 class TestFirstImport:
+    async def test_reported_dash_headers_preview_as_ten_sections_without_warnings(
+        self, enabled_studio: StudioWorld
+    ) -> None:
+        w = enabled_studio
+        track = await w.new_track("Header separators")
+        out = await w.import_suno(
+            track,
+            lyrics=SUNO_HEADER_SEPARATORS_LYRICS,
+            language="en",
+            dry_run=True,
+        )
+
+        assert out.dry_run and not out.created
+        assert len(out.plan.sections) == 10
+        assert [section.kind for section in out.plan.sections] == [
+            K.INTRO,
+            K.VERSE,
+            K.DROP,
+            K.CHORUS,
+            K.INSTRUMENTAL,
+            K.VERSE,
+            K.BRIDGE,
+            K.DROP,
+            K.CHORUS,
+            K.OUTRO,
+        ]
+        assert out.plan.sections[8].label == "Final Chorus"
+        assert "instrunental" in out.plan.sections[7].style.tags
+        assert not out.plan.sections[7].instrumental
+        assert _codes(out) == []
+        assert out.round_trip.lyrics is False  # export writes canonical ':' headers
+        assert await w.version_count(track) == 0
+
     async def test_prose_style_with_suno_sized_items_imports(
         self, enabled_studio: StudioWorld
     ) -> None:

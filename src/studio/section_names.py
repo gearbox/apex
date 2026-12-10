@@ -67,6 +67,8 @@ _DISPLAY_NAMES: Final[Mapping[K, str]] = {
     K.POST_CHORUS: "Post-Chorus",
 }
 
+_NAME_MODIFIERS: Final = frozenset({"final", "last"})
+
 _MAX_NUMBER_DIGITS: Final = 2
 """A header name may end in a number of one or two digits (``Verse 2``, ``Pre-Chorus 12``)."""
 
@@ -130,21 +132,46 @@ def rendered_labels(sections: Iterable[tuple[K, str | None]]) -> list[str]:
 def resolve_kind(name: str) -> K | None:
     """The kind a header name stands for (``Verse 2`` -> verse, ``Refrain`` -> chorus), or ``None``.
 
-    A trailing number of one or two digits is ignored. Matching is casefolded and treats ``-``
-    like a space, so ``Pre-Chorus``, ``pre chorus`` and ``PRE-CHORUS 2`` are the same name.
+    One leading ``Final`` or ``Last`` and a trailing number of one or two digits are ignored.
+    Matching is casefolded and treats ``-`` like a space, so ``Pre-Chorus``, ``pre chorus`` and
+    ``PRE-CHORUS 2`` are the same name.
     """
-    base = _base_name(name)
+    text = name.strip()
+    end = 0
+    while end < len(text) and not text[end].isspace():
+        end += 1
+    if end < len(text) and text[:end].casefold() in _NAME_MODIFIERS:
+        text = text[end:].lstrip()
+    base = _base_name(text)
     return None if base is None else ALIASES.get(_key(base))
 
 
 def split_header(content: str) -> tuple[str, list[str]]:
     """Split the inside of a header bracket into its name and its descriptors.
 
-    ``'Verse 1: whispered, cello'`` -> ``('Verse 1', ['whispered', 'cello'])``. The split is at the
-    **first** ``:`` only (a descriptor may contain one); descriptors are split on ``,``, trimmed,
-    and empty ones are dropped.
+    ``'Verse 1 - whispered, cello'`` -> ``('Verse 1', ['whispered', 'cello'])``. Split at the
+    earliest ``:`` or ``|`` (anywhere), or a hyphen, en dash or em dash with whitespace on both
+    sides.
+    Descriptors are split on ``,``, trimmed, and empty ones are dropped.
     """
-    name, _, rest = content.partition(":")
+    separator = -1
+    for index, char in enumerate(content):
+        if char in ":|":
+            separator = index
+            break
+        if (
+            char in "-\u2013\u2014"
+            and index > 0
+            and index + 1 < len(content)
+            and content[index - 1].isspace()
+            and content[index + 1].isspace()
+        ):
+            separator = index
+            break
+    if separator == -1:
+        name, rest = content, ""
+    else:
+        name, rest = content[:separator], content[separator + 1 :]
     descriptors = [item.strip() for item in rest.split(",")]
     return name.strip(), [item for item in descriptors if item]
 
@@ -152,6 +179,7 @@ def split_header(content: str) -> tuple[str, list[str]]:
 def is_header_text(content: str) -> bool:
     """Whether the text inside a bracket reads as a section header.
 
-    True iff the part before the first ``:`` resolves to a kind (optionally followed by a number).
+    True iff the part before the first separator resolves to a kind (optionally modified and/or
+    followed by a number).
     """
     return resolve_kind(split_header(content)[0]) is not None

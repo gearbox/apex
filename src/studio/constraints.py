@@ -72,6 +72,7 @@ __all__ = [
     "MEMORY_THEME_MAX",
     "MEMORY_TITLE_MAX",
     "OUT_OF_RANGE",
+    "SECTION_LABEL_MAX",
     "STORYBOARD_MAX_BYTES",
     "STORYBOARD_MAX_SHOTS",
     "STORYBOARD_SHOT_MAX_MS",
@@ -168,6 +169,8 @@ STYLE_ITEM_MAX: Final = 1000
 """Maximum characters in one style or avoid item; Suno's complete text box is 1000 characters."""
 DELIVERY_ITEM_MAX: Final = 200
 """Maximum characters in one delivery item."""
+SECTION_LABEL_MAX: Final = 60
+"""Maximum characters in a plan section's optional label."""
 SUNO_MODEL_PATTERN: Final = _CORE_SUNO_MODEL_PATTERN
 """Accepted Suno model identifier format."""
 SUNO_CONTROL_DECIMALS: Final = 2

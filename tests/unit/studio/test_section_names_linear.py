@@ -150,8 +150,25 @@ class TestLinearTime:
         resolve_kind(name)
         is_header_text(name)
 
+    @pytest.mark.parametrize(
+        "content",
+        [
+            "-" * 20_000,
+            "|" * 20_000,
+            "a" + " - " * 6_666,
+            "Final " * 3_333,
+            "Chorus|" + "x" * 19_993,
+        ],
+    )
+    def test_new_separators_and_modifiers_are_linear_at_the_size_limit(self, content: str) -> None:
+        section_names.split_header(content)
+        resolve_kind(content)
+        is_header_text(content)
+
     def test_the_answers_at_the_size_limit_are_the_right_ones(self) -> None:
         assert resolve_kind("a" + " " * 20_000 + "x") is None
         assert resolve_kind("Verse" + " " * 20_000 + "1") is K.VERSE
         assert resolve_kind("Verse" + " " * 20_000 + "123") is None
         assert is_header_text("Chorus" + " " * 20_000 + "2: whispered")
+        assert is_header_text("Final Chorus - airy")
+        assert not is_header_text("whisper - airy")

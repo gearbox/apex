@@ -15,6 +15,7 @@ from src.studio.section_names import (
     resolve_kind,
     split_header,
 )
+from tests.studio_suno_header_cases import HEADER_CASES, HeaderCase
 
 pytestmark = pytest.mark.unit
 
@@ -100,14 +101,46 @@ class TestResolveKind:
         assert resolve_kind(name) is kind
 
     @pytest.mark.parametrize(
+        ("name", "kind"),
+        [
+            ("Final Chorus", K.CHORUS),
+            ("Last Verse 2", K.VERSE),
+            ("fInAl  CHORUS 1", K.CHORUS),
+        ],
+    )
+    def test_one_leading_final_or_last_modifier_is_ignored(self, name: str, kind: K) -> None:
+        assert resolve_kind(name) is kind
+
+    @pytest.mark.parametrize(
         "name",
-        ["", "   ", "1", "Verse 100", "Verse 1a", "Verse one", "whispered", "Chorus!", "Verses"],
+        [
+            "",
+            "   ",
+            "1",
+            "Verse 100",
+            "Verse 1a",
+            "Verse one",
+            "whispered",
+            "Chorus!",
+            "Verses",
+            "Final",
+            "Last",
+            "Final Last Chorus",
+            "FinalChorus",
+        ],
     )
     def test_anything_else_is_unknown(self, name: str) -> None:
         assert resolve_kind(name) is None
 
 
 class TestSplitHeader:
+    @pytest.mark.parametrize("case", HEADER_CASES, ids=lambda case: case.header)
+    def test_contract_examples(self, case: HeaderCase) -> None:
+        # The shared cases are also exercised through the full parser below.
+        assert split_header(case.header[1:-1]) == (case.name, list(case.split_descriptors))
+        assert resolve_kind(case.name) is case.resolved_kind
+        assert is_header_text(case.header[1:-1]) is (case.resolved_kind is not None)
+
     def test_splits_name_from_descriptors(self) -> None:
         assert split_header("Verse 1: whispered, cello") == ("Verse 1", ["whispered", "cello"])
 
@@ -122,6 +155,10 @@ class TestSplitHeader:
 
     def test_empty_name_is_kept_empty(self) -> None:
         assert split_header(": x") == ("", ["x"])
+
+    @pytest.mark.parametrize("content", [": x", "| x", " - x"])
+    def test_all_separators_can_leave_an_empty_name(self, content: str) -> None:
+        assert split_header(content) == ("", ["x"])
 
 
 class TestIsHeaderText:

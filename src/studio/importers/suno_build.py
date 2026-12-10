@@ -311,7 +311,7 @@ def _match_parent_sections(
         if section.header_line is not None:
             claim(index, parent_headers, section.header_line)
     for index, section in enumerate(sections):
-        if matches[index] is None and section.header_line is not None:
+        if matches[index] is None and section.header_line is not None and section.header_name:
             claim(index, parent_labels, section.header_name)
     return matches
 
@@ -342,12 +342,16 @@ def _build_plan_sections(
         parent = parent_sections[match] if match is not None else None
         if parent is not None and verbatim[index]:
             label = parent.label
-            if label is None and defaults[index] != section.header_name:
+            if label is None and section.header_name and defaults[index] != section.header_name:
                 # The parent relied on a number that the new neighbours changed: pin the name.
                 label = section.header_name
             built.append(msgspec.structs.replace(parent, label=label))
             continue
-        explicit = section.header_line is not None and section.header_name != defaults[index]
+        explicit = (
+            section.header_line is not None
+            and bool(section.header_name)
+            and section.header_name != defaults[index]
+        )
         built.append(
             PlanSection(
                 id=ids[index],
