@@ -110,7 +110,7 @@ async def test_the_wiring_builds_from_validated_settings_and_closes() -> None:
         redis_url="redis://localhost:6379/0",
     )
 
-    stack = build_suno_stack(settings, MagicMock())
+    stack = build_suno_stack(settings, MagicMock(), max_clips=2)
 
     assert stack.api_http is not stack.download_http
     for client in (stack.api_http, stack.download_http):

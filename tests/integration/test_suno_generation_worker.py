@@ -141,6 +141,17 @@ async def test_a_generation_is_submitted_polled_and_succeeds(world: GenerationWo
     assert {event["user_id"] for event in world.bus.published} == {user.id}
 
 
+async def test_one_clip_creation_stores_one_song(world: GenerationWorld) -> None:
+    _, _, generation_id = await _queued(world)
+    world.suno.clips_per_creation = 1
+
+    await world.processor().submit_due()
+
+    (song,) = await world.songs(generation_id)
+    assert (song.position, song.external_ref) == (0, _clips(world, generation_id)[0])
+    assert (await world.generation(generation_id)).status == "submitted"
+
+
 async def test_a_poll_that_changes_nothing_announces_nothing(world: GenerationWorld) -> None:
     _, generation_id, _ = await _submitted(world)
     await _poll(world, generation_id)  # the first answer brings titles and song pages
@@ -527,7 +538,7 @@ async def test_a_generation_deleted_while_it_is_submitted_is_dropped(
     assert world.bus.published == []
 
 
-async def test_the_lease_is_three_suno_timeouts(world: GenerationWorld) -> None:
+async def test_the_lease_covers_two_mcp_sessions(world: GenerationWorld) -> None:
     _, _, generation_id = await _queued(world)
     leased: list[float] = []
 
@@ -541,7 +552,7 @@ async def test_the_lease_is_three_suno_timeouts(world: GenerationWorld) -> None:
 
     await world.processor().submit_due()
 
-    assert 55 <= leased[0] <= 60  # 3 x SUNO_HTTP_TIMEOUT_SECONDS (20)
+    assert 155 <= leased[0] <= 160  # 8 MCP exchanges x SUNO_HTTP_TIMEOUT_SECONDS (20)
 
 
 # ---------------------------------------------------------------------------

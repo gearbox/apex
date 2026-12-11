@@ -27,6 +27,7 @@ from src.core.config import get_settings
 from src.core.logging import configure_logging
 from src.core.redis import get_operational_redis_client
 from src.db import init_db
+from src.studio.constraints import SUNO_SONGS_PER_GENERATION
 from src.studio.services.suno_generation_events import SunoGenerationEvents
 from src.workers.base import PeriodicWorker
 
@@ -117,12 +118,15 @@ async def _run(settings: Settings, shutdown: asyncio.Event) -> None:
             health_check_interval=settings.redis_health_check_interval_seconds,
             max_connections=settings.redis_operational_max_connections,
         )
-    stack = build_suno_stack(settings, db_manager.session_factory)
+    stack = build_suno_stack(
+        settings, db_manager.session_factory, max_clips=SUNO_SONGS_PER_GENERATION
+    )
     worker = SunoGenerationWorker(
         processor=SunoGenerationProcessor(
             sessions=db_manager.session_factory,
             accounts=stack.accounts,
             suno=stack.client,
+            creator=stack.creator,
             events=SunoGenerationEvents(EventBus(enabled=settings.redis_url is not None)),
             settings=settings,
         ),

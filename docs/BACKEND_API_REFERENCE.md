@@ -702,7 +702,6 @@ UI rules: **`docs/contracts/studio-contract.md` §18**.
 | GET | `/v1/studio/suno-generations/{id}` | One generation (the polling fallback of the event) |
 | POST | `/v1/studio/suno-songs/{id}/keep` | `{timing?, confirm_download_credit?}` → answers as the song import above: the audio version links the plan and lyrics the song was made from |
 | DELETE | `/v1/studio/suno-songs/{id}` | 204: dismiss a song version (it stays in the user's Suno library). 409 `suno_song_pending` |
-| GET | `/v1/content/suno-songs/{id}` | Listen: Suno's stream passed through with `Range` (200 / 206), `private, no-store`, never stored. Content cookie or bearer. 404 `not_found` / `suno_song_not_found`, 409 `suno_song_not_ready` |
 
 Errors in addition to the link's: `suno_scope_required` (409, `detail.scope`),
 `idempotency_key_required` (400), `idempotency_conflict` (409), `suno_generation_limit` (429 +

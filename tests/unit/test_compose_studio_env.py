@@ -62,6 +62,7 @@ _SUNO_VARS = (
     "SUNO_AUTH_SERVER_METADATA_URL",
     "SUNO_RESOURCE",
     "SUNO_API_BASE_URL",
+    "SUNO_MCP_URL",
     "SUNO_SCOPES",
     "SUNO_GENERATION_ENABLED",
     "SUNO_GENERATE_SCOPES",
@@ -72,7 +73,6 @@ _SUNO_VARS = (
     "SUNO_GENERATION_BATCH_SIZE",
     "SUNO_GENERATION_SUBMIT_DEADLINE_SECONDS",
     "SUNO_GENERATION_DEADLINE_SECONDS",
-    "SUNO_STREAM_HOST_SUFFIXES",
     "EXTERNAL_TOKEN_KEYS",
     "EXTERNAL_TOKEN_ACTIVE_KEY",
 )
@@ -224,6 +224,7 @@ def test_every_suno_compose_default_is_the_settings_default(
     """A non-blank code default must be repeated in compose: a blank value would override it."""
     expected = hermetic_settings()
     defaults = compose_defaults(compose_path)
+    assert "SUNO_STREAM_HOST_SUFFIXES" not in defaults
     for name in _SUNO_VARS:
         monkeypatch.setenv(name, defaults[name].strip('"'))
 

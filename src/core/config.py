@@ -1280,6 +1280,10 @@ class Settings(BaseSettings):
     suno_api_base_url: str = Field(
         default="https://api.suno.com/v0", description="Base URL of Suno's REST API."
     )
+    suno_mcp_url: str = Field(
+        default="https://api.suno.com/mcp",
+        description="Suno's MCP endpoint; songs are created there (two per call).",
+    )
     suno_scopes: str = Field(
         default="api:v0 library:read download offline_access profile:read",
         description="Scopes requested when a user connects; must include SUNO_LINK_REQUIRED_SCOPES.",
@@ -1384,13 +1388,6 @@ class Settings(BaseSettings):
         ge=120,
         description="A submitted generation whose songs have not settled this long after the "
         "submit fails suno_generation_timeout.",
-    )
-    suno_stream_host_suffixes: str = Field(
-        default="",
-        description=(
-            "Host suffixes a redirect of Suno's audio stream may name; it is then followed "
-            "without the user's token. Empty: a redirect is suno_unavailable."
-        ),
     )
 
     # -------------------------------------------------------------------------
@@ -2662,7 +2659,12 @@ class Settings(BaseSettings):
             raise ValueError("suno_client_id must be set when suno_link_enabled is on")
         if not self.suno_client_secret.get_secret_value().strip():
             raise ValueError("suno_client_secret must be set when suno_link_enabled is on")
-        for name in ("suno_redirect_uri", "suno_auth_server_metadata_url", "suno_api_base_url"):
+        for name in (
+            "suno_redirect_uri",
+            "suno_auth_server_metadata_url",
+            "suno_api_base_url",
+            "suno_mcp_url",
+        ):
             parsed = urlparse(getattr(self, name))
             if parsed.scheme != "https" or not parsed.netloc or parsed.fragment:
                 raise ValueError(
@@ -2734,13 +2736,6 @@ class Settings(BaseSettings):
             raise ValueError(
                 f"suno_generate_scopes must include {SUNO_SPEND_SCOPE} when "
                 "suno_generation_enabled is on"
-            )
-        if not all(
-            is_host_suffix(suffix) for suffix in parse_host_suffixes(self.suno_stream_host_suffixes)
-        ):
-            raise ValueError(
-                "suno_stream_host_suffixes must list host names of at least two labels "
-                "(no scheme, port, path or wildcard)"
             )
         return self
 

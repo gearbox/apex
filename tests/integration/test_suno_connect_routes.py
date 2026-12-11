@@ -395,10 +395,68 @@ async def test_a_refusal_at_suno_is_access_denied_and_its_text_is_not_echoed(
     with capture_logs() as logs:
         async with harness.client() as client:
             _, state = await _start(client, user, return_to="/studio")
-            response = await _return(client, state=state, error="server_said_SECRET_REASON")
+            response = await _return(
+                client,
+                state=state,
+                error="access_denied",
+                error_description="SECRET_REASON",
+            )
 
     assert response.headers["location"] == f"{_APP_URL}/studio#suno_error=access_denied"
     assert "SECRET_REASON" not in response.headers["location"] + repr(logs)
+    assert harness.oauth.exchanges == []
+
+
+@pytest.mark.parametrize(
+    ("provider_error", "redirect_code", "log_level"),
+    [
+        ("invalid_request", "internal_error", "warning"),
+        ("unauthorized_client", "internal_error", "warning"),
+        ("access_denied", "access_denied", "info"),
+        ("unsupported_response_type", "internal_error", "warning"),
+        ("invalid_scope", "internal_error", "warning"),
+        ("server_error", "suno_unavailable", "info"),
+        ("temporarily_unavailable", "suno_unavailable", "info"),
+        ("unknown-provider-value-DO-NOT-LEAK", "internal_error", "warning"),
+    ],
+)
+async def test_authorize_error_maps_to_link_code(
+    harness: _Harness,
+    user: User,
+    provider_error: str,
+    redirect_code: str,
+    log_level: str,
+) -> None:
+    with capture_logs() as logs:
+        async with harness.client() as client:
+            _, state = await _start(client, user, return_to="/studio")
+            response = await _return(
+                client,
+                state=state,
+                error=provider_error,
+                error_description="PRIVATE_ERROR_DESCRIPTION_DO_NOT_LOG",
+            )
+
+    assert _fragment(response) == {"suno_error": redirect_code}
+    (refusal,) = [entry for entry in logs if entry["event"] == "suno_link.callback_refused"]
+    assert refusal["log_level"] == log_level
+    assert refusal["provider_error"] == (
+        provider_error
+        if provider_error
+        in {
+            "invalid_request",
+            "unauthorized_client",
+            "access_denied",
+            "unsupported_response_type",
+            "invalid_scope",
+            "server_error",
+            "temporarily_unavailable",
+        }
+        else "other"
+    )
+    assert "PRIVATE_ERROR_DESCRIPTION_DO_NOT_LOG" not in repr(logs)
+    if provider_error == "unknown-provider-value-DO-NOT-LEAK":
+        assert provider_error not in repr(logs)
     assert harness.oauth.exchanges == []
 
 
