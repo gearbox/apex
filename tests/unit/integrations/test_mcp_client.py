@@ -10,7 +10,7 @@ import httpx
 import pytest
 from structlog.testing import capture_logs
 
-from src.integrations.mcp.client import McpHttpClient
+from src.integrations.mcp.client import McpHttpClient, _SseReader
 from src.integrations.mcp.errors import McpHttpError, McpProtocolError, McpTransportError
 
 if TYPE_CHECKING:
@@ -63,10 +63,12 @@ class _ChunkStream(httpx.AsyncByteStream):
         chunks: list[bytes],
         *,
         keep_open: bool = False,
+        silent: bool = False,
         interval_s: float = 0.01,
     ) -> None:
         self.chunks = chunks
         self.keep_open = keep_open
+        self.silent = silent
         self.interval_s = interval_s
         self.closed = False
 
@@ -75,7 +77,8 @@ class _ChunkStream(httpx.AsyncByteStream):
             yield chunk
         while self.keep_open:
             await asyncio.sleep(self.interval_s)
-            yield b": keep-alive\n\n"
+            if not self.silent:
+                yield b": keep-alive\n\n"
 
     async def aclose(self) -> None:
         self.closed = True
@@ -240,6 +243,99 @@ async def test_sse_event_split_across_chunks() -> None:
         answer = await client.call_tool(_URL, bearer=_TOKEN, name="audio-create", arguments={})
 
     assert answer.result.structuredContent == {"ok": True}
+
+
+def test_sse_trailing_cr_at_close_returns_the_event() -> None:
+    reader = _SseReader()
+
+    events = reader.feed(b'data: {"jsonrpc":"2.0","id":2}\r\r')
+    events.extend(reader.close())
+
+    assert events == [(None, b'{"jsonrpc":"2.0","id":2}')]
+
+
+async def test_sse_cr_only_answer_on_an_open_silent_stream_returns() -> None:
+    stream = _ChunkStream(
+        [b'data: {"jsonrpc":"2.0","id":2,"result":{"structuredContent":{"ok":true}}}\r\r'],
+        keep_open=True,
+        silent=True,
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and json.loads(request.content).get("method") == "tools/call":
+            return httpx.Response(200, stream=stream, headers={"content-type": "text/event-stream"})
+        return _successful_handler(request)
+
+    client, http, _ = _client(handler)
+    async with http:
+        answer = await asyncio.wait_for(
+            client.call_tool(_URL, bearer=_TOKEN, name="audio-create", arguments={}), timeout=3
+        )
+
+    assert answer.result.structuredContent == {"ok": True}
+    assert stream.closed
+
+
+def test_sse_crlf_split_across_chunks_is_one_line_ending() -> None:
+    reader = _SseReader()
+
+    events = reader.feed(b"data: x\r")
+    events.extend(reader.feed(b"\n\r\n"))
+    events.extend(reader.close())
+
+    assert events == [(None, b"x")]
+
+
+def test_sse_empty_chunk_keeps_a_pending_lf_skip() -> None:
+    reader = _SseReader()
+
+    events = reader.feed(b"data: x\r")
+    events.extend(reader.feed(b""))
+    events.extend(reader.feed(b"\n\n"))
+    events.extend(reader.close())
+
+    assert events == [(None, b"x")]
+
+
+def test_sse_lone_cr_lines() -> None:
+    reader = _SseReader()
+
+    events = reader.feed(b"data: a\rdata: b\r\r")
+    events.extend(reader.close())
+
+    assert events == [(None, b"a\nb")]
+
+
+async def test_sse_priming_event_is_skipped() -> None:
+    sse = (
+        b"id: evt-0\ndata:\n\n"
+        b'data: {"jsonrpc":"2.0","id":2,"result":{"structuredContent":{"ok":true}}}\n\n'
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and json.loads(request.content).get("method") == "tools/call":
+            return httpx.Response(200, content=sse, headers={"content-type": "text/event-stream"})
+        return _successful_handler(request)
+
+    client, http, _ = _client(handler)
+    async with http:
+        answer = await client.call_tool(_URL, bearer=_TOKEN, name="audio-create", arguments={})
+
+    assert answer.result.structuredContent == {"ok": True}
+
+
+async def test_sse_non_json_data_is_still_malformed() -> None:
+    sse = b"data: hello\n\n"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and json.loads(request.content).get("method") == "tools/call":
+            return httpx.Response(200, content=sse, headers={"content-type": "text/event-stream"})
+        return _successful_handler(request)
+
+    client, http, _ = _client(handler)
+    async with http:
+        with pytest.raises(McpProtocolError, match="malformed_message"):
+            await client.call_tool(_URL, bearer=_TOKEN, name="audio-create", arguments={})
 
 
 async def test_sse_multibyte_character_split_across_chunks() -> None:

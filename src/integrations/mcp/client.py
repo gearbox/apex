@@ -307,7 +307,7 @@ class McpHttpClient:
 
         def answer(events: list[tuple[str | None, bytes]]) -> tuple[bytes, T] | None:
             for event, data in events:
-                if event not in (None, "message"):
+                if event not in (None, "message") or not data.strip():
                     continue
                 candidate = _decode_json(data)
                 if not isinstance(candidate, dict):
@@ -411,8 +411,13 @@ class _SseReader:
         self._buffer = bytearray()
         self._event: str | None = None
         self._data: list[str] = []
+        self._skip_lf = False  # Swallow an LF split from the previous chunk's CR.
 
     def feed(self, chunk: bytes) -> list[tuple[str | None, bytes]]:
+        if chunk and self._skip_lf:
+            if chunk[:1] == b"\n":
+                chunk = chunk[1:]
+            self._skip_lf = False
         self._buffer.extend(chunk)
         return self._lines(final=False)
 
@@ -424,7 +429,7 @@ class _SseReader:
     def _lines(self, *, final: bool) -> list[tuple[str | None, bytes]]:
         events: list[tuple[str | None, bytes]] = []
         while True:
-            ending = self._line_ending(final=final)
+            ending = self._line_ending()
             if ending is None:
                 if final and self._buffer:
                     line = bytes(self._buffer)
@@ -437,15 +442,15 @@ class _SseReader:
             self._line(line, events)
         return events
 
-    def _line_ending(self, *, final: bool) -> tuple[int, int] | None:
-        for index, value in enumerate(self._buffer):
-            if value == 10:
-                return index, 1
-            if value == 13:
-                if index + 1 == len(self._buffer) and not final:
-                    return None
-                return index, 2 if self._buffer[index + 1] == 10 else 1
-        return None
+    def _line_ending(self) -> tuple[int, int] | None:
+        lf = self._buffer.find(b"\n")
+        cr = self._buffer.find(b"\r")
+        if cr == -1 or (lf != -1 and lf < cr):
+            return None if lf == -1 else (lf, 1)
+        if cr + 1 == len(self._buffer):
+            self._skip_lf = True
+            return cr, 1
+        return cr, 2 if self._buffer[cr + 1] == 0x0A else 1
 
     def _line(self, raw: bytes, events: list[tuple[str | None, bytes]]) -> None:
         try:

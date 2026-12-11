@@ -11,6 +11,7 @@ import pytest
 from structlog.testing import capture_logs
 
 from src.integrations.mcp.client import McpToolCall
+from src.integrations.mcp.content import first_text_block
 from src.integrations.mcp.errors import McpHttpError
 from src.integrations.mcp.wire import ToolResult
 from src.integrations.suno.errors import (
@@ -100,37 +101,62 @@ def _create_text(*, trailing: str = "") -> str:
     return json.dumps(answer, separators=(",", ":")) + trailing
 
 
-async def test_recorded_success_yields_two_clips_and_unknown_replay() -> None:
+def _recorded_answer() -> ToolResult:
+    """Build a synthetic answer shaped like live_mcp_create_ok: three blocks, first pure JSON."""
     fixture = json.loads((_FIXTURES / "live_mcp_create_ok.redacted.json").read_text())
     recorded_result = fixture["result"]
     assert recorded_result["isError"] is False
     assert recorded_result["structuredContent"] is None
     recorded_blocks = recorded_result["content"]
-    assert recorded_result["content_block_count"] == 3
     assert len(recorded_blocks) == 1
     recorded_block = recorded_blocks[0]
     assert recorded_block["type"] == "text"
     assert recorded_block["starts_with_brace"] is True
     recorded_json = recorded_block["leading_json"]
     assert recorded_json["decodes"] is True
-
-    text = _create_text(trailing=" This is explanatory prose for an AI client.")
-    result = _text_result([text])
-    decoded = json.JSONDecoder().raw_decode(text)
-    actual_keys = {key: type(value).__name__ for key, value in decoded[0].items()}
-    assert set(actual_keys) == set(recorded_json["keys"])
-    expected_types = {
-        key: (
-            "list"
-            if kind.startswith("list[")
-            else "str"
-            if key == "status" and kind not in {"bool", "int", "float", "null", "object"}
-            else kind
-        )
-        for key, kind in recorded_json["keys"].items()
+    count = recorded_result["content_block_count"]
+    assert isinstance(count, int) and count >= 1
+    recorded_keys = recorded_json["keys"]
+    status = recorded_keys["status"]
+    assert isinstance(status, str)
+    values: dict[str, object] = {
+        "id": "clip-a",
+        "clip_ids": ["clip-a", "clip-b"],
+        "created_at": "2026-12-10T10:11:12Z",
+        "idempotency_replayed": True,
+        "status": status,
     }
-    assert actual_keys == expected_types
-    assert decoded[1] < len(text)
+    assert set(values) == set(recorded_keys)
+    leading_json = json.dumps(values, separators=(",", ":"))
+    trailing_length = recorded_json["trailing_length"]
+    assert isinstance(trailing_length, int) and trailing_length >= 0
+    trailing = ("prose " * (trailing_length // 6 + 1))[:trailing_length]
+    texts = [leading_json + trailing] + ["Additional recorded prose."] * (count - 1)
+    return _text_result(texts)
+
+
+async def test_recorded_success_yields_clips_and_replay_flag() -> None:
+    fixture = json.loads((_FIXTURES / "live_mcp_create_ok.redacted.json").read_text())
+    recorded_result = fixture["result"]
+    recorded_json = recorded_result["content"][0]["leading_json"]
+    result = _recorded_answer()
+    assert len(result.content) == recorded_result["content_block_count"]
+    text = first_text_block(result)
+    assert text is not None
+    decoded = json.JSONDecoder().raw_decode(text)
+    answer = decoded[0]
+    assert isinstance(answer, dict)
+    assert set(answer) == set(recorded_json["keys"])
+    assert len(text) - decoded[1] == recorded_json["trailing_length"]
+    for key, recorded_type in recorded_json["keys"].items():
+        value = answer[key]
+        if key == "status":
+            assert value == recorded_type
+        elif recorded_type.startswith("list["):
+            assert isinstance(value, list)
+            assert len(value) == int(recorded_type[5:-1])
+        else:
+            assert type(value).__name__ == recorded_type
 
     creator, mcp = _creator(result=result)
     creation = await creator.create_song(_TOKEN, _BODY, idempotency_key=_KEY)
@@ -138,8 +164,8 @@ async def test_recorded_success_yields_two_clips_and_unknown_replay() -> None:
     assert (creation.id, creation.clip_ids, creation.status, creation.replayed) == (
         "clip-a",
         ("clip-a", "clip-b"),
-        "submitted",
-        None,
+        recorded_json["keys"]["status"],
+        True,
     )
     url, token, arguments = mcp.calls[0]
     assert url == "https://api.suno.com/mcp"
@@ -158,6 +184,14 @@ async def test_recorded_success_yields_two_clips_and_unknown_replay() -> None:
         "variety": 2,
     }
     assert arguments["idempotency_key"] == _KEY
+
+
+async def test_replay_flag_absent_is_none() -> None:
+    creator, _ = _creator(_CREATION)
+
+    creation = await creator.create_song(_TOKEN, _BODY, idempotency_key=_KEY)
+
+    assert creation.replayed is None
 
 
 async def test_text_answer_with_trailing_prose_yields_clips() -> None:
@@ -265,6 +299,30 @@ async def test_tool_error_is_request_refused_without_reading_text() -> None:
     assert "suno_request_refused" in rendered
 
 
+async def test_recorded_conflict_is_request_refused() -> None:
+    fixture = json.loads((_FIXTURES / "live_mcp_create_conflict.redacted.json").read_text())
+    result_shape = fixture["answer"]["result"]
+    assert result_shape["isError"] is True
+    assert "structuredContent" not in result_shape
+    recorded_content = result_shape["content"]
+    assert recorded_content["<list>"] == 2
+    assert recorded_content["first"]["type"] == "text"
+    result = ToolResult(
+        content=[
+            _raw_block({"type": "text", "text": "PRIVATE_CONFLICT_TEXT"})
+            for _ in range(recorded_content["<list>"])
+        ],
+        isError=True,
+    )
+    creator, _ = _creator(result=result)
+
+    with capture_logs() as logs, pytest.raises(SunoRequestRefused) as raised:
+        await creator.create_song(_TOKEN, _BODY, idempotency_key=_KEY)
+
+    assert raised.value.suno_code is None
+    assert "PRIVATE_CONFLICT_TEXT" not in repr(logs)
+
+
 @pytest.mark.parametrize(
     ("status", "www_authenticate", "retry_after", "body", "voice_id", "error_type"),
     [
@@ -314,15 +372,6 @@ async def test_http_refusals_map_to_suno_errors(
     if status == 429:
         assert isinstance(raised.value, SunoRateLimited)
         assert raised.value.retry_after == 17
-
-
-async def test_mcp_tool_machine_refusal_maps_from_structured_fields() -> None:
-    creator, _ = _creator(
-        result=ToolResult(isError=True, structuredContent={"status": 403, "code": "plan_required"})
-    )
-
-    with pytest.raises(SunoFeatureNotOnPlan):
-        await creator.create_song(_TOKEN, _BODY, idempotency_key=_KEY)
 
 
 def test_max_clips_must_be_positive() -> None:

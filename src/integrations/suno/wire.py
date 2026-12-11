@@ -128,11 +128,13 @@ class WireDownload(Struct, frozen=True, kw_only=True):
 
 class WireCreation(Struct, frozen=True, kw_only=True):
     """Suno's ``audio-create`` creation answer (MCP, the leading JSON of its text block; E11):
-    ``{clip_ids, created_at, id, status}``."""
+    ``{clip_ids, created_at, id, idempotency_replayed, status}``."""
 
     id: Annotated[str, Meta(min_length=1)]
     status: str
     clip_ids: Annotated[list[str], Meta(min_length=1)]
+    idempotency_replayed: bool | None = None
+    """Suno's own replay flag on an idempotent retry (E13)."""
 
 
 class WireAccountPlan(Struct, frozen=True, kw_only=True):

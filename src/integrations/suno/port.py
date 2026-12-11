@@ -176,7 +176,7 @@ class SunoCreation:
     status: str
     """Suno's state at the answer; a replay reads it live."""
     replayed: bool | None
-    """Suno recognised the key; ``None`` means this transport does not say."""
+    """Suno's ``idempotency_replayed`` value; ``None`` means Suno did not say."""
 
 
 @dataclass(frozen=True, slots=True)

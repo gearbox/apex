@@ -85,8 +85,8 @@ class McpSunoCreator(SunoCreationPort):
 
         result = call.result
         if result.isError:
-            # recorded: text-only tool errors; never inspect their content text
-            refusal = self._tool_refusal(result.structuredContent, body.voice_id is not None)
+            # recorded (E12): tool errors are text-only; never read or map their content
+            refusal = SunoRequestRefused(None)
             log_call("POST", "mcp:audio-create", None, started, refusal)
             raise refusal
 
@@ -118,7 +118,7 @@ class McpSunoCreator(SunoCreationPort):
             id=wire.id,
             clip_ids=tuple(clip_ids),
             status=wire.status,
-            replayed=None,
+            replayed=wire.idempotency_replayed,
         )
 
     @staticmethod
@@ -145,27 +145,6 @@ class McpSunoCreator(SunoCreationPort):
             sent_voice=sent_voice,
         )
         return refusal, code, reason
-
-    @staticmethod
-    def _tool_refusal(structured: dict[str, object] | None, sent_voice: bool) -> SunoError:
-        if structured is None:
-            return SunoRequestRefused(None)
-        status_value = structured.get("status")
-        status = status_value if type(status_value) is int else 0
-        code_value = structured.get("code")
-        reason_value = structured.get("reason")
-        code = code_value if isinstance(code_value, str) else None
-        reason = reason_value if isinstance(reason_value, str) else None
-        if status == 0 and code is None and reason is None:
-            return SunoRequestRefused(None)
-        return classify(
-            status,
-            code=code,
-            reason=reason,
-            retry_after=None,
-            operation=SunoOperation.CREATE,
-            sent_voice=sent_voice,
-        )
 
 
 def _creation_payload(result: ToolResult, started: float) -> object:

@@ -37,6 +37,7 @@ from src.integrations.suno.mcp_creation import McpSunoCreator
 from src.integrations.suno.oauth import SunoOAuthClient
 from src.integrations.suno.port import SunoCreateBody
 from src.integrations.suno.transport import build_suno_http_client
+from src.studio.constraints import SUNO_SONGS_PER_GENERATION
 from tests.live.test_suno_live import _assert_live_scope, _inputs, _write_tokens
 from tests.unit.helpers import hermetic_settings
 
@@ -429,6 +430,11 @@ class _RecordingMcp:
                 **metadata,
                 "result": {
                     "content_block_count": len(call.result.content),
+                    "blocks": (
+                        [_content_block_outline(block) for block in call.result.content]
+                        if not call.result.isError
+                        else []
+                    ),
                     "content": (
                         [_content_block_summary({"type": "text", "text": first_text})]
                         if first_text is not None
@@ -444,6 +450,24 @@ class _RecordingMcp:
             }
         )
         return call
+
+
+def _content_block_outline(block: Any) -> dict[str, object]:
+    if not isinstance(block, dict):
+        try:
+            block = json.loads(bytes(block))
+        except (TypeError, ValueError, UnicodeDecodeError):
+            block = None
+    if not isinstance(block, dict) or not isinstance(block.get("type"), str):
+        return {"type": "<malformed>", "text_length": None, "starts_with_brace": False}
+    block_type = block["type"]
+    text = block.get("text")
+    is_text = block_type == "text" and isinstance(text, str)
+    return {
+        "type": block_type,
+        "text_length": len(text) if is_text else None,
+        "starts_with_brace": text.lstrip().startswith("{") if is_text else False,
+    }
 
 
 def _content_block_summary(block: Any) -> dict[str, object]:
@@ -640,7 +664,7 @@ async def test_record_suno_mcp_creation_and_free_shapes(
                 create_records,
             ),
             url=_MCP_URL,
-            max_clips=2,
+            max_clips=SUNO_SONGS_PER_GENERATION,
         )
         try:
             creation = await creator.create_song(tokens.access, _BODY, idempotency_key=key)
