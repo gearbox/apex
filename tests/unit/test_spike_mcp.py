@@ -40,6 +40,40 @@ class MemoryRedis:
         return int(self.data.pop(key, None) is not None)
 
 
+@pytest.mark.parametrize(
+    ("uri", "expected"),
+    [
+        ("https://example.com/callback", True),
+        ("http://localhost:3000/callback", True),
+        ("http://127.0.0.1:3000/callback", True),
+        ("http://[::1]:3000/callback", False),
+        ("http://example.com/callback", False),
+        ("com.example.app:/callback", True),
+        ("com.example.app://callback/path", True),
+        ("cursor://callback", False),
+        ("javascript:alert(1)", False),
+        ("data:text/plain,hello", False),
+        ("https://example.com/callback#", False),
+        ("https://example.com/callback#fragment", False),
+        ("https://example.com/\ncallback", False),
+    ],
+)
+def test_redirect_registration_rules(uri, expected):
+    assert oauth.valid_redirect(uri) is expected
+
+
+def test_redirect_matching_ignores_only_loopback_port():
+    assert oauth.redirect_matches("http://localhost/callback", "http://localhost:1234/callback")
+    assert not oauth.redirect_matches("http://localhost/callback", "http://127.0.0.1:1234/callback")
+    assert not oauth.redirect_matches("http://localhost/callback", "http://localhost:1234/other")
+    assert not oauth.redirect_matches(
+        "https://example.com/callback", "https://example.com:1234/callback"
+    )
+    assert not oauth.redirect_matches(
+        "com.example.app://callback/a", "com.example.app://callback/b"
+    )
+
+
 @pytest.mark.asyncio
 async def test_oauth_and_mcp_boundary(monkeypatch):
     monkeypatch.setenv("MCP_SPIKE_ENABLED", "true")
@@ -84,6 +118,13 @@ async def test_oauth_and_mcp_boundary(monkeypatch):
                 "/.well-known/oauth-protected-resource/mcp", headers={"Host": "vex.pics"}
             )
         ).status_code == 404
+
+        invalid_name = await client.post(
+            "/oauth/register",
+            json={"redirect_uris": ["https://example.com/callback"], "client_name": "x" * 129},
+        )
+        assert invalid_name.status_code == 400
+        assert invalid_name.json()["error"] == "invalid_client_metadata"
 
         registered = await client.post(
             "/oauth/register",

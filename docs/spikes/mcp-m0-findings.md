@@ -1,6 +1,6 @@
 # M0 Synthara MCP spike findings
 
-Status: **incomplete — no go/no-go verdict yet**. Local results below are not staging evidence. The locked design `claude/synthara-mcp-decisions.md` was not present in this checkout; the redirect rules were implemented from the spike prompt and must be checked against D3″ before staging.
+Status: **incomplete — no go/no-go verdict yet**. Local results below are not staging evidence. The locked design is Synthara MCP decisions v4, supplied locally as `agent_prompts/synthara-mcp-decisions.md` (excluded from this checkout's Git history). D3″ redirect rules have been checked locally: HTTPS, HTTP on `localhost` or `127.0.0.1`, and private-use schemes containing a dot are accepted; only the loopback port is ignored when matching. Fragment-bearing URIs are rejected and client names are capped at 128 characters.
 
 | Criterion | Status | Evidence still required |
 | --- | --- | --- |
@@ -19,6 +19,7 @@ Status: **incomplete — no go/no-go verdict yet**. Local results below are not 
 | E-M0-2 | Local requests return the requested protected-resource metadata and a 401 Bearer challenge; direct HTTP access to the tool returns 403. The application exception handler discards exception headers, so `SpikeRecorder` appends the challenge to the `/mcp` 401 ASGI response. | `tests/unit/test_spike_mcp.py` |
 | E-M0-3 | A local simulated client registered, approved, exchanged a PKCE code, rotated a refresh token, initialized MCP 2025-06-18, listed a read-only tool with an output schema, called it using a mocked database, and observed revocation. The session store and OAuth state used an in-memory Redis double. | `tests/unit/test_spike_mcp.py`; not a real-client or multi-worker result |
 | E-M0-4 | Strict mypy, Ruff and formatter checks on the spike package pass locally. | `uv run mypy --strict src/spike_mcp`; `uv run ruff check src/spike_mcp`; `uv run ruff format --check src/spike_mcp` |
+| E-M0-5 | D3″ redirect schemes, loopback matching, fragment rejection and the client-name cap have local coverage. | `tests/unit/test_spike_mcp.py` |
 
 The following are **not observed yet**: client protocol versions; discovery paths and their order; session-header use and two-worker behavior; each client's full DCR metadata and authorize parameters; client origins, user agents and sources; refresh timing and rotation across actual client calls; revoke on disconnect; Inspector direct-mode CORS; client-received `tools/list`; Cloudflare behavior and rate limits. Populate the redacted client-step fixtures from actual staging logs before drawing a verdict. No client fixtures are fabricated here.
 
@@ -30,6 +31,9 @@ The following are **not observed yet**: client protocol versions; discovery path
 - Registration logging records known metadata fields and field names, rather than blindly logging arbitrary client-provided fields that could contain secrets. Inspect the captured clients' metadata for additional non-secret fields needed in fixtures.
 - The spike matches the Host against the registry's Synthara domains directly, avoiding the registry's potentially cold public-suffix-list fetch during OAuth discovery.
 - Session storage uses the operational Redis pool and an `mcp_spike:sessions` namespace; verify actual Redis and two workers on staging. This local test cannot prove either.
+- M0 deliberately serves Synthara only and marks every client unverified, as the spike prompt directs. D2′ and D3″ require both products and verified labels for configured known clients in M1.
+- D3″ requires a dot in private-use schemes but also gives `cursor://` as an example; that example has no dot. M0 follows the explicit dot requirement and rejects it. Resolve this discrepancy before M1 fixes the registration contract.
+- M0 rejects reuse of a rotated refresh token with `invalid_grant`. D5 additionally calls for revoking the whole grant family on reuse in M1.
 
 ## Staging and cleanup
 

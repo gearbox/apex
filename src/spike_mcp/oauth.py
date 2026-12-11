@@ -24,6 +24,7 @@ from src.db.models.user import User
 
 logger = structlog.get_logger(__name__)
 SCOPE = "studio:read"
+MAX_CLIENT_NAME_LENGTH = 128
 
 
 def digest(value: str) -> str:
@@ -36,6 +37,9 @@ def key(kind: str, value: str) -> str:
 
 def valid_redirect(uri: str) -> bool:
     try:
+        # urlsplit otherwise strips some control characters before parsing.
+        if "#" in uri or any(ord(char) <= 32 or ord(char) == 127 for char in uri):
+            return False
         p = urlsplit(uri)
         if p.fragment or p.username is not None or p.password is not None or not p.scheme:
             return False
@@ -43,8 +47,8 @@ def valid_redirect(uri: str) -> bool:
         if p.scheme == "https":
             return bool(p.hostname)
         if p.scheme == "http":
-            return p.hostname in {"localhost", "127.0.0.1", "::1"}
-        return "." in p.scheme and not p.netloc and bool(p.path)
+            return p.hostname in {"localhost", "127.0.0.1"}
+        return "." in p.scheme and bool(p.netloc or p.path) and (not p.netloc or bool(p.hostname))
     except ValueError:
         return False
 
@@ -57,7 +61,7 @@ def redirect_matches(registered: str, actual: str) -> bool:
     a, b = urlsplit(registered), urlsplit(actual)
     return bool(
         a.scheme == b.scheme == "http"
-        and a.hostname in {"localhost", "127.0.0.1", "::1"}
+        and a.hostname in {"localhost", "127.0.0.1"}
         and a.hostname == b.hostname
         and a.path == b.path
         and a.query == b.query
@@ -144,6 +148,9 @@ async def register(request: Request[Any, Any, Any]) -> Response[Any]:
     ):
         return error("invalid_redirect_uri")
     if data.get("token_endpoint_auth_method", "none") != "none":
+        return error("invalid_client_metadata")
+    name = data.get("client_name")
+    if name is not None and (not isinstance(name, str) or len(name) > MAX_CLIENT_NAME_LENGTH):
         return error("invalid_client_metadata")
     client_id = secrets.token_urlsafe(32)
     client = {
