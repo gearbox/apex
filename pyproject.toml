@@ -47,6 +47,7 @@ dependencies = [
     "pdqhash==0.2.8",
     "pywebpush>=2.3.0",
     "langgraph>=1.2,<2",
+    "litestar-mcp==0.22.3",
 ]
 
 [project.optional-dependencies]

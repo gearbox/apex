@@ -599,8 +599,66 @@ def create_app() -> Litestar:
     # OpenAPI documentation — off by default; see Settings.enable_docs.
     openapi_config = _build_openapi_config(settings) if settings.enable_docs else None
 
+    spike_routes: list[Any] = []
+    spike_plugins: list[Any] = []
+    spike_stores: dict[str, Any] = {}
+    spike_middleware: list[Any] = []
+    if settings.mcp_spike_enabled:
+        from urllib.parse import urlsplit
+
+        from litestar.stores.redis import RedisStore
+        from litestar_mcp import LitestarMCP, MCPConfig
+
+        from src.core.redis import get_operational_redis_client, init_operational_redis_pool
+        from src.spike_mcp.mcp import get_account, spike_bearer_guard
+        from src.spike_mcp.oauth import routes
+        from src.spike_mcp.recorder import SpikeRecorder
+
+        public = urlsplit(settings.mcp_spike_public_url)
+        if (
+            not settings.redis_url
+            or not settings.mcp_spike_approve_secret
+            or not settings.mcp_spike_user_email
+            or public.scheme != "https"
+            or not public.netloc
+            or public.path != "/mcp"
+            or public.query
+            or public.fragment
+            or settings.mcp_spike_issuer != f"{public.scheme}://{public.netloc}"
+        ):
+            raise ValueError(
+                "MCP spike requires Redis, credentials, and exact HTTPS public URL and issuer"
+            )
+        init_operational_redis_pool(
+            settings.redis_url,
+            socket_connect_timeout=settings.redis_operational_socket_connect_timeout_seconds,
+            socket_timeout=settings.redis_operational_socket_timeout_seconds,
+            health_check_interval=settings.redis_health_check_interval_seconds,
+            max_connections=settings.redis_operational_max_connections,
+        )
+        spike_stores["litestar_mcp_sessions"] = RedisStore(
+            get_operational_redis_client(), namespace="mcp_spike:sessions"
+        )
+        spike_routes = [*routes, get_account]
+        spike_plugins = [
+            LitestarMCP(
+                MCPConfig(
+                    base_path="/mcp",
+                    guards=[spike_bearer_guard],
+                    allowed_origins=[],
+                    allowed_hosts=[public.netloc],
+                    enable_get_sse=False,
+                    include_in_schema=False,
+                    auto_output_schema=True,
+                    name="Synthara",
+                )
+            )
+        ]
+        spike_middleware = [SpikeRecorder]
+
     return Litestar(
         route_handlers=[
+            *spike_routes,
             HealthController,
             AdminHealthController,
             # Authentication (public)
@@ -711,7 +769,10 @@ def create_app() -> Litestar:
         # traceback with its database values. configure_logging is the only logging setup.
         logging_config=None,
         lifespan=[lifespan],
+        plugins=spike_plugins,
+        stores=spike_stores,
         middleware=[
+            *spike_middleware,
             ProductMiddleware,
             RequestLoggingMiddleware,
             DefineMiddleware(
