@@ -278,6 +278,7 @@ dependencies = [
     { name = "langgraph" },
     { name = "limits" },
     { name = "litestar" },
+    { name = "litestar-mcp" },
     { name = "msgspec" },
     { name = "numpy" },
     { name = "pdqhash" },
@@ -339,6 +340,7 @@ requires-dist = [
     { name = "langgraph", specifier = ">=1.2,<2" },
     { name = "limits", specifier = ">=5.8.0" },
     { name = "litestar", specifier = ">=2.25.0" },
+    { name = "litestar-mcp", specifier = "==0.22.3" },
     { name = "msgspec", specifier = ">=0.22.0" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=2.1.0" },
     { name = "numpy", specifier = ">=2.3.0" },
@@ -1755,6 +1757,22 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/3f/b9/7e296aa1adada25cce8e5f89a996b0e38d852d93b1b656a2058226c542a2/litestar_htmx-0.5.0.tar.gz", hash = "sha256:e02d1a3a92172c874835fa3e6749d65ae9fc626d0df46719490a16293e2146fb", size = 119755, upload-time = "2025-06-11T21:19:45.573Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/f2/24/8d99982f0aa9c1cd82073c6232b54a0dbe6797c7d63c0583a6c68ee3ddf2/litestar_htmx-0.5.0-py3-none-any.whl", hash = "sha256:92833aa47e0d0e868d2a7dbfab75261f124f4b83d4f9ad12b57b9a68f86c50e6", size = 9970, upload-time = "2025-06-11T21:19:44.465Z" },
+]
+
+[[package]]
+name = "litestar-mcp"
+version = "0.22.3"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "anyio" },
+    { name = "httpx2" },
+    { name = "litestar" },
+    { name = "pyyaml" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/29/a8/7a1da5705d06a73a726f016b35877d416893a0dab2e142718201eb6b5396/litestar_mcp-0.22.3.tar.gz", hash = "sha256:2d108edcd78f272f4e810fef4d024b6c837a3bd64563dd89233ed173d28031c8", size = 1274411, upload-time = "2026-12-09T22:13:51.005Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/4a/03/6f0fbd16ba3f43adf034606753e267b161ccf6f63fb7e0d9e9446d4b36d3/litestar_mcp-0.22.3-py3-none-any.whl", hash = "sha256:61a01c311f6ec67b3149755130b56c0606e64d26535e1a933bd85cdfb0ef215c", size = 324986, upload-time = "2026-12-09T22:13:49.513Z" },
 ]
 
 [[package]]
