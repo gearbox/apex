@@ -19,7 +19,7 @@ from src.api.services.session_termination import (
 )
 from src.api.services.token_revocation import TokenRevocationService
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = [pytest.mark.unit, pytest.mark.asyncio, pytest.mark.usefixtures("no_mcp_grants")]
 
 
 def _make_session() -> AsyncMock:

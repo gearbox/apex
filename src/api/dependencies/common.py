@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator  # noqa: TC003
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import httpx
@@ -14,6 +14,7 @@ from litestar import Request  # noqa: TC002
 from litestar.di import Provide
 from sqlalchemy.ext.asyncio import AsyncSession  # noqa: TC002
 
+from src.api.dependencies import mcp as mcp_wiring
 from src.api.dependencies import suno as suno_wiring
 from src.api.dependencies.request_context import provide_request_context
 from src.api.middleware.rate_limit import init_rate_limiter
@@ -159,6 +160,7 @@ from src.studio.services.track_audio import TrackAudioService
 from src.studio.services.version import DocumentVersionService
 from src.workers.aisha_job_poller import AishaJobPoller, AishaPollerConfig
 from src.workers.content_retention import ContentRetentionWorker
+from src.workers.mcp_oauth_sweep import McpOAuthSweepWorker
 from src.workers.payment_currency_sync import PaymentCurrencySyncWorker
 from src.workers.push_dispatcher import PushDispatcher
 from src.workers.studio_chat import StudioChatSweepWorker
@@ -223,6 +225,7 @@ class ServiceContainer:
     email_verification_service: EmailVerificationService | None = None
     unified_job_service: UnifiedJobService | None = None
     token_cleanup_worker: TokenCleanupWorker | None = None
+    mcp_oauth_sweep_worker: McpOAuthSweepWorker | None = None
     # Studio planner runs (only when STUDIO_ENABLED and STUDIO_RUNS_ENABLED): the model registry
     # serves the request-side service; the HTTP client, executor and worker exist only in a
     # process that runs the worker.
@@ -385,6 +388,21 @@ def get_jwt_service() -> JWTService:
     if _services.jwt_service is None:
         raise RuntimeError("JWT service not initialized")
     return _services.jwt_service
+
+
+def build_mcp_token_verifier(settings: Settings) -> mcp_wiring.McpTokenVerifier:
+    """The verifier behind the MCP bearer guard; it opens a session per verification.
+
+    Raises:
+        RuntimeError: If services are not initialized.
+    """
+    if _services.db_manager is None:
+        raise RuntimeError("Database not initialized")
+    return mcp_wiring.McpTokenVerifier(
+        settings=settings,
+        revocation=get_token_revocation_service(),
+        session_scope=_services.db_manager.session,
+    )
 
 
 def get_token_revocation_service() -> TokenRevocationService:
@@ -2043,6 +2061,18 @@ async def init_services(settings: Settings) -> JWTService:
         await _services.token_cleanup_worker.start()
         logger.info("token_cleanup_worker.started")
 
+    if workers_enabled and settings.mcp_enabled:
+        _services.mcp_oauth_sweep_worker = McpOAuthSweepWorker(
+            db_manager=_services.db_manager,
+            interval=settings.mcp_sweep_interval_seconds,
+            revoked_grant_retention=timedelta(days=settings.mcp_revoked_grant_retention_days),
+            unused_client_ttl=timedelta(hours=settings.mcp_unused_client_ttl_hours),
+            redis_enabled=redis_enabled,
+            redis_client_factory=get_operational_redis_client,
+        )
+        await _services.mcp_oauth_sweep_worker.start()
+        logger.info("mcp_oauth_sweep_worker.started")
+
     # Shared LLM access (src/llm): built only when a feature that calls a model is switched on.
     _init_llm_access(settings)
 
@@ -2286,6 +2316,7 @@ async def init_services(settings: Settings) -> JWTService:
         w
         for w in (
             _services.token_cleanup_worker,
+            _services.mcp_oauth_sweep_worker,
             _services.studio_run_worker,
             _services.suno_generation_worker,
             _services.studio_take_worker,
@@ -2358,6 +2389,9 @@ async def shutdown_services() -> None:
     # cleanup (rollback + session.close) can still return connections cleanly.
     if _services.token_cleanup_worker is not None:
         await _services.token_cleanup_worker.stop()
+
+    if _services.mcp_oauth_sweep_worker is not None:
+        await _services.mcp_oauth_sweep_worker.stop()
 
     # The run worker drains its in-flight runs, so it stops before the pool and its client close.
     if _services.studio_run_worker is not None:
@@ -2561,6 +2595,13 @@ dependencies = {
     "feedback_service": Provide(get_feedback_service, sync_to_thread=False),
     # Idempotency
     "idempotency_service": Provide(get_idempotency_service, sync_to_thread=False),
+    # MCP and its OAuth server (their routes and tools exist or answer only when MCP is served)
+    "mcp_authorization_server": Provide(
+        mcp_wiring.get_mcp_authorization_server, sync_to_thread=False
+    ),
+    "mcp_consent_service": Provide(mcp_wiring.get_mcp_consent_service, sync_to_thread=False),
+    "mcp_principal": Provide(mcp_wiring.get_mcp_principal, sync_to_thread=False),
+    "studio_catalog_service": Provide(mcp_wiring.get_studio_catalog_service, sync_to_thread=False),
     # Health
     "health_service": Provide(get_health_service, sync_to_thread=False),
     # GPU sessions

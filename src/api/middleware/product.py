@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 import structlog
 from litestar.middleware.base import AbstractMiddleware
 
+from src.api.security.mcp import is_mcp_surface_path
 from src.core.config import get_settings
 from src.core.product_registry import resolve_product_by_domain, resolve_product_by_slug
 
@@ -28,7 +29,7 @@ class ProductMiddleware(AbstractMiddleware):
 
     Sets scope["state"]["product_config"] and scope["state"]["product_id"].
     Adds X-Product-Id response header.
-    Returns 400 if no product can be resolved.
+    Returns 400 if no product can be resolved (404 on the MCP and OAuth server paths).
     """
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -70,8 +71,12 @@ class ProductMiddleware(AbstractMiddleware):
         if product_config is None:
             import msgspec
 
+            # MCP and its OAuth server do not exist on a host that is not theirs (D2″).
+            hidden = is_mcp_surface_path(scope["path"])
             body = msgspec.json.encode(
-                {
+                {"error": "not_found", "message": "Not Found", "status_code": 404}
+                if hidden
+                else {
                     "error": "unknown_product",
                     "message": "Cannot resolve product from request origin",
                 }
@@ -79,7 +84,7 @@ class ProductMiddleware(AbstractMiddleware):
             await send(
                 {
                     "type": "http.response.start",
-                    "status": 400,
+                    "status": 404 if hidden else 400,
                     "headers": [
                         (b"content-type", b"application/json"),
                         (b"content-length", str(len(body)).encode()),

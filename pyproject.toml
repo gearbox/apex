@@ -1,6 +1,6 @@
 [project]
 name = "apex"
-version = "0.58.3"
+version = "0.59.0"
 description = "Apex REST API service for AI content generation"
 requires-python = ">=3.13"
 authors = [{ name = "Apex Team" }]
@@ -47,6 +47,7 @@ dependencies = [
     "pdqhash==0.2.8",
     "pywebpush>=2.3.0",
     "langgraph>=1.2,<2",
+    "litestar-mcp==0.22.3",
 ]
 
 [project.optional-dependencies]
@@ -61,6 +62,7 @@ dev = [
     "psycopg2-binary>=2.9.12",       # For alembic sync migrations in test bootstrap
     "watchfiles>=1.2.0",
     "hypothesis>=6",
+    "mcp>=2.3.0",
 ]
 
 [project.scripts]

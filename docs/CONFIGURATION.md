@@ -218,6 +218,9 @@ Controls rate limits for authentication endpoints using Redis sliding-window cou
 | `RATE_LIMIT_OAUTH_AUTHORIZE` | `20/minute` | `str` | Limit on `GET /v1/auth/oauth/{provider}/authorize` and `/callback` per IP (one entry per provider, generated from `OAuthProvider`). |
 | `RATE_LIMIT_OAUTH_EXCHANGE` | `20/minute` | `str` | Limit on `POST /v1/auth/oauth/exchange` and `/signup-info` per IP. |
 | `RATE_LIMIT_OAUTH_COMPLETE_SIGNUP` | `5/hour` | `str` | Limit on `POST /v1/auth/oauth/complete-signup` per IP (parity with register). |
+| `RATE_LIMIT_MCP_REGISTER` | `10/hour` | `str` | Limit on `POST /oauth/register` (MCP client registration) per IP. |
+| `RATE_LIMIT_MCP_AUTHORIZE` | `30/minute` | `str` | Limit on `GET /oauth/authorize` per IP. |
+| `RATE_LIMIT_MCP_TOKEN` | `60/minute` | `str` | Limit on `POST /oauth/token` and `POST /oauth/revoke` per IP. |
 | `RATE_LIMIT_FEEDBACK` | `10/hour` | `str` | Limit on `POST /v1/feedback` (in-product problem reports) per IP. Counted before authentication. Operator Telegram bursts are further bounded by each admin's `min_interval_seconds` on `feedback.submitted`. |
 
 > **Redis durability (issue #142 F3):** `docker-compose.yml`'s `redis` service runs with
@@ -488,6 +491,32 @@ Frontend contract: `docs/contracts/oauth-contract.md`.
    - Authorized redirect URIs: `https://api.vex.pics/v1/auth/oauth/google/callback` plus the staging equivalent, e.g. `https://api.staging.vex.pics/v1/auth/oauth/google/callback`. Each must equal `{API_PUBLIC_URL_<P>}/v1/auth/oauth/google/callback` exactly.
 4. Put the client ID and secret into `GOOGLE_OAUTH_CLIENT_ID_<P>` / `GOOGLE_OAUTH_CLIENT_SECRET_<P>`, and set `API_PUBLIC_URL_<P>` and `APP_URL_<P>`.
 5. Restart. Startup logs `auth.oauth.provider_enabled product_id=<p> provider=google`.
+
+---
+
+### MCP server
+
+Lets a user connect an MCP client (claude.ai on web and mobile, Claude Code) to their account at `{API_PUBLIC_URL_<P>}/mcp`, signing in through this API's own OAuth 2.1 server. Frontend contract: `docs/contracts/mcp-connect-contract.md`.
+
+| Variable | Default | Type | Description |
+|----------|---------|------|-------------|
+| `MCP_ENABLED` | `false` | `bool` | The kill switch. When `false`, and for any request whose `Host` is not the configured API host of a product with the `mcp` feature, every MCP and OAuth path answers `404` and no sweep worker runs. |
+| `MCP_ACCESS_TOKEN_TTL_SECONDS` | `3600` | `int (60–86400)` | Lifetime of an access token. |
+| `MCP_REFRESH_TOKEN_TTL_DAYS` | `30` | `int (1–365)` | Lifetime of a refresh token; each rotation starts it again, so a client used at least this often stays connected. |
+| `MCP_AUTHORIZATION_CODE_TTL_SECONDS` | `60` | `int (10–600)` | Lifetime of the single-use authorization code (Redis). |
+| `MCP_AUTHORIZATION_REQUEST_TTL_SECONDS` | `600` | `int (60–3600)` | How long a request waits on the consent page (Redis). |
+| `MCP_UNUSED_CLIENT_TTL_HOURS` | `24` | `int (≥1)` | A registered client that was never authorized is deleted after this long. |
+| `MCP_REVOKED_GRANT_RETENTION_DAYS` | `30` | `int (≥1)` | A revoked grant is deleted after this long. |
+| `MCP_SWEEP_INTERVAL_SECONDS` | `3600` | `int (60–86400)` | Seconds between clean-up runs (`mcp_oauth_sweep`, leader-leased; runs where workers run). |
+| `MCP_CONSENT_FRONTEND_PATH` | `/connect/authorize` | `str` | Consent page path under `APP_URL_<P>`. No query or fragment. |
+| `MCP_ALLOWED_ORIGINS` | `[]` | `list[str]` (JSON) | Extra browser origins allowed to call `/mcp`. A request whose `Origin` is neither the API's own nor listed here is refused `403`; a request without `Origin` (every Claude client) is not affected. |
+
+**Startup validation (`Settings.validate_mcp_config`)**, when `MCP_ENABLED` is on, fails naming the setting if:
+- `API_PUBLIC_URL_<P>` is missing for any product with the `mcp` feature (today **both** `VEX` and `SYNTHARA`);
+- it is not a bare `https` origin, with no path or trailing slash (`http://localhost` is allowed with `DEBUG`);
+- `REDIS_URL` is unset.
+
+The OAuth issuer is `API_PUBLIC_URL_<P>` and the protected resource is `{issuer}/mcp`. Neither is ever derived from request headers, so the value must be exactly what users type into their client. The reverse proxy must pass the public `Host` through unchanged. Grants and token hashes live in PostgreSQL; pending requests and codes live in Redis.
 
 ---
 

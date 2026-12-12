@@ -32,6 +32,7 @@ from src.core.llm_models import (
     validate_streaming_keys,
 )
 from src.core.llm_tracing import TracingEnabledError, force_tracing_off
+from src.core.product import MCP_FEATURE
 from src.core.product_registry import PRODUCT_REGISTRY
 from src.core.suno_scopes import SUNO_LINK_REQUIRED_SCOPES, SUNO_SPEND_SCOPE
 from src.core.topup_pricing import build_tiers
@@ -101,6 +102,43 @@ def _json_object_or_default(value: object) -> object:
 
 # A JSON-object setting that compose may pass as an empty string (see above).
 JsonFromEnv = (NoDecode, BeforeValidator(_json_object_or_default))
+
+
+def _json_array_or_default(value: object) -> object:
+    """The same rule as :func:`_json_object_or_default`, for a setting that is a JSON array."""
+    if not isinstance(value, str):
+        return value
+    if not value.strip():
+        raise PydanticUseDefault
+    try:
+        return json.loads(value)
+    except json.JSONDecodeError as exc:
+        raise ValueError("must be a JSON array") from exc
+
+
+# A JSON-array setting that compose may pass as an empty string.
+JsonListFromEnv = (NoDecode, BeforeValidator(_json_array_or_default))
+
+
+def is_public_origin(url: str, *, allow_localhost_http: bool) -> bool:
+    """Whether ``url`` is a bare ``https`` origin: scheme and host, no path or trailing slash.
+
+    Args:
+        url: A configured public URL.
+        allow_localhost_http: Also accept ``http`` for ``localhost`` (local development).
+    """
+    try:
+        parsed = urlparse(url)
+        _ = parsed.port  # a port that is not a number raises here
+    except ValueError:
+        return False
+    if not parsed.hostname or parsed.path or parsed.params or parsed.query or parsed.fragment:
+        return False
+    if "@" in parsed.netloc or "?" in url or "#" in url:
+        return False
+    if parsed.scheme == "https":
+        return url.startswith("https://")
+    return allow_localhost_http and url.startswith("http://") and parsed.hostname == "localhost"
 
 
 def parse_github_repo_url(url: str) -> tuple[str, str] | None:
@@ -2159,6 +2197,82 @@ class Settings(BaseSettings):
     )
 
     # -------------------------------------------------------------------------
+    # MCP server and its OAuth authorization server (docs/contracts/mcp-connect-contract.md)
+    # -------------------------------------------------------------------------
+
+    mcp_enabled: bool = Field(
+        default=False,
+        description=(
+            "Serve the MCP endpoint and its OAuth server for products with the 'mcp' feature. "
+            "Needs API_PUBLIC_URL_{PRODUCT} for each of them, and REDIS_URL."
+        ),
+    )
+    mcp_access_token_ttl_seconds: int = Field(
+        default=3600,
+        ge=60,
+        le=86400,
+        description="Lifetime of an MCP access token.",
+    )
+    mcp_refresh_token_ttl_days: int = Field(
+        default=30,
+        ge=1,
+        le=365,
+        description="Lifetime of an MCP refresh token; each rotation starts it again.",
+    )
+    mcp_authorization_code_ttl_seconds: int = Field(
+        default=60,
+        ge=10,
+        le=600,
+        description="Lifetime of a single-use authorization code.",
+    )
+    mcp_authorization_request_ttl_seconds: int = Field(
+        default=600,
+        ge=60,
+        le=3600,
+        description="How long an authorization request waits for the user's decision.",
+    )
+    mcp_unused_client_ttl_hours: int = Field(
+        default=24,
+        ge=1,
+        description="A registered client that was never authorized is deleted after this long.",
+    )
+    mcp_revoked_grant_retention_days: int = Field(
+        default=30,
+        ge=1,
+        description="A revoked grant is deleted after this long.",
+    )
+    mcp_sweep_interval_seconds: int = Field(
+        default=3600,
+        ge=60,
+        le=86400,
+        description="Seconds between MCP OAuth clean-up runs.",
+    )
+    mcp_consent_frontend_path: str = Field(
+        default="/connect/authorize",
+        pattern=r"^/[^?#]*$",
+        description="Frontend path of the consent page, under the product's APP_URL.",
+    )
+    mcp_allowed_origins: Annotated[list[str], *JsonListFromEnv] = Field(
+        default_factory=list,
+        description=(
+            "Extra browser origins allowed to call /mcp (env MCP_ALLOWED_ORIGINS, a JSON "
+            "array). No Claude client sends an Origin header, so this is normally empty."
+        ),
+    )
+    rate_limit_mcp_register: str = Field(
+        default="10/hour",
+        description="Rate limit for POST /oauth/register, per client IP.",
+    )
+    rate_limit_mcp_authorize: str = Field(
+        default="30/minute",
+        description="Rate limit for GET /oauth/authorize, per client IP.",
+    )
+    rate_limit_mcp_token: str = Field(
+        default="60/minute",
+        description="Rate limit for POST /oauth/token and /oauth/revoke, per client IP.",
+    )
+
+    # -------------------------------------------------------------------------
     # Aisha Job Poller
     # -------------------------------------------------------------------------
 
@@ -2562,6 +2676,34 @@ class Settings(BaseSettings):
                     )
                 if self.redis_url is None:
                     raise ValueError(f"{label} is configured but REDIS_URL is not set")
+        return self
+
+    @model_validator(mode="after")
+    def validate_mcp_config(self) -> "Settings":
+        """Fail loud on an unusable MCP configuration (D2″) - only when ``MCP_ENABLED`` is on.
+
+        The issuer and resource of the OAuth server come from ``API_PUBLIC_URL_{PRODUCT}``
+        alone, so it must be there, exact, for every product that has the ``mcp`` feature.
+        """
+        if not self.mcp_enabled:
+            return self
+        for product in PRODUCT_REGISTRY.values():
+            if not product.has_feature(MCP_FEATURE):
+                continue
+            name = f"API_PUBLIC_URL_{product.slug.upper()}"
+            url = self.api_public_url_for(product.slug)
+            if not url:
+                raise ValueError(
+                    f"MCP_ENABLED is on and product {product.slug!r} has the mcp feature, "
+                    f"but {name} is not set"
+                )
+            if not is_public_origin(url, allow_localhost_http=self.debug):
+                raise ValueError(
+                    f"{name} must be a bare https origin without a path or trailing slash "
+                    "(http only for localhost with DEBUG)"
+                )
+        if self.redis_url is None:
+            raise ValueError("MCP_ENABLED requires REDIS_URL")
         return self
 
     @model_validator(mode="after")

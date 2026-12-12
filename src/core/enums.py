@@ -1358,3 +1358,20 @@ class StudioUsageKind(StrEnum):
     def runs(cls) -> tuple[StudioUsageKind, ...]:
         """The kinds that count towards ``STUDIO_RUNS_PER_USER_PER_HOUR``."""
         return (cls.RUN,)
+
+
+class McpTokenKind(StrEnum):
+    """What a stored MCP OAuth token may be used for."""
+
+    ACCESS = "access"
+    REFRESH = "refresh"
+
+
+class McpGrantRevokedReason(StrEnum):
+    """Why an MCP OAuth grant (a user's connected app) was revoked."""
+
+    USER_DISCONNECTED = "user_disconnected"
+    SUPERSEDED = "superseded"
+    SESSIONS_TERMINATED = "sessions_terminated"
+    REFRESH_REUSE = "refresh_reuse"
+    CLIENT_REVOKED = "client_revoked"

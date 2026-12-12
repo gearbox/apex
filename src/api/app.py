@@ -6,7 +6,7 @@ from typing import Any
 
 import structlog
 from litestar import Litestar, Request, Response, Router
-from litestar.datastructures import UploadFile
+from litestar.datastructures import State, UploadFile
 from litestar.exceptions import HTTPException
 from litestar.middleware import DefineMiddleware
 from litestar.openapi import OpenAPIConfig
@@ -25,12 +25,15 @@ from litestar.status_codes import (
 
 from src.api.cors import build_cors_config
 from src.api.dependencies.common import (
+    build_mcp_token_verifier,
     dependencies,
     get_legal_registry,
     get_token_revocation_service,
     init_services,
     shutdown_services,
 )
+from src.api.mcp.plugin import build_mcp_plugin
+from src.api.mcp.tools import MCP_TOOL_HANDLERS
 from src.api.middleware.logging import RequestLoggingMiddleware
 from src.api.middleware.product import ProductMiddleware
 from src.api.middleware.rate_limit import RateLimitMiddleware, build_rate_limit_config
@@ -57,6 +60,8 @@ from src.api.routes.legal import LegalController
 from src.api.routes.library import LibraryController
 from src.api.routes.library_project import LibraryProjectController
 from src.api.routes.library_tag import LibraryTagController
+from src.api.routes.mcp_connect import McpConnectController
+from src.api.routes.mcp_oauth import McpOAuthController
 from src.api.routes.oauth import OAuthController
 from src.api.routes.organization import OrganizationController
 from src.api.routes.payment_provider_admin import PaymentProviderAdminController
@@ -83,6 +88,11 @@ from src.api.routes.studio_tracks import StudioTrackController
 from src.api.routes.unified_generation import UnifiedGenerationController
 from src.api.routes.user import UserController
 from src.api.schemas.errors import ErrorEnvelope
+from src.api.security.mcp import (
+    MCP_ENDPOINTS_STATE_KEY,
+    MCP_VERIFIER_STATE_KEY,
+    build_mcp_endpoints,
+)
 from src.api.security.nul_characters import NulCharacterError, refuse_nul_characters
 from src.api.services.billing_errors import (
     AccountInactiveError,
@@ -113,6 +123,7 @@ from src.api.services.library_project import (
     LibraryProjectNameConflictError,
 )
 from src.api.services.library_tag import LibraryTagNameConflictError
+from src.api.services.mcp.errors import McpConnectError
 from src.api.services.unified_jobs import JobInProgressError
 from src.core.config import Settings, get_settings
 from src.core.external_providers import ExternalProviderError
@@ -171,7 +182,8 @@ def http_exception_handler(request: Request[Any, Any, Any], exc: HTTPException) 
         )
     else:
         _log_handler_event("http.error", request, exc.status_code, error=error_code)
-    return _error(error_code, message, exc.status_code)
+    # An exception's headers are part of its answer (e.g. a 401's WWW-Authenticate challenge).
+    return _error(error_code, message, exc.status_code, headers=exc.headers)
 
 
 def insufficient_balance_handler(
@@ -359,6 +371,13 @@ def studio_error_handler(request: Request[Any, Any, Any], exc: StudioError) -> R
     _log_handler_event("studio.error", request, exc.status_code, code=exc.code)
     headers = None if exc.retry_after is None else {"Retry-After": str(exc.retry_after)}
     return _error(exc.code, exc.message, exc.status_code, exc.detail, headers=headers)
+
+
+def mcp_connect_error_handler(
+    request: Request[Any, Any, Any], exc: McpConnectError
+) -> Response[Any]:
+    _log_handler_event("mcp.connect.error", request, exc.status_code, code=exc.code)
+    return _error(exc.code, exc.message, exc.status_code)
 
 
 def external_provider_error_handler(
@@ -576,6 +595,9 @@ async def lifespan(app: Litestar) -> AsyncGenerator[None]:
     app.state["token_revocation"] = get_token_revocation_service()
     # Store legal registry in app state for auth_guard's legal enforcement
     app.state["legal_registry"] = get_legal_registry()
+    # The MCP bearer guard verifies access tokens with this (only reachable when MCP is on)
+    if settings.mcp_enabled:
+        app.state[MCP_VERIFIER_STATE_KEY] = build_mcp_token_verifier(settings)
 
     try:
         yield
@@ -595,6 +617,11 @@ def create_app() -> Litestar:
     configure_logging(settings)
 
     cors_config = build_cors_config(debug=settings.debug)
+
+    # /mcp and its tools exist only when MCP is served; the other MCP routes are always
+    # mounted and answer 404 through mcp_feature_guard.
+    mcp_endpoints = build_mcp_endpoints(settings)
+    mcp_plugin = build_mcp_plugin(settings, mcp_endpoints)
 
     # OpenAPI documentation — off by default; see Settings.enable_docs.
     openapi_config = _build_openapi_config(settings) if settings.enable_docs else None
@@ -669,7 +696,13 @@ def create_app() -> Litestar:
             LegalController,
             # In-product problem reports
             FeedbackController,
+            # MCP: the OAuth server and the consent API (404 unless MCP serves this host)
+            McpOAuthController,  # /.well-known/oauth-*, /oauth/*
+            McpConnectController,  # /v1/mcp/*
+            *(MCP_TOOL_HANDLERS if mcp_plugin is not None else ()),
         ],
+        plugins=[] if mcp_plugin is None else [mcp_plugin],
+        state=State({MCP_ENDPOINTS_STATE_KEY: mcp_endpoints}),
         exception_handlers={
             HTTPException: http_exception_handler,
             NulCharacterError: nul_character_handler,
@@ -692,6 +725,7 @@ def create_app() -> Litestar:
             LibraryBulkTagCapError: library_bulk_tag_cap_handler,
             JobInProgressError: job_in_progress_handler,
             StudioError: studio_error_handler,
+            McpConnectError: mcp_connect_error_handler,
             ExternalProviderError: external_provider_error_handler,
             IdempotencyConflictError: idempotency_conflict_handler,
             LegalDocumentNotFoundError: legal_document_not_found_handler,

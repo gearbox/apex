@@ -26,7 +26,7 @@ _COMPOSE_FILES = (
     _REPO_ROOT / "docker-compose.yml",
     _REPO_ROOT / "docker-compose.portainer-staging.yml",
 )
-_SCRUBBED = re.compile(r"^(STUDIO|LLM|SUNO|EXTERNAL_TOKEN)_")
+_SCRUBBED = re.compile(r"^(STUDIO|LLM|SUNO|EXTERNAL_TOKEN|MCP|API_PUBLIC_URL)_")
 
 
 def test_the_scrub_list_is_what_the_compose_files_forward() -> None:

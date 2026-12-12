@@ -24,6 +24,12 @@ from redis.exceptions import RedisError
 from src.api.schemas.errors import ErrorEnvelope
 from src.core.config import Settings, get_settings
 from src.core.product import OAuthProvider
+from src.oauth_server import (
+    AUTHORIZATION_PATH,
+    REGISTRATION_PATH,
+    REVOCATION_PATH,
+    TOKEN_PATH,
+)
 
 if TYPE_CHECKING:
     from litestar.types import ASGIApp, Message, Receive, Scope, Send
@@ -180,6 +186,11 @@ def build_rate_limit_config(settings: Settings) -> dict[str, str]:
         "POST /v1/auth/content-cookie": settings.rate_limit_content_cookie,
         "POST /v1/events/sse-ticket": settings.rate_limit_sse_ticket,
         "POST /v1/feedback": settings.rate_limit_feedback,
+        # MCP's OAuth endpoints: anyone may call them
+        f"POST {REGISTRATION_PATH}": settings.rate_limit_mcp_register,
+        f"GET {AUTHORIZATION_PATH}": settings.rate_limit_mcp_authorize,
+        f"POST {TOKEN_PATH}": settings.rate_limit_mcp_token,
+        f"POST {REVOCATION_PATH}": settings.rate_limit_mcp_token,
     }
 
 

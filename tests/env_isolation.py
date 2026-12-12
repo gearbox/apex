@@ -1,6 +1,6 @@
 """Keeps the tests independent of what the dev compose puts in the process environment.
 
-The ``api`` service forwards the studio / LLM / Suno link settings into the container, interpolated from the
+The ``api`` service forwards the studio / LLM / Suno link / MCP settings into the container, interpolated from the
 developer's ``.env``. ``Settings(_env_file=None)`` skips the file but not the process env, so a
 test run inside that container would build ``Settings`` from the developer's registry and kill
 switches. The root ``tests/conftest.py`` removes them before every test; a test that needs one
@@ -17,7 +17,8 @@ if TYPE_CHECKING:
 
     import pytest
 
-# Every ``STUDIO_*`` / ``LLM_*`` / ``SUNO_*`` / ``EXTERNAL_TOKEN_*`` name a compose file forwards
+# Every ``STUDIO_*`` / ``LLM_*`` / ``SUNO_*`` / ``EXTERNAL_TOKEN_*`` / ``MCP_*`` /
+# ``API_PUBLIC_URL_*`` name a compose file forwards
 # (tests/unit/test_env_isolation.py holds it to that). All of them are removed together: removing the registry but not a kill switch
 # that requires it makes ``Settings`` refuse to start.
 COMPOSE_FORWARDED_ENV: tuple[str, ...] = (
@@ -64,6 +65,19 @@ COMPOSE_FORWARDED_ENV: tuple[str, ...] = (
     "STUDIO_TAKE_WORKER_IN_PROCESS",
     "STUDIO_TAKE_QUEUE_DEADLINE_SECONDS",
     "STUDIO_TAKE_LEASE_SECONDS",
+    # The MCP server (which needs the public API origins).
+    "MCP_ENABLED",
+    "MCP_ACCESS_TOKEN_TTL_SECONDS",
+    "MCP_REFRESH_TOKEN_TTL_DAYS",
+    "MCP_AUTHORIZATION_CODE_TTL_SECONDS",
+    "MCP_AUTHORIZATION_REQUEST_TTL_SECONDS",
+    "MCP_UNUSED_CLIENT_TTL_HOURS",
+    "MCP_REVOKED_GRANT_RETENTION_DAYS",
+    "MCP_SWEEP_INTERVAL_SECONDS",
+    "MCP_CONSENT_FRONTEND_PATH",
+    "MCP_ALLOWED_ORIGINS",
+    "API_PUBLIC_URL_VEX",
+    "API_PUBLIC_URL_SYNTHARA",
 )
 
 # `      NAME: ${NAME:-default}` - the default may itself be `${OTHER:-value}`.

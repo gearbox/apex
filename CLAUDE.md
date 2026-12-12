@@ -70,7 +70,8 @@ The backend serves two distinct products from the same codebase:
 │   │   ├── cors.py             # CORS policy (origins, allowed and exposed headers); create_app and tests share it
 │   │   ├── dependencies/       # DI providers
 │   │   │   ├── common.py       # Singleton lifecycle + service container
-│   │   │   └── auth.py         # Auth dependencies (user_id, admin_user)
+│   │   │   ├── auth.py         # Auth dependencies (user_id, admin_user)
+│   │   │   └── mcp.py          # MCP / OAuth server wiring (per-request AuthorizationServer, McpTokenVerifier)
 │   │   ├── middleware/
 │   │   │   └── product.py      # ProductMiddleware — resolves product per-request
 │   │   ├── routes/             # Litestar Controllers
@@ -97,6 +98,8 @@ The backend serves two distinct products from the same codebase:
 │   │   │   ├── studio_runs.py      # StudioRunController: /v1/studio/tracks/{id}/runs, /runs/{id}[/cancel] (studio + STUDIO_RUNS_ENABLED guards)
 │   │   │   ├── studio_takes.py     # StudioTakeController (S4b): /v1/studio/storyboards/{id}/takes[/quote] + /shots, /takes/{id}, /audio/{id}/shots/{shot}/pick (studio guards; no separate switch)
 │   │   │   ├── library_tag.py      # LibraryTagController: CRUD /v1/library/tags
+│   │   │   ├── mcp_oauth.py        # McpOAuthController: the two discovery documents, /oauth/register|authorize|token|revoke
+│   │   │   ├── mcp_connect.py      # McpConnectController: /v1/mcp/authorization-requests/{id}[/decision], /connections
 │   │   │   ├── oauth.py        # OAuthController: GET /v1/auth/oauth/{provider}/authorize|callback;
 │   │   │   │                   #   POST /exchange, /signup-info, /complete-signup (unguarded)
 │   │   │   ├── legal.py        # LegalController: GET /v1/legal/documents/{doc_type}, /current (public);
@@ -107,6 +110,7 @@ The backend serves two distinct products from the same codebase:
 │   │   │   │                   #   (product-scoped triage: open → in_progress → resolved | dismissed)
 │   │   │   └── push.py         # PushController: GET /v1/push/vapid-public-key
 │   │   │                       #   POST/DELETE /v1/push/subscriptions
+│   │   ├── mcp/                # /mcp: plugin.py (litestar-mcp), guard.py (bearer), principal.py, tools/ (MCP_TOOL_HANDLERS)
 │   │   ├── schemas/            # msgspec.Struct request/response DTOs
 │   │   │   ├── library.py      # LibraryAssetItem/Detail/Patch, LibraryGroupDetail, LibraryLineageGraph,
 │   │   │   │                   #   LibraryProject*, LibraryTag*, BulkOperation (tagged union)
@@ -117,6 +121,7 @@ The backend serves two distinct products from the same codebase:
 │   │   ├── security/           # Guards, JWT, password hashing
 │   │   │   ├── guards.py       # auth_guard, optional_auth_guard (validates product_id JWT claim)
 │   │   │   ├── jwt.py          # JWTService, token encode/decode (embeds product_id claim)
+│   │   │   ├── mcp.py          # McpEndpoints (every MCP / OAuth URL), mcp_feature_guard (404 off or wrong Host)
 │   │   │   └── password.py     # PasswordService (argon2id)
 │   │   └── services/           # Business logic layer
 │   │       ├── age_verification.py  # Age gate enforcement (CHECKBOX, DATE_OF_BIRTH)
@@ -181,6 +186,7 @@ The backend serves two distinct products from the same codebase:
 │   │       │                   #   publish_submitted (post-commit), admin list/get/update (FOR UPDATE)
 │   │       ├── push.py         # PushService — upsert/delete/send; WebPushSender protocol + PywebpushSender
 │   │       ├── push_mapping.py # map_event_to_notification() — pure EventEnvelope -> PushNotificationPayload | None
+│   │       ├── mcp/            # Redis pending / code stores, consent + connections, known_clients, catalog (the tools' read side), revocation
 │   │       ├── legal/          # Versioned legal documents + acceptance (see Key Convention 14)
 │   │       │   ├── registry.py # LegalDocumentRegistry — immutable, loaded from legal/ at startup; current/required
 │   │       │   │               #   resolution, required_digest() (the `lgl` JWT claim)
@@ -205,6 +211,7 @@ The backend serves two distinct products from the same codebase:
 │   │   ├── suno_scopes.py      # SUNO_SPEND_SCOPE ("credits:spend"), asked for only by `authorize {generate: true}`
 │   │   ├── llm_models.py       # LlmModelEntry (LLM_MODELS entry), parse_model_entries / validate_model_entries / validate_model_keys — no env, no I/O, no consumer names
 │   │   └── llm_tracing.py      # force_tracing_off(): pins LANGSMITH_TRACING / LANGCHAIN_TRACING_V2 to false, refuses truthy
+│   ├── oauth_server/           # Generic OAuth 2.1 server for public clients (Key Convention 20): stdlib, msgspec, structlog only; ports.py is the host boundary
 │   ├── llm/                    # Shared chat-LLM layer (see Key Convention 18): imports only stdlib, httpx, msgspec, structlog, pydantic and src.core — never src.studio / api / db / workers
 │   │   ├── port.py             # StructuredLlmPort, LlmMessage / LlmUsage / LlmResult, LlmError family (LlmOutputInvalid / LlmOutputTruncated carry token usage, never text)
 │   │   ├── strict_schema.py    # to_strict_schema (msgspec Struct → strict JSON schema)
@@ -247,6 +254,7 @@ The backend serves two distinct products from the same codebase:
 │   │   │   ├── push_subscription.py  # PushSubscription — Web Push endpoint + keys
 │   │   │   ├── legal.py        # LegalAcceptance — append-only accept/withdraw events
 │   │   │   ├── external_account.py  # ExternalAccountLink — a connected third-party account (tokens as ciphertext only)
+│   │   │   ├── mcp_oauth.py    # McpOAuthClient, McpOAuthGrant, McpOAuthToken
 │   │   │   ├── feedback.py     # FeedbackReport — in-product problem reports (no FK on asset ref)
 │   │   │   ├── studio.py       # + StudioShotTake, StudioShotPick (S4b)
 │   │   │   ├── studio_cast.py  # StudioCastMember, StudioCastReference (hold_id NOT NULL UNIQUE), StudioCastLook, StudioCastLookReference
@@ -277,6 +285,7 @@ The backend serves two distinct products from the same codebase:
 │   │   │   ├── library_audio.py    # LibraryAudioProfileRepository — audio profile insert, the one-SELECT overview / windowed detail peaks reads, backfill queries
 │   │   │   ├── legal.py        # LegalAcceptanceRepository — insert-only add_many + latest_per_type (no update/delete)
 │   │   │   ├── external_account.py  # ExternalAccountLinkRepository — upsert / lock / update_tokens / delete_all_for_user
+│   │   │   ├── mcp_oauth.py        # McpOAuthRepository — the OAuth server's client and grant stores; no commit
 │   │   │   └── feedback.py     # FeedbackReportRepository — add, list_page (keyset + email join), get_for_update
 │   │   └── session.py          # DatabaseManager, async session factory
 │   └── main.py                 # Granian entrypoint
@@ -410,6 +419,13 @@ dependencies = {
     "request_context": Provide(provide_request_context, sync_to_thread=False),
     # In-product problem reports (request-scoped, commit-free)
     "feedback_service": Provide(get_feedback_service, sync_to_thread=False),
+    # MCP and its OAuth server: only reachable behind MCP_ENABLED (the routes answer 404 without it)
+    "mcp_authorization_server": Provide(
+        mcp_wiring.get_mcp_authorization_server, sync_to_thread=False
+    ),
+    "mcp_consent_service": Provide(mcp_wiring.get_mcp_consent_service, sync_to_thread=False),
+    "mcp_principal": Provide(mcp_wiring.get_mcp_principal, sync_to_thread=False),
+    "studio_catalog_service": Provide(mcp_wiring.get_studio_catalog_service, sync_to_thread=False),
 }
 ```
 
@@ -601,6 +617,16 @@ Lifecycle: `lifespan` context manager in `app.py` calls `init_services()` / `shu
     - **Adapter rules:** request and response text is never logged and never put in an exception (log event `llm.call`: registry key, status, duration, token counts, attempt). **Streamed text never holds U+0000:** the adapter removes it from each chunk before it becomes a `TextDelta` and skips a chunk left empty (so only real text counts as delivered); structured replies are not touched — the studio walker refuses theirs. In `json_object` mode the schema instruction is part of the **leading** system message (a system message is never appended after the conversation); the caller's messages are never mutated. An unusable reply carries its token usage (numbers only) on the error.
     - **No assertions in guarded code:** no `assert` statement and no `raise AssertionError` in `src/llm/**`, `src/studio/planner/**`, `src/studio/services/run*.py`, `src/studio/services/run_kinds/**`, `src/studio/run_*.py`, `src/workers/studio_run.py`, and the artist chat (`src/studio/chat/**`, `src/studio/services/chat*.py`, `src/workers/studio_chat.py`) — those run under broad `except Exception` guards, where an assertion would be reported as an ordinary `internal_error` run failure (and vanishes under `python -O`). Make the invariant part of the type (tagged unions, required fields) or raise a named error (`PlannerStateError`). Enforced on the syntax tree in `tests/unit/studio/test_architecture.py`.
 19. **`src/integrations/` is the home of third-party APIs and imports no app layer** — each package is an adapter to one outside service: it imports only the standard library, `httpx`, `msgspec`, `structlog`, `cryptography` and `src.core`, **never** `src.studio`, `src.api`, `src.db` or `src.workers`, and the studio never imports it (architecture tests: `tests/unit/test_integrations_architecture.py`, `tests/unit/studio/test_architecture.py`). It returns its own value types (never wire Structs), keeps user text out of `repr`s and errors, and the application code joining it to Apex lives in `src/api/services` (wiring in a dependency module of its own, e.g. `src/api/dependencies/suno.py`). What both sides must share (tokens, the refusal errors, the client-facing error base) lives in `src/core/external_providers.py`.
+20. **MCP and the OAuth server** (`src/oauth_server`, `src/api/mcp`, `src/api/services/mcp`, `src/api/routes/mcp_{oauth,connect}.py`, migration 069; contract `docs/contracts/mcp-connect-contract.md`). An MCP client connects to `{API origin}/mcp` and signs in through our own OAuth 2.1 server; one read-only tool today, `get_account`. Invariants:
+    - **Invisible when off (D2″):** served only when `MCP_ENABLED`, the product has the `mcp` feature (`vex` and `synthara` do) and `API_PUBLIC_URL_{PRODUCT}` is set; an MCP or OAuth path on any other `Host` is **404** (`mcp_feature_guard`; `ProductMiddleware` answers the same for a host of no product). A bad configuration fails startup (`validate_mcp_config`).
+    - **URL rule:** issuer = `API_PUBLIC_URL_{P}`, resource = `{issuer}/mcp`, consent page = `APP_URL_{P}` + `MCP_CONSENT_FRONTEND_PATH`; built once in `McpEndpoints`, **never from a request header**.
+    - **Import rule (D13):** `src/oauth_server` imports only the standard library, `msgspec`, `structlog` and itself (architecture test). The host reaches it through `ports.py`; its *tenant* is a product id and its *subject* a user id. It never commits.
+    - **One protocol version (D12):** only `2026-07-28` is targeted: no session store, no version filter. An unauthenticated probe naming an older `MCP-Protocol-Version` still gets the 401 challenge.
+    - **Storage (D14):** clients, grants and token digests in PostgreSQL; pending authorizations (10 min) and codes (60 s) in the operational Redis pool, single use by `GETDEL`. Tokens, codes, verifiers and `state` are never stored or logged in the clear; client ids are logged as their first 8 characters.
+    - **A token lives only as long as its grant:** revoking a grant ends everything it issued. A refresh is one conditional `UPDATE`; presenting a spent refresh token revokes the grant (so does the loser of two concurrent refreshes), and the `RefreshReused` that reports it must be **committed**.
+    - **Ending sessions ends connections:** `SessionTerminationService.terminate_all` revokes every grant; `create_grant` locks the user row `FOR SHARE` and refuses a code approved at or before the revocation epoch.
+    - **OAuth endpoints answer RFC bodies**, never `ErrorEnvelope`; nothing is sent to a redirect URI before the client and the URI are both validated. The consent page's `verified` comes from the redirect URIs (`known_clients.py`), never the client's name. `http_exception_handler` forwards `exc.headers`: the `WWW-Authenticate` challenge depends on it.
+    - **A new tool** is a handler in `src/api/mcp/tools/`, added to `MCP_TOOL_HANDLERS`, guarded by `require_internal_dispatch`, and scoped by the principal's `user_id` **and** `product_id` in SQL.
 
 ---
 
@@ -664,6 +690,9 @@ make format                       # ruff format
 | `LibraryAssetTag` | `library_asset_tags` | Many-to-many join: one asset tagged with one tag; polymorphic like `LibraryAssetMetadata`; `ON DELETE CASCADE` from `LibraryTag` |
 | `UserIdentity` | `user_identities` | OAuth subject link: `(product_id, provider, subject)` unique, one per `(user_id, provider)`; no email stored; deleted on self-closure, kept on admin deactivation |
 | `FeedbackReport` | `feedback_reports` | In-product problem report: category/status (`open → in_progress → resolved \| dismissed`, terminal-once `resolved_at`/`resolved_by`), user text, optional `job_id` + polymorphic asset ref (no FK); `user_id`/`job_id`/`resolved_by` `ON DELETE SET NULL` so reports survive purges. Contract: `docs/contracts/feedback-contract.md` |
+| `McpOAuthClient` | `mcp_oauth_clients` | A dynamically registered public OAuth client (MCP, migration 069), per product; `client_id` unique; 1–5 `redirect_uris`; `last_authorized_at` NULL = never used, swept |
+| `McpOAuthGrant` | `mcp_oauth_grants` | One user's approval of one client ("a connected app"); partial unique one live grant per `(user_id, client_pk)`; `refresh_expires_at` moves with each rotation; `revoked_at` + `revoked_reason`; `ON DELETE CASCADE` from `users` and the client |
+| `McpOAuthToken` | `mcp_oauth_tokens` | The **digest** of an access or refresh token; `rotated_at` marks a spent refresh token; no revoked flag (the grant's decides); `ON DELETE CASCADE` from the grant |
 | `StudioSunoGeneration` | `studio_suno_generations` | A Suno generation job (S2b, migration 065): `queued → submitted → succeeded \| failed`, `queued → failed`, guarded `UPDATE`s bump `revision`; composite owner FK to the track (`CASCADE`); `payload` (the frozen request, user text), `UNIQUE (user_id, idempotency_key)`; plan / lyrics pins `ON DELETE SET NULL`; `error_code` set exactly when `failed`, `suno_code` Suno's machine code; `lease_until` / `next_attempt_at` / `attempts` drive the worker |
 | `StudioSunoSong` | `studio_suno_songs` | A song a generation made: composite `(generation_id, track_id)` FK (`CASCADE`), `position`, `external_ref` (unique per owner), status `pending` / `streaming` / `complete` / `error`, title, duration, image and page URLs. No audio, no download URL, and no link to the audio version it was kept as (derived by join) |
 | `ExternalAccountLink` | `external_account_links` | A user's connected third-party account (Suno link, migration 064): `UNIQUE (user_id, product_id, provider)`, both tokens as AES-256-GCM ciphertext with the `key_id` that sealed them, `access_expires_at`, `status` (`active` / `reauth_required`), `scopes` as granted; `ON DELETE CASCADE` from `users`, and deleted explicitly on self-closure; no provider user id or name |
@@ -709,6 +738,7 @@ All periodic background loops (token cleanup, Aisha/Grok job polling, GPU provis
 - **Suno generation worker** (`SunoGenerationWorker`, `src/workers/suno_generation.py`; name `suno_generation_poller`, leader-leased; standalone `python -m src.workers.suno_generation` on the same lease): each tick (`SUNO_GENERATION_POLL_INTERVAL_SECONDS`) `SunoGenerationProcessor.tick` submits the due `queued` rows, then polls the due `submitted` ones, each batch concurrently, and waits for them. Nothing else submits, so `SUNO_GENERATION_WORKER_IN_PROCESS=false` only with a standalone worker. A row whose handling crashes comes back when its lease runs out. Started only when `Settings.suno_generation_active` and workers are on; stopped before the Suno HTTP clients close. A failing tick raises a `SunoGenerationTickError` carrying only the cause's type.
 - **Studio take submitter** (`StudioTakeWorker`, `src/workers/studio_take.py` + `StudioTakeSubmitter`, `src/api/services/studio_takes/submitter.py`; name `studio_take_submitter`, leader-leased; standalone `python -m src.workers.studio_take` on the same lease, which builds its own Wan-only generation stack): each tick (`STUDIO_TAKE_SUBMIT_INTERVAL_SECONDS`) fails takes queued past `STUDIO_TAKE_QUEUE_DEADLINE_SECONDS` (`submit_timeout`), **claims** due `queued` takes in one short transaction under a global advisory lock (oldest first; at most `STUDIO_TAKES_IN_FLIGHT_PER_USER` in flight per user, a leased-but-queued take counting as in flight; each claim leases the take and bumps `attempts`, the claim generation every write of it is guarded by) and sends each **in its own transaction** through `GenerationService.generate(defer_commit=True)`: the job, its reservation, the accepted-task receipt, `hidden_from_library` and the take's link are one commit. Throttled (`RateLimitExceededError`, provider `RATE_LIMITED`) stays queued with `min(15·2^(attempts−1), 300)` s backoff; a permanent refusal fails only that take; an unexpected error is retried and ends `internal_error` after 5 claims. A crash after Wan accepted a task is the receipt reconciler's (cancelled or absorbed, never charged). Started whenever `STUDIO_ENABLED`, workers run and `STUDIO_TAKE_WORKER_IN_PROCESS`; a failing tick raises `StudioTakeTickError` carrying only the cause's type.
 - **Studio chat supervisor and sweep** (S1-P2c): replies and memory drafts are written by **asyncio tasks in the API process**, owned by the `ChatTaskSupervisor` DI singleton (`src/studio/chat/supervisor.py`; built in `init_services` when `Settings.studio_chat_active`, whatever `WORKER_MODE`, and **not** a `PeriodicWorker`): a request commits its rows, then `ChatService.dispatch` publishes and hands over a job; no DB session is open while the model streams. `shutdown()` (in `shutdown_services`, before the pool and the LLM client close) cancels every task, whose handler fails and refunds its row (`server_shutdown`), waiting `STUDIO_CHAT_SHUTDOWN_GRACE_SECONDS`. The **sweep** is the only worker (`StudioChatSweepWorker`, `src/workers/studio_chat.py`, name `studio_chat_sweep`, leader-leased): every `STUDIO_CHAT_SWEEP_INTERVAL_SECONDS` it fails (`reply_timeout`) and refunds, one transaction per row, every artist message and draft `pending` for longer than the reply deadline + 30 s. Started only when chat is active and workers are on.
+- **MCP OAuth sweep** (`McpOAuthSweepWorker`, `src/workers/mcp_oauth_sweep.py`; name `mcp_oauth_sweep`, leader-leased): every `MCP_SWEEP_INTERVAL_SECONDS` deletes, in batches of 500, tokens expired for over a day, grants revoked longer than `MCP_REVOKED_GRANT_RETENTION_DAYS` and clients never authorized after `MCP_UNUSED_CLIENT_TTL_HOURS`. Started only when workers run and `MCP_ENABLED`.
 - **Push dispatcher** (`src/workers/push_dispatcher.py`): fans out real-time events as Web Push notifications. Deliberately does **not** subclass `PeriodicWorker` — it's a long-lived Redis Pub/Sub read loop (`psubscribe("user:*")` + `subscribe("system:broadcast")`), not a tick — but reuses the same `LeaderLease` so only one process holds the subscription in multi-worker deployments. Starts only when `Settings.push_enabled` (VAPID keys + `REDIS_URL` all set). See §15b of `docs/BACKEND_API_REFERENCE.md` for the event → notification mapping and wire contract.
 - **Content retention sweeper** (`ContentRetentionWorker`, `src/workers/content_retention.py` + `ContentRetentionService`, `src/api/services/content_retention.py`): enforces `expires_at` on `generation_outputs`/`user_images` — deletes expired DB rows first (bulk core `DELETE`, batched via `Settings.content_cleanup_batch_size`/`content_cleanup_max_batches_per_run`), soft-deletes jobs left with zero outputs, purges the matching `library_asset_metadata`/`library_asset_tags` rows (polymorphic, no FK — orphaned otherwise), commits, then best-effort deletes the matching R2 objects (`R2StorageService.delete_many`). **It skips held assets** (S1-P3): `get_expired` returns only rows with `NOT EXISTS (library_asset_holds)` and takes them `FOR UPDATE SKIP LOCKED`; a hold that commits in the one window those cannot close makes the batch `DELETE` fail on `fk_library_asset_holds_*` — the batch is rolled back, `content_retention.hold_conflict` is logged (counts only), the table's loop stops and the next tick retries; no R2 object of an undeleted row is ever deleted. Deliberately opts out of the leader lease (`use_leader_lease=False`, D5) — sweep deletes are idempotent (a row already gone isn't reselected; an R2 delete of a missing key is a no-op), so duplicate ticks across instances are harmless; revisit if Apex goes multi-replica and duplicate R2 delete traffic becomes worth avoiding. Starts only when `Settings.content_cleanup_enabled` and R2 is configured. ⚠️ With the default `RETENTION_DAYS=7`, all user generations are deleted a week after creation — confirm the production retention value before enabling in prod.
 - **Media ingest and PDQ ledger** (`src/api/services/media_ingest/`, `src/api/services/media_hash_ledger.py`, `media_hashes`): every new **image or video** original is prepared before R2 by the process-local shared ingestor; **audio has no perceptual hash** (uploads only: `prepare_audio` uses stream copy for MP3 frames, M4A and WAV, lossless re-encode for FLAC with bit-identical samples, strips metadata and computes waveform peaks; no ledger row, `MediaHashMediaType` is unchanged). It strips unapproved container metadata, bakes static orientation, and hashes the exact stored image/video samples under immutable profiles. ICC/colour/aspect and compressed rendering data are functional exceptions, so “sanitized” does not mean every identifying byte is removed. Original row → ledger rows → mandatory flush must occur before each optional thumbnail savepoint. Ledger rows survive content retention/deletion, cascade with a hard user deletion, and null their job relation on hard job deletion. See `docs/designs/media-ingest-pdq-ledger.md` for format, animation, failure, and transaction details.
@@ -771,6 +801,10 @@ LEGAL_DOCUMENTS_DIR=legal      # manifest.toml + {product}/{doc_type}/{YYYY-MM-D
 
 # Media Project Studio (default off; routes answer 404 when off — see docs/CONFIGURATION.md)
 STUDIO_ENABLED=false
+
+# MCP server and its OAuth server (default off; every MCP / OAuth path answers 404 when off — see docs/CONFIGURATION.md)
+MCP_ENABLED=false               # when on: API_PUBLIC_URL_VEX + API_PUBLIC_URL_SYNTHARA (bare https origins) and REDIS_URL
+MCP_CONSENT_FRONTEND_PATH=/connect/authorize  # + MCP_*_TTL_*, MCP_SWEEP_INTERVAL_SECONDS, MCP_ALLOWED_ORIGINS, RATE_LIMIT_MCP_*
 
 # Shared LLM registry (src/llm; keys are read only when a feature that calls a model is on — see docs/CONFIGURATION.md)
 LLM_DEFAULT_MODEL=grok
@@ -861,6 +895,7 @@ All exception handlers live in `src/api/app.py` and produce a unified `ErrorEnve
 | Billing / moderation / org handlers | `logger.warning` | Domain errors, expected in normal operation |
 | `nul_character_handler` | `logger.warning` | A client bug; path, method and location only |
 | `external_provider_error_handler` | `logger.warning` | A connected account's failure (`ExternalProviderError`, every `suno_*` code): the code only; adds `Retry-After` |
+| `mcp_connect_error_handler` | `logger.warning` | `mcp_request_not_found` / `mcp_connection_not_found`: the code only |
 | `idempotency_conflict_handler` | `logger.info` | Normal race condition, not an error |
 | `global_exception_handler` | `logger.error` with `exc_info=` | Fully unhandled exception, always critical |
 
