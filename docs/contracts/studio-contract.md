@@ -1801,7 +1801,7 @@ interface SunoSongVersion {
   title: string | null;
   duration_ms: number | null;                  // once complete
   image_url: string | null;                    // loaded by the browser from Suno
-  song_url: string | null;                     // "Open in Suno"
+  song_url: string | null;                     // where the song is listened to (suno.com)
   kept_audio_id: UUID | null;                  // this track's audio version kept from the song
 }
 ```
@@ -1882,7 +1882,7 @@ While a generation is active, only a `complete` song can be kept (`409 suno_song
 | `suno_lyrics_required` | 422 | not instrumental, and no lyric line | |
 | `suno_voice_and_vocal_gender` | 422 | a voice and a vocal gender | |
 | `suno_vocals_on_instrumental` | 422 | a voice or a vocal gender for an instrumental plan (`detail.field`: `voice_id` \| `vocal_gender`) | |
-| `suno_song_not_ready` | 409 | keep or listen: Suno has not finished (or failed) the song | |
+| `suno_song_not_ready` | 409 | keep a song Suno has not finished (or failed) | |
 | `suno_song_pending` | 409 | dismiss while the generation is active | |
 | `suno_generation_in_progress` | 409 | delete a track while one of its generations is active | |
 
@@ -1893,7 +1893,7 @@ Also from the pair: `404 not_found`, `409 plan_required`, `409 lyrics_incompatib
 - **Show the credits** (`GET …/account`): song credits before generating, download credits before keeping.
 - **Ask before spending a download credit** — never send `confirm_download_credit: true` on your own.
 - Say that **dismissed songs stay in the user's Suno library** (Apex only forgets them).
-- Generation takes about a minute: show the queued and submitted states, let the user leave the page, and play a song as soon as it is `streaming`.
+- Generation takes about a minute: show the queued and submitted states, let the user leave the page, and offer its Suno link as soon as `song_url` is available.
 - Offer `model` from `allowed_models`, and advanced controls only when `can.advanced_controls`; `variety` is available without that plan feature. Prefill from the plan's `options`, but send only values the user submits in this generation request. With a voice chosen (or an artist's default), disable the gender or send `voice_id: null`. For an instrumental plan, offer neither a voice nor a gender.
 - After `documents_missing: true`, say that the plan or lyrics the song was made from were deleted.
 - While a track has a queued or submitted generation, say that it cannot be deleted until the songs arrive; before deleting a track with finished ones, say that songs not kept disappear from Apex and stay in the Suno library.
