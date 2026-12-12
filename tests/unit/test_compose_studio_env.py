@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from src.core.config import Settings
 from src.core.enums import StudioRunKind
 from tests.env_isolation import compose_defaults
 from tests.unit.helpers import hermetic_settings
@@ -88,11 +89,28 @@ _TAKE_VARS = (
     "STUDIO_TAKE_LEASE_SECONDS",
 )
 _STUDIO_VARS += _TAKE_VARS
+_MCP_VARS = (
+    "MCP_ENABLED",
+    "MCP_ACCESS_TOKEN_TTL_SECONDS",
+    "MCP_REFRESH_TOKEN_TTL_DAYS",
+    "MCP_AUTHORIZATION_CODE_TTL_SECONDS",
+    "MCP_AUTHORIZATION_REQUEST_TTL_SECONDS",
+    "MCP_UNUSED_CLIENT_TTL_HOURS",
+    "MCP_MAX_UNUSED_CLIENTS",
+    "MCP_REVOKED_GRANT_RETENTION_DAYS",
+    "MCP_SWEEP_INTERVAL_SECONDS",
+    "MCP_CONSENT_FRONTEND_PATH",
+    "MCP_ALLOWED_ORIGINS",
+    "RATE_LIMIT_MCP_REGISTER",
+    "RATE_LIMIT_MCP_AUTHORIZE",
+    "RATE_LIMIT_MCP_TOKEN",
+)
 _JSON_VARS = (
     "LLM_MODELS",
     "STUDIO_LLM_MODEL_BY_KIND",
     "STUDIO_CHAT_MODEL_BY_PRODUCT",
     "EXTERNAL_TOKEN_KEYS",
+    "MCP_ALLOWED_ORIGINS",
 )
 _KILL_SWITCHES = (
     "STUDIO_ENABLED",
@@ -100,6 +118,7 @@ _KILL_SWITCHES = (
     "STUDIO_CHAT_ENABLED",
     "SUNO_LINK_ENABLED",
     "SUNO_GENERATION_ENABLED",
+    "MCP_ENABLED",
 )
 
 _NESTED = re.compile(r"^\$\{([A-Z][A-Z0-9_]*):-(.*)\}$")
@@ -183,7 +202,7 @@ def test_the_brace_check_catches_the_staging_failure() -> None:
 def test_every_studio_var_is_forwarded(compose_path: Path) -> None:
     defaults = compose_defaults(compose_path)
 
-    missing = [name for name in _STUDIO_VARS if name not in defaults]
+    missing = [name for name in (*_STUDIO_VARS, *_MCP_VARS) if name not in defaults]
 
     assert not missing, f"{compose_path.name} does not forward {missing}"
 
@@ -252,6 +271,23 @@ def test_every_take_compose_default_is_the_settings_default(
         assert getattr(loaded, field) == getattr(expected, field), name
 
 
+@pytest.mark.parametrize("compose_path", _COMPOSE_FILES, ids=lambda p: p.name)
+def test_every_mcp_compose_default_is_the_settings_default(
+    compose_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The MCP settings are forwarded with the code's own defaults, so a blank never wins."""
+    expected = hermetic_settings()
+    defaults = compose_defaults(compose_path)
+    for name in _MCP_VARS:
+        monkeypatch.setenv(name, defaults[name])
+
+    loaded = hermetic_settings()
+
+    for name in _MCP_VARS:
+        field = name.lower()
+        assert getattr(loaded, field) == getattr(expected, field), name
+
+
 @pytest.mark.parametrize("template", _ENV_TEMPLATES, ids=lambda p: p.name)
 def test_env_templates_that_name_the_take_settings_use_the_code_defaults(template: Path) -> None:
     values = _template_values(template)
@@ -294,7 +330,9 @@ def test_a_blank_json_setting_means_its_default(
 
     settings = hermetic_settings()
 
-    assert getattr(settings, name.lower()) == {}
+    default = Settings.model_fields[name.lower()].get_default(call_default_factory=True)
+    assert default in ({}, [])
+    assert getattr(settings, name.lower()) == default
 
 
 def test_json_settings_still_decode(monkeypatch: pytest.MonkeyPatch) -> None:

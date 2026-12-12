@@ -1,7 +1,10 @@
-"""Fixtures every test tree shares: the environment scrub and the media ingest writer fixture."""
+"""Fixtures every test tree shares: the environment scrub, the media ingest writer and the
+stand-in for MCP grant revocation."""
 
 import os
+from collections.abc import Generator
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -20,6 +23,20 @@ from tests.media_ingest_support import make_media_ingestor
 def _no_compose_forwarded_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """No test sees the developer's studio / LLM settings (see tests/env_isolation.py)."""
     scrub_compose_forwarded_env(monkeypatch)
+
+
+@pytest.fixture
+def no_mcp_grants() -> Generator[AsyncMock]:
+    """For tests that run ``terminate_all`` over a mocked session: the user has no MCP grants.
+
+    The revocation itself is proven against PostgreSQL in
+    ``tests/integration/test_mcp_oauth_repository.py``.
+    """
+    with patch(
+        "src.api.services.session_termination.revoke_user_mcp_grants",
+        new=AsyncMock(return_value=0),
+    ) as revoke:
+        yield revoke
 
 
 @pytest.fixture

@@ -49,6 +49,9 @@ from tests.legal_support import TEST_REQUEST_CONTEXT, make_legal_acceptance_serv
 from tests.revocation_support import FakeRedis as _FakeRedis
 from tests.revocation_support import make_session_termination
 
+# The session is a mock here, so revoking MCP grants has its own stand-in.
+pytestmark = pytest.mark.usefixtures("no_mcp_grants")
+
 TEST_SECRET = "test_secret_key_for_testing_only_256bits_long"
 PRODUCT_ID = "vex"
 

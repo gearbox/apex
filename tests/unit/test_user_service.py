@@ -24,7 +24,7 @@ from src.db.repositories.user_identity import UserIdentityRepository
 from tests.legal_support import TEST_REQUEST_CONTEXT, make_legal_acceptance_service
 from tests.revocation_support import make_session_termination
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("no_mcp_grants")]
 
 
 def _make_product_config(policy: AgeGatePolicy = AgeGatePolicy.CHECKBOX) -> ProductConfig:

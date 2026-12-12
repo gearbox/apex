@@ -30,6 +30,8 @@ from tests.legal_support import (
 )
 from tests.revocation_support import make_session_termination
 
+pytestmark = pytest.mark.usefixtures("no_mcp_grants")
+
 
 def _noop_token_revocation() -> TokenRevocationService:
     """A TokenRevocationService with no Redis client — a visible no-op choice

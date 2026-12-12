@@ -13,7 +13,7 @@ from src.api.services.session_termination import (
     SessionTerminationService,
 )
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("no_mcp_grants")]
 
 
 def _harness(
@@ -48,8 +48,10 @@ def _push_cleanup(calls: MagicMock) -> AsyncMock:
 
 
 class TestTerminateAll:
-    async def test_order_refresh_epoch_push(self) -> None:
+    async def test_order_refresh_mcp_epoch_push(self, no_mcp_grants: AsyncMock) -> None:
         service, calls = _harness()
+        no_mcp_grants.return_value = 2
+        calls.attach_mock(no_mcp_grants, "mcp_grants")
         user_id = uuid4()
         with patch(
             "src.api.services.session_termination.delete_user_push_subscriptions",
@@ -57,13 +59,19 @@ class TestTerminateAll:
         ):
             result = await service.terminate_all(user_id, op="reset_password", source="email")
 
-        assert result == SessionTerminationResult(revoked_refresh_tokens=3, epoch=1_800_000_000)
+        assert result == SessionTerminationResult(
+            revoked_refresh_tokens=3, epoch=1_800_000_000, revoked_mcp_grants=2
+        )
         assert result.bulk_access_revoked is True
         names = [c[0] for c in calls.mock_calls]
         # W1-B: the user-row lock lives inside revoke_all_refresh_tokens, so the
         # service takes no separate lock of its own.
-        assert names == ["revoke_refresh", "epoch", "push"]
+        # MCP grants go under that same lock and before the epoch: a code exchange that waits
+        # for the lock then finds both.
+        assert names == ["revoke_refresh", "mcp_grants", "epoch", "push"]
         calls.revoke_refresh.assert_awaited_once_with(user_id)
+        assert calls.mcp_grants.await_args.args[1] == user_id
+        assert calls.mcp_grants.await_args.kwargs == {"reason": "sessions_terminated"}
         calls.epoch.assert_awaited_once_with(user_id)
         push_kwargs = calls.push.await_args.kwargs
         assert push_kwargs == {"user_id": user_id, "op": "reset_password", "source": "email"}

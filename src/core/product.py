@@ -18,6 +18,10 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
 
+MCP_FEATURE: Final = "mcp"
+"""Product feature flag: the MCP endpoint and its OAuth server are served (D2″)."""
+
+
 class AgeGatePolicy(StrEnum):
     """Age verification requirements."""
 

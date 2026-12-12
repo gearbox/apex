@@ -81,6 +81,17 @@ def test_integrations_import_only_the_standard_library_their_http_stack_and_core
     assert not offenders
 
 
+def test_core_does_not_import_api() -> None:
+    offenders = {
+        f"{path.relative_to(_ROOT)}: {module}"
+        for path in _sources(_SRC / "core")
+        for module in _imports(path)
+        if _under(module, "src.api")
+    }
+
+    assert not offenders
+
+
 def test_the_allow_list_refuses_every_app_layer() -> None:
     """Guards the test above against allowing too much."""
     for module in ("src.studio", "src.api.services", "src.db.models", "src.workers", "pydantic"):

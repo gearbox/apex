@@ -26,6 +26,9 @@ necessarily "the same trusted session" anymore:
     push notifications to a device indefinitely; the whole point of
     "log out all devices, this one's compromised" is defeated if a
     subscription created in the race window survives it.
+  - ``POST /v1/mcp/authorization-requests/{id}/decision`` (approve) — the
+    authorization code grants a third-party client continuing access to
+    the user's account.
   - ``POST /v1/admin/manage/roles/{user_id}/grant`` and
     ``.../permissions/{user_id}/grant`` — grants a persistent privilege
     escalation. If a superadmin's own credentials are the reason their

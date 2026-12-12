@@ -40,7 +40,7 @@ from tests.revocation_support import make_session_termination
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("no_mcp_grants")]
 
 _EPOCH = 1_800_000_000
 _RESULT = SessionTerminationResult(revoked_refresh_tokens=4, epoch=_EPOCH)

@@ -34,6 +34,7 @@ from .library import (
     LibraryProject,
     LibraryTag,
 )
+from .mcp_oauth import McpOAuthClient, McpOAuthGrant, McpOAuthToken
 from .media_hash import MediaHash
 from .push_subscription import PushSubscription
 from .storage import (
@@ -100,6 +101,9 @@ __all__ = [
     "LibraryAudioProfile",
     "LibraryProject",
     "LibraryTag",
+    "McpOAuthClient",
+    "McpOAuthGrant",
+    "McpOAuthToken",
     "MediaHash",
     "Organization",
     "OrganizationMember",

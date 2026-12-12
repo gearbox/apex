@@ -462,11 +462,12 @@ def _content_block_outline(block: Any) -> dict[str, object]:
         return {"type": "<malformed>", "text_length": None, "starts_with_brace": False}
     block_type = block["type"]
     text = block.get("text")
-    is_text = block_type == "text" and isinstance(text, str)
+    if block_type != "text" or not isinstance(text, str):
+        return {"type": block_type, "text_length": None, "starts_with_brace": False}
     return {
         "type": block_type,
-        "text_length": len(text) if is_text else None,
-        "starts_with_brace": text.lstrip().startswith("{") if is_text else False,
+        "text_length": len(text),
+        "starts_with_brace": text.lstrip().startswith("{"),
     }
 
 
