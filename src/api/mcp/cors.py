@@ -9,13 +9,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
-from urllib.parse import urlsplit
 
-from litestar.datastructures.headers import MutableScopeHeaders
+from litestar.datastructures.headers import Headers, MutableScopeHeaders
 from litestar.enums import ScopeType
 
-from src.api.cors import build_cors_config
 from src.api.security.mcp import MCP_PATH
+from src.core.origins import normalize_origin
 from src.oauth_server import (
     AUTHORIZATION_SERVER_METADATA_PATH,
     PROTECTED_RESOURCE_METADATA_PREFIX,
@@ -50,68 +49,6 @@ _MCP_CORS_METHODS: Final = {
     TOKEN_PATH: frozenset({"POST"}),
     REVOCATION_PATH: frozenset({"POST"}),
 }
-_DEFAULT_PORTS: Final = {"http": 80, "https": 443}
-
-
-def normalize_origin(value: str) -> str | None:
-    """Return a normalized bare HTTP(S) origin, or ``None`` for anything else."""
-    if not value or value != value.strip() or "*" in value:
-        return None
-    try:
-        parsed = urlsplit(value)
-        port = parsed.port
-    except ValueError:
-        return None
-    if (
-        parsed.scheme.lower() not in _DEFAULT_PORTS
-        or not parsed.netloc
-        or parsed.hostname is None
-        or parsed.username is not None
-        or parsed.password is not None
-        or parsed.path
-        or parsed.query
-        or parsed.fragment
-        or "?" in value
-        or "#" in value
-        or parsed.netloc.endswith(":")
-        or any(char.isspace() for char in parsed.netloc)
-    ):
-        return None
-    scheme = parsed.scheme.lower()
-    host = parsed.hostname.lower()
-    if ":" in host:  # retain the brackets required around an IPv6 authority
-        host = f"[{host}]"
-    if port is not None and port != _DEFAULT_PORTS[scheme]:
-        host = f"{host}:{port}"
-    return f"{scheme}://{host}"
-
-
-def normalize_allowed_origins(origins: list[str], *, debug: bool) -> list[str]:
-    """Validate, normalize and deduplicate the configured MCP browser origins."""
-    normalized: list[str] = []
-    seen: set[str] = set()
-    product_cors = build_cors_config(debug=debug)
-    for origin in origins:
-        canonical = normalize_origin(origin)
-        if canonical is None:
-            raise ValueError(
-                "MCP_ALLOWED_ORIGINS entries must be bare https origins (or localhost/127.0.0.1 http origins with DEBUG)"
-            )
-        parsed = urlsplit(canonical)
-        if parsed.scheme == "http" and not (
-            debug and parsed.hostname in {"localhost", "127.0.0.1"}
-        ):
-            raise ValueError(
-                "MCP_ALLOWED_ORIGINS http origins are limited to localhost and 127.0.0.1 with DEBUG"
-            )
-        if product_cors.is_origin_allowed(canonical):
-            raise ValueError(
-                "MCP_ALLOWED_ORIGINS must not include an origin already allowed by product CORS"
-            )
-        if canonical not in seen:
-            normalized.append(canonical)
-            seen.add(canonical)
-    return normalized
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -125,13 +62,8 @@ class McpCorsPolicy:
     def applies(self, *, path: str, origin: str | None, host: str) -> bool:
         """Whether this exact configured origin may call this path on this API host."""
         canonical = None if origin is None else normalize_origin(origin)
-        endpoint = next((served for served in self.hosts.values() if served.serves(host)), None)
-        return (
-            path in self.methods_by_path
-            and canonical in self.origins
-            and endpoint is not None
-            and endpoint.serves(host)
-        )
+        served = any(endpoint.serves(host) for endpoint in self.hosts.values())
+        return path in self.methods_by_path and canonical in self.origins and served
 
 
 def build_mcp_cors_policy(
@@ -160,7 +92,12 @@ def _append_vary_origin(headers: MutableScopeHeaders) -> None:
 
 
 class McpCorsMiddleware:
-    """Pure ASGI CORS wrapper for the configured MCP paths and origins."""
+    """Pure ASGI CORS wrapper for configured MCP paths and origins.
+
+    On these paths this wrapper owns the CORS headers completely, including when the product
+    CORS middleware also allows the origin. The MCP response exposes only its protocol headers
+    and never allows credentials.
+    """
 
     def __init__(self, app: ASGIApp, policy: McpCorsPolicy) -> None:
         self.app = app
@@ -171,7 +108,7 @@ class McpCorsMiddleware:
             await self.app(scope, receive, send)
             return
 
-        request_headers = MutableScopeHeaders(scope)
+        request_headers = Headers.from_scope(scope)
         origin = request_headers.get("Origin")
         host = request_headers.get("Host", "")
         path = scope.get("path", "")
@@ -242,7 +179,7 @@ class McpCorsMiddleware:
             if message["type"] == "http.response.start":
                 headers = MutableScopeHeaders.from_message(message)
                 headers["Access-Control-Allow-Origin"] = response_origin
-                headers.pop("Access-Control-" + "Allow-" + "Credentials", None)
+                headers.pop("Access-Control-Allow-Credentials", None)
                 _append_vary_origin(headers)
                 headers["Access-Control-Expose-Headers"] = ", ".join(MCP_CORS_EXPOSED_HEADERS)
             await send(message)

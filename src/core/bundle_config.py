@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from src.api.services.workflow.contract import BundleCapabilities
+    from src.core.bundle_capabilities import BundleCapabilities
 
 
 class BundleDefinitionError(ValueError):

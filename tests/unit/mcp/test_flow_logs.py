@@ -28,6 +28,7 @@ from src.api.services.mcp.catalog import StudioCatalogService
 from src.api.services.mcp.consent import McpConsentService
 from src.api.services.token_revocation import TokenRevocationService
 from src.core.config import Settings
+from src.core.product_registry import SYNTHARA_CONFIG
 from tests.legal_support import make_legal_registry
 from tests.oauth_server_fakes import (
     CHALLENGE,
@@ -82,11 +83,17 @@ def _app(monkeypatch: pytest.MonkeyPatch, harness: Harness) -> Any:
         repository.get_client = clients.get_client
         return McpConsentService(server=harness.server, repository=repository, clock=harness.clock)
 
+    revocation = TokenRevocationService(None, max_token_ttl_seconds=0)
+
     async def session() -> AsyncGenerator[Any]:
         yield AsyncMock(spec=AsyncSession)
 
     module = importlib.import_module("src.api.app")
     monkeypatch.setattr(module, "get_settings", lambda: settings)
+    monkeypatch.setattr(
+        "src.api.middleware.product.resolve_product_by_domain",
+        lambda hostname: SYNTHARA_CONFIG if hostname == "api.synthara.app" else None,
+    )
     monkeypatch.setattr(
         module,
         "dependencies",
@@ -96,12 +103,14 @@ def _app(monkeypatch: pytest.MonkeyPatch, harness: Harness) -> Any:
             "session": Provide(session),
             "mcp_authorization_server": Provide(lambda: harness.server, sync_to_thread=False),
             "mcp_consent_service": Provide(consent, sync_to_thread=False),
+            "token_revocation_service": Provide(lambda: revocation, sync_to_thread=False),
             "studio_catalog_service": Provide(_Catalog, sync_to_thread=False),
         },
     )
     monkeypatch.setattr("src.api.middleware.rate_limit._limiter_storage", MemoryStorage())
     app = module.create_app()
     app.state[MCP_VERIFIER_STATE_KEY] = _Verifier(harness)
+    app.state["token_revocation"] = revocation
     return app
 
 
@@ -170,6 +179,7 @@ async def test_no_secret_of_a_whole_flow_reaches_a_log(
                 json={"decision": "approve"},
                 headers=signed_in,
             )
+            assert decision.status_code == 200, decision.text
             code = query_of(decision.json()["redirect_to"])["code"]
             exchange = {
                 "grant_type": "authorization_code",

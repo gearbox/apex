@@ -11,12 +11,10 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Final
+from typing import Any, Final
 
-from src.core.enums import GenerationType, MediaKind, MediaSlot
-
-if TYPE_CHECKING:
-    from src.core.generation_mode import GenerationModeMeta
+from src.core.bundle_capabilities import BundleCapabilities as BundleCapabilities
+from src.core.enums import MediaKind, MediaSlot
 
 SUPPORTED_CONTRACT_VERSION: Final[int] = 2
 
@@ -109,17 +107,6 @@ class BoundWorkflow:
     @property
     def media(self) -> MediaKind:
         return self.map.media
-
-
-@dataclass(frozen=True, slots=True)
-class BundleCapabilities:
-    """Capabilities mechanically derived from a bound workflow."""
-
-    media: MediaKind
-    generation_modes: Mapping[GenerationType, GenerationModeMeta]
-    supports_negative_prompt: bool
-    writable: frozenset[str]
-    max_batch_size: int
 
 
 @dataclass(frozen=True, slots=True)

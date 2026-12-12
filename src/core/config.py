@@ -32,6 +32,7 @@ from src.core.llm_models import (
     validate_streaming_keys,
 )
 from src.core.llm_tracing import TracingEnabledError, force_tracing_off
+from src.core.origins import normalize_allowed_origins
 from src.core.product import MCP_FEATURE
 from src.core.product_registry import PRODUCT_REGISTRY
 from src.core.suno_scopes import SUNO_LINK_REQUIRED_SCOPES, SUNO_SPEND_SCOPE
@@ -2264,8 +2265,8 @@ class Settings(BaseSettings):
         default_factory=list,
         description=(
             "Opt-in browser origins allowed on /mcp and MCP OAuth endpoints (env "
-            "MCP_ALLOWED_ORIGINS, a JSON array). Must be bare HTTPS origins, or localhost "
-            "HTTP origins with DEBUG; product CORS origins are not accepted."
+            "MCP_ALLOWED_ORIGINS, a JSON array). Must be bare HTTPS origins, or "
+            "http://localhost / http://127.0.0.1 origins with DEBUG."
         ),
     )
     rate_limit_mcp_register: str = Field(
@@ -2701,8 +2702,6 @@ class Settings(BaseSettings):
         alone, so it must be there, exact, for every product that has the ``mcp`` feature.
         """
         if self.mcp_allowed_origins:
-            from src.api.mcp.cors import normalize_allowed_origins
-
             self.mcp_allowed_origins = normalize_allowed_origins(
                 self.mcp_allowed_origins, debug=self.debug
             )

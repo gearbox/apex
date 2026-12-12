@@ -148,7 +148,6 @@ def test_allowed_origins_come_from_the_environment(
         "https://example.com/path",
         "http://example.com",
         "https://u@x.com",
-        "https://synthara.app",
     ],
 )
 def test_invalid_mcp_allowed_origins_fail_startup(origin: str) -> None:
@@ -156,13 +155,18 @@ def test_invalid_mcp_allowed_origins_fail_startup(origin: str) -> None:
         _settings(mcp_allowed_origins=[origin])
 
 
-def test_http_loopback_mcp_origin_requires_debug() -> None:
+def test_debug_localhost_mcp_origin_is_accepted() -> None:
     with pytest.raises(ValidationError, match="MCP_ALLOWED_ORIGINS"):
-        _settings(mcp_allowed_origins=["http://localhost:3000"])
+        _settings(mcp_allowed_origins=["http://localhost:6274"])
 
-    assert _settings(
-        debug=True, mcp_allowed_origins=["http://127.0.0.1:3000"]
-    ).mcp_allowed_origins == ["http://127.0.0.1:3000"]
+    settings = _settings(debug=True, mcp_allowed_origins=["http://localhost:6274"])
+    assert settings.mcp_allowed_origins == ["http://localhost:6274"]
+
+
+def test_product_cors_overlap_is_accepted() -> None:
+    settings = _settings(mcp_allowed_origins=["https://synthara.app"])
+
+    assert settings.mcp_allowed_origins == ["https://synthara.app"]
 
 
 def test_default_mcp_rate_limits() -> None:

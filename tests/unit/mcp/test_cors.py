@@ -5,7 +5,9 @@ from __future__ import annotations
 import importlib
 from typing import Any
 
+import httpx
 import pytest
+from limits.aio.storage import MemoryStorage
 
 from src.api.mcp.cors import (
     MCP_CORS_EXPOSED_HEADERS,
@@ -15,6 +17,7 @@ from src.api.mcp.cors import (
 )
 from src.api.security.mcp import MCP_PATH, build_mcp_endpoints
 from src.core.config import Settings
+from src.core.product_registry import SYNTHARA_CONFIG
 from src.oauth_server import (
     AUTHORIZATION_SERVER_METADATA_PATH,
     PROTECTED_RESOURCE_METADATA_PREFIX,
@@ -92,6 +95,15 @@ async def _run(app: Any, scope: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _response_headers(message: dict[str, Any]) -> dict[str, str]:
     return {key.decode().lower(): value.decode() for key, value in message.get("headers", [])}
+
+
+def _header_values(message: dict[str, Any], name: str) -> list[str]:
+    expected = name.lower().encode("ascii")
+    return [
+        value.decode("latin-1")
+        for key, value in message.get("headers", [])
+        if key.lower() == expected
+    ]
 
 
 def _preflight(method: str) -> dict[str, str]:
@@ -208,6 +220,50 @@ async def test_actual_response_exposes_the_challenge() -> None:
     assert [message["body"] for message in messages[1:]] == chunks
 
 
+@pytest.mark.parametrize(
+    ("path", "method"),
+    [
+        (MCP_PATH, "POST"),
+        (f"{PROTECTED_RESOURCE_METADATA_PREFIX}{MCP_PATH}", "GET"),
+        (AUTHORIZATION_SERVER_METADATA_PATH, "GET"),
+        (REGISTRATION_PATH, "POST"),
+        (TOKEN_PATH, "POST"),
+        (REVOCATION_PATH, "POST"),
+    ],
+)
+@pytest.mark.parametrize("status", [200, 401], ids=["success", "unauthorized"])
+async def test_mcp_cors_never_allows_credentials(path: str, method: str, status: int) -> None:
+    policy = _policy()
+    assert policy is not None
+
+    async def inner(_scope: Any, _receive: Any, send: Any) -> None:
+        await send(
+            {
+                "type": "http.response.start",
+                "status": status,
+                "headers": [
+                    (b"access-control-allow-origin", b"https://inner.example"),
+                    (b"access-control-allow-origin", b"https://duplicate.example"),
+                    (b"access-control-expose-headers", b"X-RateLimit-Limit"),
+                    (b"access-control-allow-credentials", b"true"),
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": b"response"})
+
+    messages = await _run(
+        McpCorsMiddleware(inner, policy),
+        _scope(path, method=method, headers={"Host": _HOST, "Origin": _ORIGIN}),
+    )
+
+    assert messages[0]["status"] == status
+    assert _header_values(messages[0], "Access-Control-Allow-Origin") == [_ORIGIN]
+    assert _header_values(messages[0], "Access-Control-Expose-Headers") == [
+        ", ".join(MCP_CORS_EXPOSED_HEADERS)
+    ]
+    assert not _header_values(messages[0], "Access-Control-Allow-Credentials")
+
+
 async def test_other_paths_and_origins_are_untouched() -> None:
     policy = _policy()
     assert policy is not None
@@ -306,3 +362,64 @@ def test_no_policy_keeps_litestar_asgi_handler_identity(
     application = module.create_app()
 
     assert application.asgi_handler is original_handlers[0]
+
+
+async def test_overlapping_origin_is_owned_by_the_mcp_layer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    origin = "http://localhost:6274"
+    settings = _settings(debug=True, mcp_allowed_origins=[origin])
+    module = importlib.import_module("src.api.app")
+    monkeypatch.setattr(module, "get_settings", lambda: settings)
+    monkeypatch.setattr(module, "configure_logging", lambda _settings: None)
+    monkeypatch.setattr(
+        "src.api.middleware.product.resolve_product_by_domain",
+        lambda hostname: SYNTHARA_CONFIG if hostname == "api.synthara.app" else None,
+    )
+    monkeypatch.setattr("src.api.middleware.rate_limit._limiter_storage", MemoryStorage())
+    application = module.create_app()
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=application), base_url="https://api.synthara.app"
+    ) as client:
+        mcp_preflight = await client.options(
+            MCP_PATH,
+            headers={
+                "Origin": origin,
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": _REQUESTED_HEADERS,
+            },
+        )
+        unauthenticated = await client.post(
+            MCP_PATH,
+            content="{}",
+            headers={"Origin": origin, "Content-Type": "application/json"},
+        )
+        product_preflight = await client.options(
+            "/v1/auth/login",
+            headers={
+                "Origin": origin,
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type",
+            },
+        )
+
+    assert mcp_preflight.status_code == 204
+    assert mcp_preflight.headers["access-control-allow-headers"] == _REQUESTED_HEADERS
+    assert mcp_preflight.headers["access-control-max-age"] == str(MCP_CORS_MAX_AGE_SECONDS)
+
+    assert unauthenticated.status_code == 401, unauthenticated.text
+    assert unauthenticated.headers.get_list("access-control-allow-origin") == [origin]
+    assert unauthenticated.headers.get_list("access-control-expose-headers") == [
+        ", ".join(MCP_CORS_EXPOSED_HEADERS)
+    ]
+    assert (
+        "x-ratelimit-limit" not in unauthenticated.headers["access-control-expose-headers"].lower()
+    )
+    assert "access-control-allow-credentials" not in unauthenticated.headers
+
+    assert product_preflight.status_code == 204
+    assert product_preflight.headers["access-control-allow-origin"] == origin
+    assert product_preflight.headers["access-control-allow-credentials"] == "true"
+    assert "POST" in product_preflight.headers["access-control-allow-methods"]
+    assert "content-type" in product_preflight.headers["access-control-allow-headers"].lower()
