@@ -182,6 +182,15 @@ class Settings(BaseSettings):
     # Generation & AI service settings
     # -------------------------------------------------------------------------
 
+    # Temporary MCP staging experiment.
+    mcp_spike_enabled: bool = False
+    mcp_spike_public_url: str = ""
+    mcp_spike_issuer: str = ""
+    mcp_spike_user_email: str = ""
+    mcp_spike_approve_secret: str = ""
+    mcp_spike_access_ttl_seconds: int = Field(default=900, gt=0)
+    mcp_spike_allowed_origins: str = ""
+
     # ComfyUI connection settings
     comfyui_host: str = Field(default="127.0.0.1", description="ComfyUI server host")
     comfyui_port: int = Field(default=18188, description="ComfyUI server port")

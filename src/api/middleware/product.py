@@ -9,7 +9,11 @@ import structlog
 from litestar.middleware.base import AbstractMiddleware
 
 from src.core.config import get_settings
-from src.core.product_registry import resolve_product_by_domain, resolve_product_by_slug
+from src.core.product_registry import (
+    SYNTHARA_CONFIG,
+    resolve_product_by_domain,
+    resolve_product_by_slug,
+)
 
 if TYPE_CHECKING:
     from litestar.types import Receive, Scope, Send
@@ -40,9 +44,18 @@ class ProductMiddleware(AbstractMiddleware):
 
         product_config = None
 
+        spike = get_settings().mcp_spike_enabled and scope.get("path", "").startswith(
+            (
+                "/mcp",
+                "/_mcp/",
+                "/oauth/",
+                "/.well-known/oauth-",
+                "/.well-known/openid-configuration",
+            )
+        )
         # 1. Try Origin header
         origin = headers.get(b"origin", b"").decode("utf-8", errors="ignore")
-        if origin:
+        if origin and not spike:
             hostname = urlparse(origin).hostname or ""
             if hostname:
                 product_config = resolve_product_by_domain(hostname)
@@ -52,20 +65,32 @@ class ProductMiddleware(AbstractMiddleware):
             host = headers.get(b"host", b"").decode("utf-8", errors="ignore")
             if host:
                 hostname = host.split(":")[0].lower()
-                product_config = resolve_product_by_domain(hostname)
+                if spike:
+                    # Avoid a cold public-suffix-list fetch on the OAuth discovery path.
+                    if any(
+                        hostname == d or hostname.endswith("." + d) for d in SYNTHARA_CONFIG.domains
+                    ):
+                        product_config = SYNTHARA_CONFIG
+                else:
+                    product_config = resolve_product_by_domain(hostname)
 
         # 3. Try X-Product-Id header
-        if product_config is None:
+        if product_config is None and not spike:
             x_product_id = headers.get(b"x-product-id", b"").decode("utf-8", errors="ignore")
             if x_product_id:
                 product_config = resolve_product_by_slug(x_product_id)
 
         # 4. Try localhost/dev fallback
-        if product_config is None:
+        if product_config is None and not spike:
             host = headers.get(b"host", b"").decode("utf-8", errors="ignore").split(":")[0]
             if host in ("localhost", "127.0.0.1", "0.0.0.0"):  # noqa: S104
                 settings = get_settings()
                 product_config = resolve_product_by_slug(settings.default_product)
+
+        if spike and (product_config is None or product_config.slug != "synthara"):
+            await send({"type": "http.response.start", "status": 404, "headers": []})
+            await send({"type": "http.response.body", "body": b""})  # type: ignore[arg-type]
+            return
 
         if product_config is None:
             import msgspec
