@@ -29,7 +29,8 @@ from src.integrations.suno.errors import (
     SunoUnauthorized,
     SunoUnavailable,
 )
-from src.integrations.suno.http_client import HttpSunoClient, _Operation
+from src.integrations.suno.http_client import HttpSunoClient
+from src.integrations.suno.refusals import SunoOperation
 from src.integrations.suno.transport import build_suno_http_client
 
 if TYPE_CHECKING:
@@ -607,25 +608,23 @@ async def test_the_message_text_never_decides() -> None:
         await _download(_json(body, status=409))
 
 
-@pytest.mark.parametrize("operation", list(_Operation))
-async def test_insufficient_scope_on_every_operation(operation: _Operation) -> None:
+@pytest.mark.parametrize(
+    "operation", [item for item in SunoOperation if item is not SunoOperation.CREATE]
+)
+async def test_insufficient_scope_on_every_rest_operation(operation: SunoOperation) -> None:
     suno = _json(
         {"reason": "insufficient_scope"},
         status=403,
         headers={"x-request-id": "abcd1234-5678"},
     )
     with capture_logs() as logs, pytest.raises(SunoInsufficientScope):
-        if operation is _Operation.STREAM:
-            async with suno.client.open_stream(_TOKEN, _SONG, range_header=None):
-                pass
-        else:
-            await suno.client._call_with_headers(
-                _TOKEN,
-                operation,
-                dict,
-                song_id=_SONG,
-                json={} if operation in {_Operation.CREATE, _Operation.DOWNLOAD} else None,
-            )
+        await suno.client._call(
+            _TOKEN,
+            operation,
+            dict,
+            song_id=_SONG,
+            json={} if operation is SunoOperation.DOWNLOAD else None,
+        )
     event = next(entry for entry in logs if entry["event"] == "suno.call")
     assert event["suno_code"] is None
     assert event["suno_reason"] == "insufficient_scope"

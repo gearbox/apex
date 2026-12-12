@@ -9,9 +9,6 @@ Endpoints:
   GET /v1/content/uploads/{image_id}       — stream an uploaded image
   GET /v1/content/feedback/{report_id}     — ADMIN/SUPERADMIN: stream the asset a feedback
                                              report points at (audit-logged, no-store)
-  GET /v1/content/suno-songs/{song_id}     — listen to a generated Suno song: Suno's stream
-                                             passed through, never stored (no-store; 404 unless
-                                             Suno generation is served)
 
 All support HTTP Range (single range only — see src.api.utils.http_range)
 and If-None-Match conditional requests.
@@ -45,7 +42,6 @@ from uuid import UUID
 
 import structlog
 from litestar import Controller, Request, Response, get
-from litestar.background_tasks import BackgroundTask
 from litestar.di import Provide
 from litestar.response import Stream
 from litestar.status_codes import (
@@ -60,7 +56,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.api.dependencies.auth import get_current_admin_user, get_current_user_id
 from src.api.schemas.errors import ErrorEnvelope
 from src.api.security import content_auth_guard
-from src.api.security.studio import studio_feature_guard, suno_generation_guard
 from src.api.services.content_proxy import ContentNotFoundError, ContentProxyService
 from src.api.services.feedback import (
     FeedbackAssetNotFoundError,
@@ -74,7 +69,6 @@ from src.api.services.storage.r2 import (
 from src.api.services.storage.r2 import (
     R2StorageService,
 )
-from src.api.services.suno_generation.stream import SunoSongStreamService
 from src.api.utils.http_range import (
     FullBody,
     ParsedRange,
@@ -226,50 +220,6 @@ class ContentProxyController(Controller):
             content_proxy.ttl,
             range_header=request.headers.get("range"),
             if_none_match=request.headers.get("if-none-match"),
-        )
-
-    @get(
-        "/suno-songs/{song_id:uuid}",
-        # The switches first: off is 404, even without credentials.
-        guards=[studio_feature_guard, suno_generation_guard, content_auth_guard],
-    )
-    async def proxy_suno_song(
-        self,
-        request: Request[Any, Any, Any],
-        current_user_id: UUID,
-        product_id: str,
-        song_id: UUID,
-        suno_song_stream_service: SunoSongStreamService,
-    ) -> Stream:
-        """Listen to a song a generation made (S2b, SG-5): Suno's audio stream, passed through
-        with the caller's ``Range`` and never stored or cached.
-
-        The content cookie authenticates ``<audio src>``. Errors before the first byte use the
-        normal envelope (``404 not_found``, ``409 suno_song_not_ready``, the ``suno_*`` codes of
-        the connection and of Suno).
-        """
-        opened = await suno_song_stream_service.open(
-            song_id, current_user_id, product_id, range_header=request.headers.get("range")
-        )
-        # Inline with no file name: the title is the user's, and is not needed to play it.
-        headers = {
-            "Cache-Control": _NO_STORE,
-            "Content-Disposition": "inline",
-            "X-Content-Type-Options": "nosniff",
-        }
-        if opened.content_length is not None:
-            headers["Content-Length"] = str(opened.content_length)
-        if opened.content_range is not None:
-            headers["Content-Range"] = opened.content_range
-        if opened.accept_ranges is not None:
-            headers["Accept-Ranges"] = opened.accept_ranges
-        return Stream(
-            opened.chunks(),
-            media_type=opened.content_type,
-            status_code=opened.status_code,
-            headers=headers,
-            # Also closes the Suno connection when the listener leaves before reading.
-            background=BackgroundTask(opened.aclose),
         )
 
     @get(

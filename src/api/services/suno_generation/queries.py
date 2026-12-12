@@ -34,14 +34,7 @@ if TYPE_CHECKING:
 
     from src.db.models.studio import StudioSunoGeneration, StudioSunoSong
 
-__all__ = ["SunoGenerationQueries", "stream_url_of"]
-
-
-def stream_url_of(song_id: UUID, status: SunoSongStatus) -> str | None:
-    """The same-origin listening path of a song that Suno can play."""
-    if status not in SunoSongStatus.streamable():
-        return None
-    return f"/v1/content/suno-songs/{song_id}"
+__all__ = ["SunoGenerationQueries"]
 
 
 def _song_out(song: StudioSunoSong, kept_audio_id: UUID | None) -> SunoSongVersionOut:
@@ -55,7 +48,6 @@ def _song_out(song: StudioSunoSong, kept_audio_id: UUID | None) -> SunoSongVersi
         duration_ms=song.duration_ms,
         image_url=song.image_url,
         song_url=song.song_url,
-        stream_url=stream_url_of(song.id, status),
         kept_audio_id=kept_audio_id,
     )
 

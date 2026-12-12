@@ -1,0 +1,27 @@
+{
+  "content_type": "application/json",
+  "result": {
+    "content": [
+      {
+        "leading_json": {
+          "decodes": true,
+          "keys": {
+            "clip_ids": "list[2]",
+            "created_at": "str",
+            "id": "str",
+            "idempotency_replayed": "bool",
+            "status": "complete"
+          },
+          "trailing_length": 0
+        },
+        "starts_with_brace": true,
+        "text_length": 220,
+        "type": "text"
+      }
+    ],
+    "content_block_count": 3,
+    "isError": false,
+    "structuredContent": null
+  },
+  "status": 200
+}

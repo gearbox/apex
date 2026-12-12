@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -37,14 +36,13 @@ from src.integrations.suno.port import (
     SunoSection,
     SunoSong,
     SunoSongOptions,
-    SunoStream,
     SunoWord,
     VoicePage,
 )
 from src.integrations.suno.transport import build_suno_http_client
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+    from collections.abc import Awaitable, Callable, Mapping
     from uuid import UUID
 
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -326,12 +324,10 @@ class FakeSunoClient:
     creations: dict[str, tuple[SunoCreateBody, tuple[str, ...]]] = field(default_factory=dict)
     """Suno's side of idempotency: key -> (body, clip ids). One entry per generation made."""
     creation_status: str = "submitted"
+    clips_per_creation: int = 2
     after_accept: Callable[[], Awaitable[None]] | None = None
     account: SunoAccount = field(default_factory=lambda: make_account())  # noqa: PLW0108 - defined below
     voice_pages: list[VoicePage] = field(default_factory=list)
-    stream_audio: bytes = b"ID3-fake-audio-0123456789"
-    stream_content_type: str = "audio/mpeg"
-    open_streams: int = 0
 
     def called(self, name: str) -> list[dict[str, object]]:
         return [arguments for called, arguments in self.calls if called == name]
@@ -373,7 +369,7 @@ class FakeSunoClient:
                 raise SunoIdempotencyConflict
             clip_ids = known[1]
         else:
-            clip_ids = (str(uuid4()), str(uuid4()))
+            clip_ids = tuple(str(uuid4()) for _ in range(self.clips_per_creation))
             self.creations[idempotency_key] = (body, clip_ids)
             for clip_id in clip_ids:
                 self.songs[clip_id] = make_song(
@@ -417,37 +413,6 @@ class FakeSunoClient:
             query=query,
         )
         return self.voice_pages.pop(0)
-
-    @asynccontextmanager
-    async def open_stream(
-        self, token: str, song_id: str, *, range_header: str | None
-    ) -> AsyncIterator[SunoStream]:
-        await self._enter("open_stream", token=token, song_id=song_id, range_header=range_header)
-        data = self.stream_audio
-        status, content_range = 200, None
-        if range_header is not None:
-            start_text, end_text = range_header.removeprefix("bytes=").split("-")
-            start = int(start_text)
-            end = int(end_text) if end_text else len(data) - 1
-            status, content_range = 206, f"bytes {start}-{end}/{len(data)}"
-            data = data[start : end + 1]
-
-        async def body() -> AsyncIterator[bytes]:
-            for offset in range(0, len(data), 8):
-                yield data[offset : offset + 8]
-
-        self.open_streams += 1
-        try:
-            yield SunoStream(
-                status_code=status,
-                content_type=self.stream_content_type,
-                content_length=len(data),
-                content_range=content_range,
-                accept_ranges="bytes",
-                body=body(),
-            )
-        finally:
-            self.open_streams -= 1
 
     async def list_songs(self, token: str, *, cursor: str | None, limit: int) -> SongPage:
         await self._enter("list_songs", token=token, cursor=cursor, limit=limit)

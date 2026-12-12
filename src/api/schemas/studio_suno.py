@@ -81,10 +81,7 @@ class SunoSongVersionOut(msgspec.Struct, kw_only=True):
     """Set once the song is ``complete``."""
     image_url: str | None
     song_url: str | None
-    """The song's page on suno.com ("Open in Suno")."""
-    stream_url: str | None
-    """Listen through Apex (a same-origin path; the content cookie authenticates ``<audio>``),
-    set while the song is ``streaming`` or ``complete``."""
+    """The song's page on suno.com, where it can be listened to ("Open in Suno")."""
     kept_audio_id: UUID | None
     """The track's audio version kept from this song, if there is one."""
 

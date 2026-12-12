@@ -36,7 +36,6 @@ _UNTYPED_ALLOWED: Final = frozenset(
         ("GET", "/v1/content/outputs/{output_id}"),  # media bytes
         ("GET", "/v1/content/uploads/{image_id}"),  # media bytes
         ("GET", "/v1/content/feedback/{report_id}"),  # media bytes
-        ("GET", "/v1/content/suno-songs/{song_id}"),  # audio stream
         ("GET", "/v1/provisioning/scripts/{variant}/{ref}"),  # shell script
         ("POST", "/v1/internal/gpu-sessions/{session_id}/commands/claim"),  # aisha
         ("POST", "/v1/internal/gpu-sessions/{session_id}/github-token"),  # aisha

@@ -1073,11 +1073,6 @@ class SunoSongStatus(StrEnum):
         """Statuses a song never leaves: the worker stops polling it."""
         return (cls.COMPLETE, cls.ERROR)
 
-    @classmethod
-    def streamable(cls) -> tuple[SunoSongStatus, ...]:
-        """Statuses in which the stream proxy serves the song."""
-        return (cls.STREAMING, cls.COMPLETE)
-
 
 class SunoVoiceSource(StrEnum):
     """Where a generation's voice came from (CHECK on ``studio_suno_generations.voice_source``)."""

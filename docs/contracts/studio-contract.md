@@ -1,7 +1,7 @@
 # Frontend Contract — Media Project Studio (S1-P1 / S1-P1b / S1-P2a / S1-P2b / S1-P2c / S1-P3 / S2a / S3a / Suno link / S2b / S4a / S4b: Studio Foundation, Suno import, Planner and lyrics runs, Artist memories, Artist chat, Cast, Track audio, Timelines, Suno link, Suno generation, Storyboards, Shots and takes)
 
 > **Audience:** `gearbox/apex-frontend` (artists, studio projects, track editor, version history, Suno export and import).
-> **Backend source:** branches `feat/studio-foundation` (migration `055_studio_foundation`), `feat/studio-suno-import` (migration `056_studio_plan_schema_v2`, plan **schema v2**) `feat/studio-planner-runs` (migration `057_studio_runs`), `feat/studio-lyrics-runs` (migration `058_studio_run_inputs`), `feat/studio-artist-memories` (migration `059_studio_artist_memories`) and `feat/studio-artist-chat` (migration `060_studio_artist_chat`) and `feat/studio-cast` (migration `061_studio_cast_asset_holds`) and `feat/studio-track-audio` (migration `062_studio_track_audio`) and `feat/studio-timelines` (migration `063_studio_audio_timelines`) and `feat/studio-suno-link` (migration `064_suno_link`, §17) and `feat/studio-suno-generation` (migration `065_suno_generation`, §18), storyboards (migration `066_studio_storyboards`, §19) and `feat/studio-shot-takes` (migration `068_studio_shot_takes`, §20).
+> **Backend source:** branches `feat/studio-foundation` (migration `055_studio_foundation`), `feat/studio-suno-import` (migration `056_studio_plan_schema_v2`, plan **schema v2**) `feat/studio-planner-runs` (migration `057_studio_runs`), `feat/studio-lyrics-runs` (migration `058_studio_run_inputs`), `feat/studio-artist-memories` (migration `059_studio_artist_memories`) and `feat/studio-artist-chat` (migration `060_studio_artist_chat`) and `feat/studio-cast` (migration `061_studio_cast_asset_holds`) and `feat/studio-track-audio` (migration `062_studio_track_audio`) and `feat/studio-timelines` (migration `063_studio_audio_timelines`) and `feat/studio-suno-link` (migration `064_suno_link`, §17) and `feat/studio-suno-generation` (migration `065_suno_generation`, §18), `feat/studio-suno-mcp-creation` (no migration), storyboards (migration `066_studio_storyboards`, §19) and `feat/studio-shot-takes` (migration `068_studio_shot_takes`, §20).
 > **Authority:** `gen:api` (OpenAPI `schema.json`) is authoritative for **types**. This document is authoritative for **semantics**: limits, normalization, error codes, idempotency, the "current pair" rules and what the Suno export does and does not contain.
 > **Scope of this phase:** artists, a studio profile on a library project, tracks, versioned Plan / Lyrics documents, a deterministic Suno export and its inverse, a deterministic Suno-text import (§10). and — behind a separate switch — LLM **planner runs** that draft a plan, write lyrics or revise them (§11), grounded in an artist's **memories** (§12) — and, behind its own switch, an **artist chat** (§13): "interview your artist", whose answers you can turn into new memories. and a **cast** (§14): people and characters with labelled reference images that the library keeps for as long as they are used. and **track audio** (§15): your own finished tracks, uploaded as audio files and attached to a track as numbered versions, and **timelines** (§16): where each section and lyric line happens in an audio version, with LRC / SRT lyric files; and, behind its own switch, the **Suno link** (§17): a user's own Suno account, whose songs import into tracks with their lyrics, style and Suno's word timing — and, behind one more switch, **Suno generation** (§18): songs made from a track's plan and lyrics on the user's own Suno credits. **No audio generation on Apex's own account and no fan channels** — those arrive in later phases and will extend, not break, this contract.
 
@@ -22,7 +22,7 @@
 - You can attach **your own audio** to a track (§15): upload the file to the library, then attach it as a numbered, labelled **audio version** (up to 20 per track). Like a cast reference it **pins** its library asset. Nothing costs tokens.
 - You can **time** an audio version (§16): mark when each plan section and, optionally, each lyric line happens, save it as immutable **timeline** versions, and export **LRC / SRT**. The server never invents a time. Free.
 - A user can **connect their own Suno account** (§17) and import a song from it into a track: its audio (`origin: "suno"`), its lyrics and style, and Suno's word timing as a timeline the user reviews before making it current. Free in Apex.
-- A user who also allows spending can **generate songs with Suno** (§18) from a track's plan and lyrics: two songs per request, listened to through Apex, and downloaded only when the user **keeps** one. Their Suno credits pay; free in Apex.
+- A user who also allows spending can **generate songs with Suno** (§18) from a track's plan and lyrics: one or two songs per request, listened to on Suno at each song's `song_url` (Suno does not let third-party apps stream its songs), and downloaded only when the user **keeps** one. A kept song plays in Apex like any track audio. Their Suno credits pay; free in Apex.
 - You can render **takes** of a storyboard's shots as Wan videos (§20): quote, confirm, queue; a worker sends them a few at a time. A take carries over between storyboard versions while its shot's picture is unchanged, and you **pick** one take per shot (a pick keeps its file). Takes are hidden from the Gallery unless you show one. The price is charged when each take is sent.
 - A plan has a track-level **`instrumental`** flag (independent of its sections and of the lyrics) and may have **no sections** at all (plan **schema v2**, §2.1).
 - Everything sits behind a feature flag: when studio is off for the product (or globally) **every** `/v1/studio/*` route answers `404`, even before authentication.
@@ -1551,7 +1551,7 @@ Suno sends the browser back to Apex, which always answers with a redirect to you
 | `#suno_error=binding_mismatch` | the flow was finished in another browser than the one that started it: start again here |
 | `#suno_error=account_inactive` | the account was closed or deactivated meanwhile |
 | `#suno_error=suno_unavailable` | Suno failed during the sign-in: try again later |
-| `#suno_error=internal_error` | an unexpected error: try again |
+| `#suno_error=internal_error` | an unexpected error in Apex, including an unrecognized Suno authorize error caused by Apex: try again |
 
 Read the fragment, then drop it with `history.replaceState`. When the flow cannot be trusted (an unknown or used `state`, another browser or product) the redirect goes to the default path; every other outcome goes to `return_to`.
 
@@ -1702,7 +1702,7 @@ Also possible on the import: `404 not_found` (not your track), `409 audio_versio
 
 ## 18. Suno generation
 
-A user who connected Suno **and allowed spending** generates songs **from a track's plan and lyrics**, on **their own Suno credits**. Every request makes **two songs**, which appear as **song versions** of the track — candidates, not audio versions. The user **listens** to them through Apex (nothing is downloaded or stored), then **keeps** the one they like: only then is it downloaded (a Suno **download credit**, after they confirm) and becomes an audio version linked to the exact plan and lyrics it was made from, with Suno's timing. Free in Apex.
+A user who connected Suno **and allowed spending** generates songs **from a track's plan and lyrics**, on **their own Suno credits**. A request returns one or two songs, which appear as **song versions** of the track — candidates, not audio versions. A replay of a pre-S2e request may return one song. Suno refuses to stream its songs to third-party apps, so the user opens each `song_url` on suno.com to listen. They can **keep** a song: only then is it downloaded (a Suno **download credit**, after they confirm) and becomes an audio version linked to the exact plan and lyrics it was made from, with Suno's timing. A kept song plays in Apex like any track audio. Free in Apex.
 
 **What leaves Apex:** the rendered title, style (the plan's and the artist's tags, and the tempo), styles to avoid and lyrics (with section headers and delivery rows), plus `model`, `vocal_gender`, `voice_id` and explicitly selected `controls` — sent only on the user's request, only to their own Suno account.
 
@@ -1763,13 +1763,13 @@ interface SunoGenerationCreate {              // unknown fields → 400
 
 `controls` contains optional `weirdness` and `style_influence` values from 0–1 and integer `variety` from 0–4. Values are rounded to two decimals when frozen. Omitted controls, and an empty controls object, send no controls to Suno. The generation request never reads the plan's `suno` block: the client may prefill it, then must send the values explicitly.
 
-**`202`** with the queued `SunoGeneration`; **`200`** when the key replays an earlier submit with the same track and body (as sent: omitting `voice_id` and sending `null` are different bodies); the same key with anything else is `409 idempotency_conflict`. A replay is answered even if the link was disconnected since. The server renders and **freezes** what it will send now: later edits to the plan, lyrics or artist change nothing. The request never calls Suno; Apex submits and polls in the background, **with the page closed too**.
+**`202`** with the queued `SunoGeneration`; **`200`** when the key replays an earlier submit with the same track and body (as sent: omitting `voice_id` and sending `null` are different bodies); the same key with anything else is `409 idempotency_conflict`. A replay is answered even if the link was disconnected since. The server renders and **freezes** what it will send now: later edits to the plan, lyrics or artist change nothing. The request never calls Suno; Apex submits through Suno's MCP `audio-create` tool and polls in the background, **with the page closed too**. A replay of a request made before S2e may return one song.
 
 **Voice rules.** Omitted `voice_id`: the project artist's `suno_voice_id`, if any. `null`: no voice. Suno takes a voice **or** a `vocal_gender`: with an artist that has a voice, send `voice_id: null` to use a gender (`422 suno_voice_and_vocal_gender` otherwise). An **instrumental** plan takes **no vocals** (Suno **sings** whenever it is given a voice): the artist's voice is not applied to it, and a named `voice_id` or a `vocal_gender` is `422 suno_vocals_on_instrumental`, with `detail: {"field": "voice_id" | "vocal_gender"}` (`voice_id` when both are sent).
 
 **Refused before anything is sent or counted** (in this order): a conflicting key (a replay is answered at this step, before any other refusal), the connection (`suno_not_connected`, `suno_reauth_required`, `suno_scope_required` with `detail.scope`), the limits, the pair (`plan_required`, `not_found`, `lyrics_incompatible_with_plan`, §8), a field Suno would be sent that is over its limit (`422 suno_fields_over_limit`, `detail.fields` of `title` / `style` / `exclude` / `lyrics`: show the export's counts, §8), a song that is not instrumental without a single lyric line (`422 suno_lyrics_required`; section headers alone are not lyrics), the voice rules, and the song cap.
 
-**Limits:** **20** generations per user per hour (`429 suno_generation_limit`, `Retry-After: 3600`; deleting nothing resets it), at most **3** queued or submitted at once (`409 suno_generation_busy`), and at most **100** song versions per track, counting the two each queued generation will make (`409 suno_song_limit_reached`: dismiss some).
+**Limits:** **20** generations per user per hour (`429 suno_generation_limit`, `Retry-After: 3600`; deleting nothing resets it), at most **3** queued or submitted at once (`409 suno_generation_busy`), and at most **100** song versions per track, reserving room for up to two songs per queued generation (`409 suno_song_limit_reached`: dismiss some).
 
 ### Generations and songs
 
@@ -1802,7 +1802,6 @@ interface SunoSongVersion {
   duration_ms: number | null;                  // once complete
   image_url: string | null;                    // loaded by the browser from Suno
   song_url: string | null;                     // "Open in Suno"
-  stream_url: string | null;                   // "/v1/content/suno-songs/{id}" while streaming or complete
   kept_audio_id: UUID | null;                  // this track's audio version kept from the song
 }
 ```
@@ -1845,10 +1844,6 @@ On the user's SSE channel after every committed change of a generation or its so
 ```
 
 Ids and statuses only. Apply a frame only when its `revision` is greater than the cached one, then refetch the generation for titles and links (delivery is lossy; polling `GET /v1/studio/suno-generations/{id}` is the fallback).
-
-### Listening
-
-`GET /v1/content/suno-songs/{id}` — the `stream_url`. A **same-origin content route**: the content cookie authenticates `<audio src="…">` (no header needed; a bearer token works too). It passes Suno's stream through with your `Range` (`200` or `206`), `Cache-Control: private, no-store`, inline with no file name. Nothing is stored. A song is playable while `streaming` — before Suno finishes it. Errors before the first byte use the normal envelope: `404 not_found` (not your song version), `404 suno_song_not_found` (Suno no longer has it), `409 suno_song_not_ready`, `409 suno_not_connected` / `suno_reauth_required`, `429 suno_rate_limited`, `503 suno_unavailable`. `song_url` opens the song's page on suno.com.
 
 ### Keeping a song
 

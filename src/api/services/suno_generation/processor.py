@@ -5,8 +5,8 @@ SG-10, SG-11; prompt §8). One :meth:`SunoGenerationProcessor.tick` is one pass 
 Rules both phases keep
 ----------------------
 * **No network call inside a database transaction.** Each phase claims its rows in one short
-  transaction (a lease of three Suno timeouts, so each row's calls fit), then every row of the
-  batch is worked on at the same time, each with its own short transactions.
+  transaction (a lease for up to two four-exchange MCP sessions, including one 401 refresh), then
+  every row of the batch is worked on at the same time, each with its own short transactions.
 * **Every state change is guarded** by the row's status and the ``revision`` the claim returned;
   zero rows means another actor moved it (or it was deleted), and the result is dropped.
 * Events are published only after the commit that made what they announce.
@@ -75,10 +75,19 @@ if TYPE_CHECKING:
     from src.core.config import Settings
     from src.db.models.studio import StudioSunoGeneration, StudioSunoSong
     from src.db.repositories.studio_suno import ClaimedRow
-    from src.integrations.suno.port import SunoClientPort, SunoCreation, SunoSong
+    from src.integrations.suno.port import (
+        SunoClientPort,
+        SunoCreation,
+        SunoCreationPort,
+        SunoSong,
+    )
     from src.studio.services.suno_generation_events import SunoGenerationEvents
 
-__all__ = ["IDEMPOTENCY_KEY_PREFIX", "SUBMIT_MAX_ATTEMPTS", "SunoGenerationProcessor"]
+__all__ = [
+    "IDEMPOTENCY_KEY_PREFIX",
+    "SUBMIT_MAX_ATTEMPTS",
+    "SunoGenerationProcessor",
+]
 
 logger = structlog.get_logger(__name__)
 
@@ -88,8 +97,8 @@ IDEMPOTENCY_KEY_PREFIX: Final = "apex-sg-"
 
 _BACKOFF_BASE_S: Final = 5
 _BACKOFF_MAX_S: Final = 60
-_LEASE_TIMEOUTS: Final = 3
-"""The lease in Suno timeouts: a row's calls (a refresh and a retry included) fit in it."""
+_LEASE_TIMEOUTS: Final = 8
+"""Four MCP exchanges per session, repeated once after a 401 refresh."""
 _URL_MAX: Final = 2_048
 _DURATION_MAX_MS: Final = 2**31 - 1
 
@@ -180,12 +189,14 @@ class SunoGenerationProcessor:
         sessions: async_sessionmaker[AsyncSession],
         accounts: ExternalAccountService,
         suno: SunoClientPort,
+        creator: SunoCreationPort,
         events: SunoGenerationEvents,
         settings: Settings,
     ) -> None:
         self._sessions = sessions
         self._accounts = accounts
         self._suno = suno
+        self._creator = creator
         self._events = events
         self._settings = settings
 
@@ -286,7 +297,7 @@ class SunoGenerationProcessor:
             claim.user_id,
             claim.product_id,
             ExternalProvider.SUNO,
-            lambda token: self._suno.create_song(token, body, idempotency_key=key),
+            lambda token: self._creator.create_song(token, body, idempotency_key=key),
         )
 
     def _submit_deadline(self, claim: _Claim) -> datetime:

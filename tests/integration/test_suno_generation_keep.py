@@ -8,7 +8,6 @@ downloads), the download host (behind the real fetcher), R2 and the event bus.
 from __future__ import annotations
 
 import json
-from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -19,14 +18,11 @@ from structlog.testing import capture_logs
 
 from src.api.routes.content import ContentProxyController
 from src.api.routes.studio_suno_generations import StudioSunoGenerationController
-from src.api.security.jwt import JWTConfig, JWTService
 from src.api.services.media_ingest import MediaIngestService
 from src.api.services.suno_generation.keep import SunoSongKeepService
 from src.api.services.suno_generation.processor import IDEMPOTENCY_KEY_PREFIX
-from src.api.services.suno_generation.stream import SunoSongStreamService
 from src.api.services.suno_import import SunoSongImportService
 from src.api.services.user_content import UserContentService
-from src.core.config import get_settings
 from src.core.enums import (
     StudioTimelineOrigin,
     StudioTrackAudioOrigin,
@@ -40,18 +36,13 @@ from src.db.models.studio import (
     StudioTrack,
     StudioTrackAudio,
 )
-from src.integrations.suno.errors import (
-    SunoRateLimited,
-    SunoUnauthorized,
-    SunoUnavailable,
-)
 from src.studio.documents import LyricLine, LyricsDocument, LyricsSection
 from src.studio.services.importer import SunoImportService
 from src.studio.services.timeline import TimelineService
 from src.studio.services.track_audio import TrackAudioService
 from src.studio.services.version import DocumentVersionService
 from tests.audio_support import require_ffmpeg, run
-from tests.library_holds_support import SECRET, make_holds
+from tests.library_holds_support import make_holds
 from tests.suno_generation_support import (
     PRODUCT,
     SENTINELS,
@@ -178,9 +169,6 @@ class KeepWorld(GenerationWorld):
         def provide_keep(session: AsyncSession) -> SunoSongKeepService:
             return self.keep_service(session)
 
-        def provide_stream(session: AsyncSession) -> SunoSongStreamService:
-            return SunoSongStreamService(session, accounts=self.accounts, suno=self.suno)
-
         # The other content routes' dependencies, which these tests never reach.
         def provide_content_proxy() -> None:
             return None
@@ -194,7 +182,6 @@ class KeepWorld(GenerationWorld):
         dependencies = {
             **self.dependencies(),
             "suno_song_keep_service": Provide(provide_keep, sync_to_thread=False),
-            "suno_song_stream_service": Provide(provide_stream, sync_to_thread=False),
             "content_proxy": Provide(provide_content_proxy, sync_to_thread=False),
             "r2_storage": Provide(provide_r2, sync_to_thread=False),
             "feedback_service": Provide(provide_feedback, sync_to_thread=False),
@@ -593,193 +580,6 @@ async def test_keeping_logs_no_title_url_or_sent_text(world: KeepWorld) -> None:
     rendered = json.dumps(logs, default=str)
     for private in (*SENTINELS, "Harbour", "suno.example", DOWNLOAD_SIGNATURE, song.external_ref):
         assert private not in rendered, private
-
-
-# ---------------------------------------------------------------------------
-# listening (SG-5)
-# ---------------------------------------------------------------------------
-
-
-async def _listen(
-    world: KeepWorld, user: User, song_id: UUID, **headers: str
-) -> tuple[Response, int]:
-    async with world.client() as client:
-        response = await client.get(
-            f"/v1/content/suno-songs/{song_id}", headers={**auth(user), **headers}
-        )
-    return response, world.suno.open_streams
-
-
-async def _playable(
-    world: KeepWorld, status: SunoSongStatus = SunoSongStatus.STREAMING
-) -> tuple[User, UUID]:
-    user = await world.user()
-    setup = await world.sung_track(user)
-    _, (song, _) = await world.seed_generation(
-        user, setup, status=SunoGenerationStatus.SUBMITTED, songs=(status, status)
-    )
-    return user, song
-
-
-async def test_listening_passes_sunos_audio_through_uncached(world: KeepWorld) -> None:
-    user, song = await _playable(world)
-
-    response, still_open = await _listen(world, user, song)
-
-    assert response.status_code == 200, response.text
-    assert response.content == world.suno.stream_audio
-    assert response.headers["content-type"] == "audio/mpeg"
-    assert response.headers["cache-control"] == "private, no-store"
-    assert response.headers["content-disposition"] == "inline"
-    assert response.headers["x-content-type-options"] == "nosniff"
-    assert response.headers["content-length"] == str(len(world.suno.stream_audio))
-    assert response.headers["accept-ranges"] == "bytes"
-    assert still_open == 0  # closed with the response
-    async with world.sessions() as session:
-        external_ref = (
-            await session.execute(
-                select(StudioSunoSong.external_ref).where(StudioSunoSong.id == song)
-            )
-        ).scalar_one()
-    (call,) = world.suno.called("open_stream")
-    assert (call["song_id"], call["range_header"]) == (external_ref, None)
-
-
-async def test_a_range_is_passed_through_as_a_partial_answer(world: KeepWorld) -> None:
-    user, song = await _playable(world, SunoSongStatus.COMPLETE)
-
-    response, _ = await _listen(world, user, song, Range="bytes=4-9")
-
-    assert response.status_code == 206
-    assert response.content == world.suno.stream_audio[4:10]
-    assert response.headers["content-range"] == f"bytes 4-9/{len(world.suno.stream_audio)}"
-    assert world.suno.called("open_stream")[0]["range_header"] == "bytes=4-9"
-
-
-async def test_the_content_cookie_authenticates_an_audio_element(world: KeepWorld) -> None:
-    user, song = await _playable(world)
-    jwt = JWTService(JWTConfig(secret_key=SECRET))
-    token, _ = jwt.create_content_token(user.id, product_id=PRODUCT, ttl=timedelta(minutes=5))
-
-    async with world.client() as client:
-        client.cookies.set(get_settings().content_cookie_name, token)
-        response = await client.get(f"/v1/content/suno-songs/{song}")
-
-    assert response.status_code == 200, response.text
-
-
-async def test_only_the_owner_can_listen(world: KeepWorld) -> None:
-    _, song = await _playable(world)
-    other = await world.user()
-
-    response, _ = await _listen(world, other, song)
-
-    assert (response.status_code, response.json()["error"]) == (404, "not_found")
-    assert world.suno.called("open_stream") == []
-
-
-@pytest.mark.parametrize("status", [SunoSongStatus.PENDING, SunoSongStatus.ERROR])
-async def test_a_song_that_cannot_play_yet_is_refused(
-    world: KeepWorld, status: SunoSongStatus
-) -> None:
-    user, song = await _playable(world, status)
-
-    response, _ = await _listen(world, user, song)
-
-    assert (response.status_code, response.json()["error"]) == (409, "suno_song_not_ready")
-    assert world.suno.called("open_stream") == []
-
-
-async def test_a_refused_token_is_refreshed_before_the_first_byte(world: KeepWorld) -> None:
-    user, song = await _playable(world)
-    world.suno.error_queue["open_stream"] = [SunoUnauthorized()]
-
-    response, still_open = await _listen(world, user, song)
-
-    assert response.status_code == 200
-    assert response.content == world.suno.stream_audio
-    first, second = world.suno.called("open_stream")
-    assert first["token"] != second["token"]
-    assert len(world.oauth.refreshes) == 1
-    assert still_open == 0
-
-
-@pytest.mark.parametrize(
-    ("failure", "status", "code", "retry_after"),
-    [
-        (SunoUnavailable(), 503, "suno_unavailable", None),
-        (SunoRateLimited(retry_after=30), 429, "suno_rate_limited", "30"),
-        (SunoUnauthorized(), 409, "suno_reauth_required", None),
-    ],
-)
-async def test_a_failure_before_the_first_byte_uses_the_envelope(
-    world: KeepWorld, failure: Exception, status: int, code: str, retry_after: str | None
-) -> None:
-    user, song = await _playable(world)
-    world.suno.errors["open_stream"] = failure
-
-    response, _ = await _listen(world, user, song)
-
-    assert (response.status_code, response.json()["error"]) == (status, code)
-    assert response.headers.get("retry-after") == retry_after
-
-
-async def test_without_a_connection_there_is_nothing_to_play(world: KeepWorld) -> None:
-    user, song = await _playable(world)
-    async with world.sessions() as session, session.begin():
-        await session.execute(
-            text("DELETE FROM external_account_links WHERE user_id = :u"), {"u": user.id}
-        )
-
-    response, _ = await _listen(world, user, song)
-
-    assert (response.status_code, response.json()["error"]) == (409, "suno_not_connected")
-
-
-async def test_listening_logs_no_title_url_or_song_id(world: KeepWorld) -> None:
-    user, song = await _playable(world)
-    async with world.sessions() as session, session.begin():
-        await session.execute(
-            update(StudioSunoSong)
-            .where(StudioSunoSong.id == song)
-            .values(title="A Secret Title", song_url="https://suno.example/song/secret")
-        )
-
-    with capture_logs() as logs:
-        await _listen(world, user, song)
-
-    async with world.sessions() as session:
-        external_ref = (
-            await session.execute(
-                select(StudioSunoSong.external_ref).where(StudioSunoSong.id == song)
-            )
-        ).scalar_one()
-    rendered = json.dumps(logs, default=str)
-    for private in ("A Secret Title", "suno.example", external_ref):
-        assert private not in rendered, private
-
-
-async def test_the_stream_holds_no_database_transaction(world: KeepWorld) -> None:
-    user, song = await _playable(world)
-    states: list[str] = []
-
-    async def inspect_connections(name: str) -> None:
-        if name == "open_stream":
-            async with world.sessions() as session:
-                found = await session.execute(
-                    text(
-                        "SELECT state FROM pg_stat_activity WHERE datname = current_database() "
-                        "AND pid <> pg_backend_pid() AND state LIKE 'idle in transaction%'"
-                    )
-                )
-                states.extend(row[0] for row in found)
-
-    world.suno.on_call = inspect_connections
-
-    response, _ = await _listen(world, user, song)
-
-    assert response.status_code == 200
-    assert states == []
 
 
 async def test_the_library_asset_of_a_kept_song_is_pinned(world: KeepWorld) -> None:

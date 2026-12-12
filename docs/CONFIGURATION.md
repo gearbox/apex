@@ -401,6 +401,7 @@ A user connects their **own** suno.com account and imports its songs into studio
 | `SUNO_AUTH_SERVER_METADATA_URL` | `https://studio-api-prod.suno.com/.well-known/oauth-authorization-server/api/v2/external/oauth` | `str` | Suno's OAuth discovery document (RFC 8414), `https`. |
 | `SUNO_RESOURCE` | `https://api.suno.com/mcp` | `str` | Resource indicator sent on authorize and token requests; it yields a token for `api.suno.com`. |
 | `SUNO_API_BASE_URL` | `https://api.suno.com/v0` | `str` | Suno's REST base, `https`. |
+| `SUNO_MCP_URL` | `https://api.suno.com/mcp` | `str` | Suno's MCP endpoint used by the `audio-create` tool. Must be HTTPS. |
 | `SUNO_SCOPES` | `api:v0 library:read download offline_access profile:read` | `str` | Requested scopes. A connection needs `library:read`, `download`, and `profile:read` among the granted ones. |
 
 > **Operations.** Turning the switch off hides every route; stored connections stay (encrypted) until the user disconnects or closes the account. `alembic downgrade 063` deletes them, and refuses while any audio version was imported from Suno.
@@ -409,7 +410,7 @@ A user connects their **own** suno.com account and imports its songs into studio
 
 ### Suno generation
 
-A user generates songs from a track's plan and lyrics on **their own** Suno credits (contract `docs/contracts/studio-contract.md` §18): the rendered title, style and lyrics are sent to their Suno account. Served only when `SUNO_GENERATION_ENABLED`, `SUNO_LINK_ENABLED` **and** `STUDIO_ENABLED` are on and the product has the `studio` feature; otherwise every generation route answers `404` and no generation worker runs. When it is served, startup **fails, naming the setting**, unless `SUNO_DOWNLOAD_HOST_SUFFIXES` covers `suno-data-uploads.s3.amazonaws.com` (the host of a generated song's download), `SUNO_GENERATE_SCOPES` includes `credits:spend`, and every `SUNO_STREAM_HOST_SUFFIXES` entry is a host suffix. Existing connections do not have `credits:spend`: users connect again with "allow generating".
+A user generates songs from a track's plan and lyrics on **their own** Suno credits (contract `docs/contracts/studio-contract.md` §18). Creation uses `SUNO_MCP_URL`; other Suno operations use the REST API. Served only when `SUNO_GENERATION_ENABLED`, `SUNO_LINK_ENABLED` **and** `STUDIO_ENABLED` are on and the product has the `studio` feature; otherwise every generation route answers `404` and no generation worker runs. When it is served, startup **fails, naming the setting**, unless `SUNO_DOWNLOAD_HOST_SUFFIXES` covers `suno-data-uploads.s3.amazonaws.com` (the host of a generated song's download) and `SUNO_GENERATE_SCOPES` includes `credits:spend`. Existing connections do not have `credits:spend`: users connect again with "allow generating".
 
 | Variable | Default | Type | Description |
 |----------|---------|------|-------------|
@@ -422,7 +423,6 @@ A user generates songs from a track's plan and lyrics on **their own** Suno cred
 | `SUNO_GENERATION_BATCH_SIZE` | `20` | `int (≥ 1)` | Generations claimed per phase (submit, poll) per tick, processed together. |
 | `SUNO_GENERATION_SUBMIT_DEADLINE_SECONDS` | `600` | `int (60–86399)` | A submit is retried only this long after the request was accepted. It must stay below the **24 hours** Suno keeps an idempotency key, or a late retry would pay for a second generation. |
 | `SUNO_GENERATION_DEADLINE_SECONDS` | `900` | `int (≥ 120)` | A submitted generation whose songs have not settled this long after the submit fails `suno_generation_timeout` (its songs are kept). |
-| `SUNO_STREAM_HOST_SUFFIXES` | *(empty)* | `str` | Host suffixes (as `SUNO_DOWNLOAD_HOST_SUFFIXES`) a **redirect** of Suno's audio stream may name; it is then followed **without** the user's token. Empty: a redirect is `suno_unavailable`. Set it only if the paid live test showed a redirect. |
 
 > **Operations.** Turning the switch off hides the routes and stops the worker: queued and submitted generations wait until it is on again (a queued one past its submit deadline then fails without being sent). `alembic downgrade 064` drops the generation lists, the artists' default voices and the `suno_generation` ledger rows; the songs stay in the users' Suno libraries and kept audio versions are untouched.
 

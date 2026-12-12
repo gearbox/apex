@@ -1,8 +1,8 @@
-"""The port the application talks to Suno through, and the values it returns.
+"""The ports the application uses to talk to Suno, and the values they return.
 
-The values are ours, not Suno's: the REST adapter converts the wire Structs (``wire.py``) into
-them, so no caller depends on Suno's response layout. Text a user wrote or Suno generated from it
-(titles, lyrics, style, sung words, voice names) and every URL are kept out of every ``repr``.
+The values are ours, not Suno's: the REST and MCP adapters convert their wire responses into them,
+so no caller depends on Suno's response layout. User or generated text and every URL are kept out of
+every ``repr``.
 """
 
 from __future__ import annotations
@@ -11,8 +11,6 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal, Protocol
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
-    from contextlib import AbstractAsyncContextManager
     from datetime import datetime
 
 __all__ = [
@@ -28,12 +26,12 @@ __all__ = [
     "SunoCreateBody",
     "SunoCreateControls",
     "SunoCreation",
+    "SunoCreationPort",
     "SunoDownload",
     "SunoDownloadFetcherPort",
     "SunoSection",
     "SunoSong",
     "SunoSongOptions",
-    "SunoStream",
     "SunoVoice",
     "SunoWord",
     "VocalGender",
@@ -177,8 +175,8 @@ class SunoCreation:
     """The songs the request made, in Suno's order; never empty, no duplicates."""
     status: str
     """Suno's state at the answer; a replay reads it live."""
-    replayed: bool
-    """Suno recognised the idempotency key: nothing new was made (or charged)."""
+    replayed: bool | None
+    """Suno's ``idempotency_replayed`` value; ``None`` means Suno did not say."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,25 +205,6 @@ class VoicePage:
     next_cursor: str | None = field(repr=False)
 
 
-@dataclass(frozen=True, slots=True)
-class SunoStream:
-    """An open audio stream of one song: its answer's headers and its bytes."""
-
-    status_code: int
-    """``200``, or ``206`` for a byte range."""
-    content_type: str
-    """An ``audio/*`` media type."""
-    content_length: int | None
-    content_range: str | None
-    accept_ranges: str | None
-    body: AsyncIterator[bytes] = field(repr=False)
-    """Read at most once, while the stream is open.
-
-    Raises (while iterating):
-        SunoUnavailable: The transfer broke off.
-    """
-
-
 class SunoClientPort(Protocol):
     """Suno's REST API as the application uses it. Every call carries one user's access token.
 
@@ -247,16 +226,6 @@ class SunoClientPort(Protocol):
         """Ask for a download URL. ``confirm`` approves spending a download credit."""
         ...
 
-    async def create_song(
-        self, token: str, body: SunoCreateBody, *, idempotency_key: str
-    ) -> SunoCreation:
-        """Generate songs on the user's credits (needs ``credits:spend``).
-
-        The same key with the same body returns the original songs (Suno keeps a key at least
-        24 hours); the same key with another body is refused (:class:`SunoIdempotencyConflict`).
-        """
-        ...
-
     async def get_account(self, token: str) -> SunoAccount: ...
 
     async def list_voices(
@@ -271,14 +240,17 @@ class SunoClientPort(Protocol):
         """The user's Suno voices; ``query`` matches a name, or a voice's id."""
         ...
 
-    def open_stream(
-        self, token: str, song_id: str, *, range_header: str | None
-    ) -> AbstractAsyncContextManager[SunoStream]:
-        """The song's audio, playable once Suno is producing it. The token goes to Suno's API
-        only: it never follows a redirect.
 
-        Raises (on entering):
-            SunoError: As every other method; the stream is open only once this succeeds.
+class SunoCreationPort(Protocol):
+    """Suno song creation through its generation transport."""
+
+    async def create_song(
+        self, token: str, body: SunoCreateBody, *, idempotency_key: str
+    ) -> SunoCreation:
+        """Generate songs on the user's credits (needs ``credits:spend``).
+
+        The same key with the same body returns the original songs (Suno keeps a key at least
+        24 hours); the same key with another body is refused (:class:`SunoIdempotencyConflict`).
         """
         ...
 

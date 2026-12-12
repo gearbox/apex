@@ -289,6 +289,7 @@ class GenerationWorld:
             sessions=self.sessions,
             accounts=self.accounts,
             suno=self.suno,
+            creator=self.suno,
             events=self.events,
             settings=self.settings,
         )

@@ -9,6 +9,7 @@ account deletes its links whether or not any provider is switched on.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from importlib.metadata import version
 from typing import TYPE_CHECKING
 
 import structlog
@@ -28,10 +29,11 @@ from src.core.enums import ExternalProvider
 from src.core.host_suffixes import parse_host_suffixes
 from src.core.redis import get_redis_client
 from src.core.suno_scopes import SUNO_LINK_REQUIRED_SCOPES
+from src.integrations.mcp.client import McpHttpClient
 from src.integrations.suno.download import SunoDownloadFetcher
 from src.integrations.suno.http_client import HttpSunoClient
+from src.integrations.suno.mcp_creation import McpSunoCreator
 from src.integrations.suno.oauth import SunoOAuthClient
-from src.integrations.suno.stream import SunoStreamFetcher
 from src.integrations.suno.transport import build_suno_http_client
 
 if TYPE_CHECKING:
@@ -60,28 +62,28 @@ class SunoStack:
 
     api_http: httpx.AsyncClient
     """One client for the REST API and the OAuth server; the bearer is set per request."""
-    stream_http: httpx.AsyncClient
-    """A pool of its own for the audio streams: listeners hold a connection for as long as they
-    play, and must never exhaust the one the API calls use."""
     download_http: httpx.AsyncClient
-    """A separate client with no credentials, for download URLs (and a stream's redirect)."""
+    """A separate client with no credentials, for download URLs."""
     client: HttpSunoClient
+    creator: McpSunoCreator
     oauth: SunoOAuthClient
     fetcher: SunoDownloadFetcher
     accounts: ExternalAccountService
 
     async def aclose(self) -> None:
         await self.api_http.aclose()
-        await self.stream_http.aclose()
         await self.download_http.aclose()
 
 
-def build_suno_stack(settings: Settings, sessions: async_sessionmaker[AsyncSession]) -> SunoStack:
+def build_suno_stack(
+    settings: Settings,
+    sessions: async_sessionmaker[AsyncSession],
+    *,
+    max_clips: int,
+) -> SunoStack:
     """Build the stack from validated settings. Makes no network call."""
     api_http = build_suno_http_client(timeout_s=settings.suno_http_timeout_seconds)
-    stream_http = build_suno_http_client(timeout_s=settings.suno_http_timeout_seconds)
     download_http = build_suno_http_client(timeout_s=settings.suno_http_timeout_seconds)
-    stream_suffixes = parse_host_suffixes(settings.suno_stream_host_suffixes)
     oauth = SunoOAuthClient(
         api_http,
         client_id=settings.suno_client_id,
@@ -94,17 +96,18 @@ def build_suno_stack(settings: Settings, sessions: async_sessionmaker[AsyncSessi
     cipher = TokenCipher(settings.external_token_key_ring(), settings.external_token_active_key)
     return SunoStack(
         api_http=api_http,
-        stream_http=stream_http,
         download_http=download_http,
-        client=HttpSunoClient(
-            api_http,
-            base_url=settings.suno_api_base_url,
-            stream_http=stream_http,
-            stream_redirects=(
-                SunoStreamFetcher(download_http, host_suffixes=stream_suffixes)
-                if stream_suffixes
-                else None
+        client=HttpSunoClient(api_http, base_url=settings.suno_api_base_url),
+        creator=McpSunoCreator(
+            McpHttpClient(
+                api_http,
+                server_label="suno",
+                client_name="apex",
+                client_version=version("apex"),
+                answer_timeout_s=settings.suno_http_timeout_seconds,
             ),
+            url=settings.suno_mcp_url,
+            max_clips=max_clips,
         ),
         oauth=oauth,
         fetcher=SunoDownloadFetcher(
@@ -129,9 +132,14 @@ class _Container:
 _container = _Container()
 
 
-def init_suno_stack(settings: Settings, sessions: async_sessionmaker[AsyncSession]) -> None:
+def init_suno_stack(
+    settings: Settings,
+    sessions: async_sessionmaker[AsyncSession],
+    *,
+    max_clips: int,
+) -> None:
     """Called once from ``init_services`` when ``settings.suno_link_active``."""
-    _container.stack = build_suno_stack(settings, sessions)
+    _container.stack = build_suno_stack(settings, sessions, max_clips=max_clips)
     logger.info("suno_link.initialized")
 
 

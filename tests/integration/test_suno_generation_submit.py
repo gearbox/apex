@@ -851,6 +851,12 @@ async def test_a_generation_shows_its_songs_and_what_was_asked(world: Generation
             "vocal_gender": "male",
         },
     )
+    async with world.sessions() as session, session.begin():
+        await session.execute(
+            update(StudioSunoSong)
+            .where(StudioSunoSong.id == song_ids[0])
+            .values(song_url="https://suno.com/song/example")
+        )
 
     async with world.client() as client:
         response = await client.get(
@@ -862,8 +868,9 @@ async def test_a_generation_shows_its_songs_and_what_was_asked(world: Generation
     assert (body["model"], body["vocal_gender"], body["voice_id"]) == ("v6-wild", "male", None)
     first, second = body["songs"]
     assert (first["id"], first["position"], first["status"]) == (str(song_ids[0]), 0, "streaming")
-    assert first["stream_url"] == f"/v1/content/suno-songs/{song_ids[0]}"
-    assert (second["status"], second["stream_url"], second["kept_audio_id"]) == (
+    assert first["song_url"] == "https://suno.com/song/example"
+    assert "stream_url" not in first and "stream_url" not in second
+    assert (second["status"], second["song_url"], second["kept_audio_id"]) == (
         "pending",
         None,
         None,
