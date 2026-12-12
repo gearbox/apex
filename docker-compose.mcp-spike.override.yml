@@ -1,7 +1,12 @@
+# M0 MCP spike only (branch spike/mcp-m0, never merged).
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.mcp-spike.override.yml up -d --build
+# Needs in .env: MCP_SPIKE_* (see claude/mcp-m0-local-runbook.md) and MCP_SPIKE_TUNNEL_TOKEN.
 services:
   api:
     environment:
       ASGI_WORKERS: "2"
+      DEBUG: "false"
       MCP_SPIKE_ENABLED: "true"
       MCP_SPIKE_PUBLIC_URL: ${MCP_SPIKE_PUBLIC_URL:?required}
       MCP_SPIKE_ISSUER: ${MCP_SPIKE_ISSUER:?required}
@@ -9,3 +14,25 @@ services:
       MCP_SPIKE_APPROVE_SECRET: ${MCP_SPIKE_APPROVE_SECRET:?required}
       MCP_SPIKE_ACCESS_TTL_SECONDS: ${MCP_SPIKE_ACCESS_TTL_SECONDS:-900}
       MCP_SPIKE_ALLOWED_ORIGINS: ${MCP_SPIKE_ALLOWED_ORIGINS:-}
+
+  # Dedicated tunnel for the spike (Zero Trust tunnel "apex-mcp-spike"), not the staging one.
+  # Its public hostname mcp-spike.synthara.app must point at http://api:8000 (this network).
+  cloudflared:
+    # cloudflared 2026.6.1 — same pinned digest as docker-compose.staging.yml
+    image: cloudflare/cloudflared@sha256:6d91c121b803126f7a5344005d17a9324788fc09d305b6e2560ec6040a7ae283
+    container_name: apex-cloudflared-mcp-spike
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      # Read by cloudflared itself; keeps the token out of the container's command line.
+      TUNNEL_TOKEN: ${MCP_SPIKE_TUNNEL_TOKEN:?MCP_SPIKE_TUNNEL_TOKEN is required}
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - apex-network
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "5m"
+        max-file: "2"
