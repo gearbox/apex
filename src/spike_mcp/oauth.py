@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 import structlog
 from litestar import Request, Response, get, post
+from litestar.exceptions import SerializationException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,6 +26,18 @@ from src.db.models.user import User
 logger = structlog.get_logger(__name__)
 SCOPE = "studio:read"
 MAX_CLIENT_NAME_LENGTH = 128
+DENIED_SCHEMES = {
+    "javascript",
+    "data",
+    "file",
+    "vbscript",
+    "about",
+    "blob",
+    "filesystem",
+    "ws",
+    "wss",
+    "ftp",
+}
 
 
 def digest(value: str) -> str:
@@ -48,7 +61,12 @@ def valid_redirect(uri: str) -> bool:
             return bool(p.hostname)
         if p.scheme == "http":
             return p.hostname in {"localhost", "127.0.0.1"}
-        return "." in p.scheme and bool(p.netloc or p.path) and (not p.netloc or bool(p.hostname))
+        return bool(
+            re.fullmatch(r"[a-z][a-z0-9+.-]*", p.scheme)
+            and p.scheme not in DENIED_SCHEMES
+            and (p.netloc or p.path)
+            and (not p.netloc or p.hostname)
+        )
     except ValueError:
         return False
 
@@ -80,6 +98,12 @@ def redirect_to(uri: str, params: dict[str, str]) -> Response[Any]:
 
 def error(name: str = "invalid_request") -> Response[Any]:
     return Response({"error": name}, status_code=400, headers={"Cache-Control": "no-store"})
+
+
+def reject(event_reason: str, **values: object) -> Response[Any]:
+    error_name = values.pop("error_name", "invalid_request")
+    logger.info("mcp_spike.rejected", reason=event_reason, **values)
+    return error(str(error_name))
 
 
 async def form(request: Request[Any, Any, Any]) -> dict[str, str]:
@@ -136,22 +160,55 @@ async def openid_configuration() -> Response[Any]:
 async def register(request: Request[Any, Any, Any]) -> Response[Any]:
     try:
         data = await request.json()
-    except (ValueError, UnicodeDecodeError):
-        return error("invalid_client_metadata")
+    except (ValueError, UnicodeDecodeError, SerializationException):
+        return reject("body_not_json", path=request.url.path, error_name="invalid_client_metadata")
     if not isinstance(data, dict):
-        return error("invalid_client_metadata")
+        return reject(
+            "body_not_object", path=request.url.path, error_name="invalid_client_metadata"
+        )
     redirects = data.get("redirect_uris")
+
+    def metadata_string(field: str) -> str | None:
+        value = data.get(field)
+        return value if isinstance(value, str) else None
+
+    def metadata_strings(field: str) -> list[str] | None:
+        value = data.get(field)
+        return (
+            [item for item in value if isinstance(item, str)] if isinstance(value, list) else None
+        )
+
+    values = {
+        "path": request.url.path,
+        "fields": sorted(data),
+        "redirect_uris": [
+            {
+                "uri": uri if isinstance(uri, str) else None,
+                "valid": isinstance(uri, str) and valid_redirect(uri),
+            }
+            for uri in redirects
+        ]
+        if isinstance(redirects, list)
+        else [],
+        "token_endpoint_auth_method": metadata_string("token_endpoint_auth_method"),
+        "grant_types": metadata_strings("grant_types"),
+        "response_types": metadata_strings("response_types"),
+        "scope": metadata_string("scope"),
+        "client_name_length": len(data["client_name"])
+        if isinstance(data.get("client_name"), str)
+        else None,
+    }
     if (
         not isinstance(redirects, list)
         or not 1 <= len(redirects) <= 5
         or not all(isinstance(x, str) and valid_redirect(x) for x in redirects)
     ):
-        return error("invalid_redirect_uri")
+        return reject("redirect_uris_invalid", error_name="invalid_redirect_uri", **values)
     if data.get("token_endpoint_auth_method", "none") != "none":
-        return error("invalid_client_metadata")
+        return reject("auth_method_unsupported", error_name="invalid_client_metadata", **values)
     name = data.get("client_name")
     if name is not None and (not isinstance(name, str) or len(name) > MAX_CLIENT_NAME_LENGTH):
-        return error("invalid_client_metadata")
+        return reject("client_name_invalid", error_name="invalid_client_metadata", **values)
     client_id = secrets.token_urlsafe(32)
     client = {
         **data,
@@ -165,18 +222,19 @@ async def register(request: Request[Any, Any, Any]) -> Response[Any]:
         "mcp_spike.registration",
         fields=list(data),
         redirect_uris=redirects,
-        client_name=data.get("client_name"),
-        grant_types=data.get("grant_types"),
-        scope=data.get("scope"),
-        token_endpoint_auth_method=data.get("token_endpoint_auth_method"),
+        client_name_length=len(name) if isinstance(name, str) else None,
+        grant_types=metadata_strings("grant_types"),
+        scope=metadata_string("scope"),
+        token_endpoint_auth_method=metadata_string("token_endpoint_auth_method"),
     )
     return Response(client, status_code=201)
 
 
 def consent(pending: str, data: dict[str, Any], wrong: bool = False) -> Response[Any]:
     name = html.escape(str(data.get("client_name", "Unknown client")))
+    parsed = urlsplit(data["redirect_uri"])
     host = html.escape(
-        urlsplit(data["redirect_uri"]).hostname or urlsplit(data["redirect_uri"]).scheme
+        (parsed.hostname or "") if parsed.scheme in {"http", "https"} else parsed.scheme
     )
     scope = html.escape(data["scope"])
     content = f"<h1>Authorize {name} (unverified)</h1><p>Redirect: {host}</p><p>Scope: {scope}</p>"
@@ -190,22 +248,30 @@ def consent(pending: str, data: dict[str, Any], wrong: bool = False) -> Response
 async def authorize(request: Request[Any, Any, Any]) -> Response[Any]:
     q = request.query_params
     client_id, uri = q.get("client_id", ""), q.get("redirect_uri", "")
+    challenge, resource = q.get("code_challenge", ""), q.get("resource", "")
+    scope_requested = q.get("scope")
+    values = {
+        "path": request.url.path,
+        "response_type": q.get("response_type"),
+        "code_challenge_method": q.get("code_challenge_method"),
+        "challenge_length": len(challenge),
+        "resource": resource,
+        "scope": scope_requested,
+        "redirect_uri": uri,
+    }
     client = await load("client", client_id)
-    if not client or not any(redirect_matches(r, uri) for r in client["redirect_uris"]):
-        return error()
-    challenge, resource, scope = (
-        q.get("code_challenge", ""),
-        q.get("resource", ""),
-        q.get("scope", SCOPE),
-    )
-    if (
-        q.get("response_type") != "code"
-        or q.get("code_challenge_method") != "S256"
-        or not re.fullmatch(r"[A-Za-z0-9_-]{43}", challenge)
-        or (resource and resource != get_settings().mcp_spike_public_url)
-        or scope != SCOPE
-    ):
-        return error()
+    if not client:
+        return reject("client_unknown", **values)
+    if not any(redirect_matches(r, uri) for r in client["redirect_uris"]):
+        return reject("redirect_mismatch", **values)
+    if q.get("response_type") != "code":
+        return reject("response_type", **values)
+    if q.get("code_challenge_method") != "S256":
+        return reject("pkce_method", **values)
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", challenge):
+        return reject("pkce_challenge_shape", **values)
+    if resource and resource != get_settings().mcp_spike_public_url:
+        return reject("resource_mismatch", **values)
     pending = secrets.token_urlsafe(32)
     data = {
         "client_id": client_id,
@@ -213,14 +279,14 @@ async def authorize(request: Request[Any, Any, Any]) -> Response[Any]:
         "redirect_uri": uri,
         "challenge": challenge,
         "resource": resource or get_settings().mcp_spike_public_url,
-        "scope": scope,
+        "scope": SCOPE,
         "state": q.get("state", ""),
     }
     await save("pending", pending, data, 600)
     logger.info(
         "mcp_spike.authorize",
         resource_present=bool(resource),
-        scope=scope,
+        scope_requested=scope_requested,
         state_present="state" in q,
     )
     return consent(pending, data)
@@ -232,7 +298,7 @@ async def decision(request: Request[Any, Any, Any], session: AsyncSession) -> Re
     pending = fields.get("pending", "")
     data = await load("pending", pending)
     if not data:
-        return error()
+        return reject("pending_unknown", path=request.url.path)
     if fields.get("decision") == "deny":
         await get_operational_redis_client().delete(key("pending", pending))
         return redirect_to(data["redirect_uri"], {"error": "access_denied", "state": data["state"]})
@@ -253,10 +319,10 @@ async def decision(request: Request[Any, Any, Any], session: AsyncSession) -> Re
         )
     ).scalar_one_or_none()
     if not user:
-        return error()
+        return reject("user_not_found", path=request.url.path)
     raw = await get_operational_redis_client().getdel(key("pending", pending))
     if not raw:
-        return error()
+        return reject("pending_unknown", path=request.url.path)
     code = secrets.token_urlsafe(32)
     data["user_id"] = str(user.id)
     await save("code", code, data, 60)
@@ -288,16 +354,24 @@ async def exchange(fields: dict[str, str]) -> Response[Any]:
     kind = (
         "code" if grant == "authorization_code" else "refresh" if grant == "refresh_token" else ""
     )
+    values = {
+        "path": "/oauth/token",
+        "grant_type": grant,
+        "resource": fields.get("resource"),
+        "redirect_uri": fields.get("redirect_uri"),
+        "client_id_present": bool(fields.get("client_id")),
+        "parameters": sorted(fields),
+    }
     if not kind:
-        return error("unsupported_grant_type")
+        return reject("grant_unsupported", error_name="unsupported_grant_type", **values)
     presented = fields.get("code" if kind == "code" else "refresh_token", "")
     data = await load(kind, presented)
-    if (
-        not data
-        or data["client_id"] != fields.get("client_id")
-        or (fields.get("resource") and fields["resource"] != data["resource"])
-    ):
-        return error("invalid_grant")
+    if not data:
+        return reject("grant_unknown", error_name="invalid_grant", **values)
+    if data["client_id"] != fields.get("client_id"):
+        return reject("client_mismatch", error_name="invalid_grant", **values)
+    if fields.get("resource") and fields["resource"] != data["resource"]:
+        return reject("resource_mismatch", error_name="invalid_grant", **values)
     if kind == "code":
         verifier = fields.get("code_verifier", "")
         challenge = (
@@ -305,19 +379,19 @@ async def exchange(fields: dict[str, str]) -> Response[Any]:
             .decode()
             .rstrip("=")
         )
-        if (
-            fields.get("redirect_uri") != data["redirect_uri"]
-            or not hmac.compare_digest(challenge, data["challenge"])
-            or not re.fullmatch(r"[A-Za-z0-9._~-]{43,128}", verifier)
-        ):
-            return error("invalid_grant")
+        if fields.get("redirect_uri") != data["redirect_uri"]:
+            return reject("redirect_mismatch", error_name="invalid_grant", **values)
+        if not re.fullmatch(r"[A-Za-z0-9._~-]{43,128}", verifier):
+            return reject("verifier_shape", error_name="invalid_grant", **values)
+        if not hmac.compare_digest(challenge, data["challenge"]):
+            return reject("pkce_failed", error_name="invalid_grant", **values)
     # GETDEL makes code consumption and refresh rotation single-use across workers.
     if not await redis.getdel(key(kind, presented)):
-        return error("invalid_grant")
+        return reject("already_used", error_name="invalid_grant", **values)
     family = data.get("family") or secrets.token_urlsafe(32)
     data["family"] = family
     if await redis.get(key("revoked", family)):
-        return error("invalid_grant")
+        return reject("family_revoked", error_name="invalid_grant", **values)
     access, refresh = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
     ttl = get_settings().mcp_spike_access_ttl_seconds
     await save("access", access, data, ttl)

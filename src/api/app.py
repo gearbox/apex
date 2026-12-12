@@ -645,7 +645,11 @@ def create_app() -> Litestar:
                 MCPConfig(
                     base_path="/mcp",
                     guards=[spike_bearer_guard],
-                    allowed_origins=[],
+                    allowed_origins=[
+                        origin.strip()
+                        for origin in settings.mcp_spike_allowed_origins.split(",")
+                        if origin.strip() and origin.strip() != "*"
+                    ],
                     allowed_hosts=[public.netloc],
                     enable_get_sse=False,
                     include_in_schema=False,

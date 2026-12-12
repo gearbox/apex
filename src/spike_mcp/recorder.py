@@ -36,6 +36,8 @@ class SpikeRecorder(AbstractMiddleware):
         status = 500
         headers = dict(scope.get("headers", []))
         body = bytearray()
+        response_info: dict[str, Any] = {}
+        first_response_body = True
 
         async def receive_recording() -> ReceiveMessage:
             message = await receive()
@@ -44,9 +46,15 @@ class SpikeRecorder(AbstractMiddleware):
             return message
 
         async def send_recording(message: Message) -> None:
-            nonlocal status
+            nonlocal status, first_response_body
             if message["type"] == "http.response.start":
                 status = message["status"]
+                if path == "/mcp":
+                    response_headers = dict(message.get("headers", []))
+                    response_info["session_id_issued"] = b"mcp-session-id" in response_headers
+                    response_info["response_content_type"] = response_headers.get(
+                        b"content-type", b""
+                    ).decode("latin-1")
                 if path == "/mcp" and status == 401:
                     from src.core.config import get_settings
 
@@ -59,6 +67,29 @@ class SpikeRecorder(AbstractMiddleware):
                         *message.get("headers", []),
                         (b"www-authenticate", challenge.encode()),
                     ]
+            elif path == "/mcp" and message["type"] == "http.response.body" and first_response_body:
+                first_response_body = False
+                content_type = response_info.get("response_content_type", "")
+                chunk = message.get("body", b"")
+                if (
+                    content_type.split(";", 1)[0].strip().lower() == "application/json"
+                    and len(chunk) <= 65536
+                ):
+                    try:
+                        request_payload = json.loads(body)
+                        if (
+                            isinstance(request_payload, dict)
+                            and request_payload.get("method") == "initialize"
+                        ):
+                            response_payload = json.loads(chunk)
+                            if isinstance(response_payload, dict) and isinstance(
+                                response_payload.get("result"), dict
+                            ):
+                                version = response_payload["result"].get("protocolVersion")
+                                if isinstance(version, str):
+                                    response_info["server_protocol_version"] = version
+                    except (ValueError, UnicodeDecodeError):
+                        pass
             await send(message)
 
         try:
@@ -109,4 +140,5 @@ class SpikeRecorder(AbstractMiddleware):
                     }
                 ),
                 **rpc,
+                **response_info,
             )

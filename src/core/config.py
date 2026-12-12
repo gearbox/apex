@@ -188,7 +188,8 @@ class Settings(BaseSettings):
     mcp_spike_issuer: str = ""
     mcp_spike_user_email: str = ""
     mcp_spike_approve_secret: str = ""
-    mcp_spike_access_ttl_seconds: int = Field(default=300, gt=0)
+    mcp_spike_access_ttl_seconds: int = Field(default=900, gt=0)
+    mcp_spike_allowed_origins: str = ""
 
     # ComfyUI connection settings
     comfyui_host: str = Field(default="127.0.0.1", description="ComfyUI server host")

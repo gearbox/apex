@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.redis import get_operational_redis_client
 from src.db.models.studio import StudioArtist, StudioProjectProfile, StudioTrack
 from src.db.models.user import User
-from src.spike_mcp.oauth import key, load
+from src.spike_mcp.oauth import key, load, reject
 
 
 class Account(msgspec.Struct):
@@ -30,9 +30,17 @@ async def spike_bearer_guard(
     connection: ASGIConnection[Any, Any, Any, Any], _: BaseRouteHandler
 ) -> None:
     authorization = connection.headers.get("authorization", "")
-    scheme, _separator, value = authorization.partition(" ")
-    data = await load("access", value) if scheme.lower() == "bearer" and value else None
-    if not data or await get_operational_redis_client().get(key("revoked", data["family"])):
+    scheme, separator, value = authorization.partition(" ")
+    logged_scheme = scheme if separator and scheme.lower() in {"bearer", "basic"} else ""
+    if scheme.lower() != "bearer" or not value:
+        reject("no_bearer", path=connection.scope["path"], scheme=logged_scheme)
+        raise NotAuthorizedException()
+    data = await load("access", value)
+    if not data:
+        reject("token_unknown", path=connection.scope["path"], scheme=logged_scheme)
+        raise NotAuthorizedException()
+    if await get_operational_redis_client().get(key("revoked", data["family"])):
+        reject("family_revoked", path=connection.scope["path"], scheme=logged_scheme)
         raise NotAuthorizedException()
     connection.scope.setdefault("state", {}).update(
         {
