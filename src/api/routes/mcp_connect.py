@@ -12,6 +12,7 @@ Contract: ``docs/contracts/mcp-connect-contract.md``.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
@@ -19,8 +20,9 @@ from litestar import Controller, Request, delete, get, post
 from litestar.di import Provide
 from litestar.openapi.datastructures import ResponseSpec
 from litestar.status_codes import HTTP_200_OK, HTTP_204_NO_CONTENT
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.api.dependencies.auth import get_current_user_id
+from src.api.dependencies.auth import get_current_token_payload, get_current_user_id
 from src.api.schemas.errors import ErrorEnvelope
 from src.api.schemas.mcp import (
     McpAuthorizationRequestOut,
@@ -28,9 +30,11 @@ from src.api.schemas.mcp import (
     McpDecisionIn,
     McpDecisionOut,
 )
-from src.api.security import auth_guard
+from src.api.security import auth_guard, recheck_revocation_or_raise
+from src.api.security.jwt import TokenPayload
 from src.api.security.mcp import mcp_endpoints_for, mcp_feature_guard
 from src.api.services.mcp.consent import McpConsentService
+from src.api.services.token_revocation import TokenRevocationService
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -55,7 +59,10 @@ class McpConnectController(Controller):
     path = "/v1/mcp"
     tags: Sequence[str] | None = ("MCP",)
     guards = [mcp_feature_guard, auth_guard]  # noqa: RUF012
-    dependencies = {"current_user_id": Provide(get_current_user_id)}  # noqa: RUF012
+    dependencies = {  # noqa: RUF012
+        "current_user_id": Provide(get_current_user_id),
+        "token_payload": Provide(get_current_token_payload),
+    }
 
     @get("/authorization-requests/{request_id:str}", responses=_REQUEST_ERRORS)
     async def get_authorization_request(
@@ -80,14 +87,28 @@ class McpConnectController(Controller):
         request_id: str,
         data: McpDecisionIn,
         mcp_consent_service: McpConsentService,
+        session: AsyncSession,
+        token_payload: TokenPayload,
+        token_revocation_service: TokenRevocationService,
     ) -> McpDecisionOut:
         """Approve or deny. The answer says where to send the browser."""
+        approve = data.decision == "approve"
+        if approve:
+            # Keep this user-row lock through the route's transaction commit. The code is
+            # written only after the recheck, and its timestamp remains bound to this token.
+            await recheck_revocation_or_raise(
+                session=session,
+                actor_id=current_user_id,
+                token_payload=token_payload,
+                token_revocation_service=token_revocation_service,
+            )
         return await mcp_consent_service.decide(
             request_id,
             product_id=product_id,
             user_id=current_user_id,
-            approve=data.decision == "approve",
+            approve=approve,
             issuer=mcp_endpoints_for(request).issuer,
+            session_issued_at=datetime.fromtimestamp(token_payload.iat, UTC),
         )
 
     @get("/connections")

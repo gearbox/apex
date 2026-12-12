@@ -196,7 +196,14 @@ class AuthorizationServer:
         return pending
 
     async def decide(
-        self, request_id: str, *, tenant: str, subject: str, approve: bool, issuer: str
+        self,
+        request_id: str,
+        *,
+        tenant: str,
+        subject: str,
+        approve: bool,
+        issuer: str,
+        session_issued_at: datetime,
     ) -> str | None:
         """Apply the user's decision. A request can be decided once.
 
@@ -206,6 +213,8 @@ class AuthorizationServer:
             subject: The signed-in user deciding.
             approve: Whether the user grants access.
             issuer: The issuer identifier, returned as ``iss`` (RFC 9207).
+            session_issued_at: When the authenticating session was issued. A code is refused
+                if that session is ended before its exchange.
 
         Returns:
             Where to send the user's browser, or ``None`` when the request is gone or
@@ -232,7 +241,7 @@ class AuthorizationServer:
                     scope=pending.scope,
                     resource=pending.resource,
                     code_challenge=pending.code_challenge,
-                    approved_at=now,
+                    session_issued_at=session_issued_at,
                     expires_at=now + self._policy.code_ttl,
                 ),
                 ttl=self._policy.code_ttl,
@@ -305,7 +314,7 @@ class AuthorizationServer:
                 client_id=client_id,
                 scope=approved.scope,
                 resource=resource,
-                approved_at=approved.approved_at,
+                session_issued_at=approved.session_issued_at,
                 created_at=now,
                 refresh_expires_at=now + self._policy.refresh_ttl,
             )

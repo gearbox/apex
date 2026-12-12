@@ -148,10 +148,20 @@ async def test_approval_returns_code_state_and_issuer_once() -> None:
     request_id = await _pending_id(harness)
 
     url = await harness.server.decide(
-        request_id, tenant=TENANT, subject=SUBJECT, approve=True, issuer=ISSUER
+        request_id,
+        tenant=TENANT,
+        subject=SUBJECT,
+        approve=True,
+        issuer=ISSUER,
+        session_issued_at=harness.clock.now(),
     )
     second = await harness.server.decide(
-        request_id, tenant=TENANT, subject=SUBJECT, approve=True, issuer=ISSUER
+        request_id,
+        tenant=TENANT,
+        subject=SUBJECT,
+        approve=True,
+        issuer=ISSUER,
+        session_issued_at=harness.clock.now(),
     )
 
     assert url is not None
@@ -168,7 +178,12 @@ async def test_denial_returns_access_denied_and_no_code() -> None:
     request_id = await _pending_id(harness)
 
     url = await harness.server.decide(
-        request_id, tenant=TENANT, subject=SUBJECT, approve=False, issuer=ISSUER
+        request_id,
+        tenant=TENANT,
+        subject=SUBJECT,
+        approve=False,
+        issuer=ISSUER,
+        session_issued_at=harness.clock.now(),
     )
 
     assert url is not None
@@ -181,7 +196,12 @@ async def test_a_request_without_state_gets_none_back() -> None:
     request_id = await _pending_id(harness, state=None)
 
     url = await harness.server.decide(
-        request_id, tenant=TENANT, subject=SUBJECT, approve=False, issuer=ISSUER
+        request_id,
+        tenant=TENANT,
+        subject=SUBJECT,
+        approve=False,
+        issuer=ISSUER,
+        session_issued_at=harness.clock.now(),
     )
 
     assert url is not None
@@ -195,7 +215,12 @@ async def test_another_tenant_can_neither_see_nor_spend_a_request() -> None:
     assert await harness.server.describe(request_id, tenant=OTHER_TENANT) is None
     assert (
         await harness.server.decide(
-            request_id, tenant=OTHER_TENANT, subject=SUBJECT, approve=True, issuer=ISSUER
+            request_id,
+            tenant=OTHER_TENANT,
+            subject=SUBJECT,
+            approve=True,
+            issuer=ISSUER,
+            session_issued_at=harness.clock.now(),
         )
         is None
     )
@@ -211,7 +236,12 @@ async def test_an_expired_request_is_gone() -> None:
     assert await harness.server.describe(request_id, tenant=TENANT) is None
     assert (
         await harness.server.decide(
-            request_id, tenant=TENANT, subject=SUBJECT, approve=True, issuer=ISSUER
+            request_id,
+            tenant=TENANT,
+            subject=SUBJECT,
+            approve=True,
+            issuer=ISSUER,
+            session_issued_at=harness.clock.now(),
         )
         is None
     )

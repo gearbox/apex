@@ -263,7 +263,12 @@ class Harness:
         return {name: value for name, value in params.items() if value is not None}
 
     async def approve(
-        self, client_id: str, *, subject: str = SUBJECT, redirect_uri: str = CLAUDE_CALLBACK
+        self,
+        client_id: str,
+        *,
+        subject: str = SUBJECT,
+        redirect_uri: str = CLAUDE_CALLBACK,
+        session_issued_at: datetime | None = None,
     ) -> str:
         """Authorize and approve; returns the authorization code."""
         pending = await self.server.begin_authorization(
@@ -272,7 +277,12 @@ class Harness:
             resource=RESOURCE,
         )
         url = await self.server.decide(
-            pending.request_id, tenant=TENANT, subject=subject, approve=True, issuer=ISSUER
+            pending.request_id,
+            tenant=TENANT,
+            subject=subject,
+            approve=True,
+            issuer=ISSUER,
+            session_issued_at=session_issued_at or self.clock.now(),
         )
         assert url is not None
         return query_of(url)["code"]

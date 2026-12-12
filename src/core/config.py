@@ -2236,6 +2236,14 @@ class Settings(BaseSettings):
         ge=1,
         description="A registered client that was never authorized is deleted after this long.",
     )
+    mcp_max_unused_clients: int = Field(
+        default=10000,
+        ge=1,
+        description=(
+            "Maximum number of registered MCP clients that have never been authorized; "
+            "registration pauses at capacity until the 24-hour sweep frees space."
+        ),
+    )
     mcp_revoked_grant_retention_days: int = Field(
         default=30,
         ge=1,
@@ -2255,21 +2263,28 @@ class Settings(BaseSettings):
     mcp_allowed_origins: Annotated[list[str], *JsonListFromEnv] = Field(
         default_factory=list,
         description=(
-            "Extra browser origins allowed to call /mcp (env MCP_ALLOWED_ORIGINS, a JSON "
-            "array). No Claude client sends an Origin header, so this is normally empty."
+            "Opt-in browser origins allowed on /mcp and MCP OAuth endpoints (env "
+            "MCP_ALLOWED_ORIGINS, a JSON array). Must be bare HTTPS origins, or localhost "
+            "HTTP origins with DEBUG; product CORS origins are not accepted."
         ),
     )
     rate_limit_mcp_register: str = Field(
-        default="10/hour",
-        description="Rate limit for POST /oauth/register, per client IP.",
+        default="300/hour",
+        description=(
+            "Rate limit for POST /oauth/register per client IP as seen through "
+            "TRUSTED_IP_HEADER; server-side clients share platform egress IPs across users."
+        ),
     )
     rate_limit_mcp_authorize: str = Field(
         default="30/minute",
         description="Rate limit for GET /oauth/authorize, per client IP.",
     )
     rate_limit_mcp_token: str = Field(
-        default="60/minute",
-        description="Rate limit for POST /oauth/token and /oauth/revoke, per client IP.",
+        default="600/minute",
+        description=(
+            "Rate limit for POST /oauth/token and /oauth/revoke per client IP as seen through "
+            "TRUSTED_IP_HEADER; server-side clients share platform egress IPs across users."
+        ),
     )
 
     # -------------------------------------------------------------------------
@@ -2680,11 +2695,17 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_mcp_config(self) -> "Settings":
-        """Fail loud on an unusable MCP configuration (D2″) - only when ``MCP_ENABLED`` is on.
+        """Validate configured browser origins, and MCP endpoints when MCP is enabled.
 
         The issuer and resource of the OAuth server come from ``API_PUBLIC_URL_{PRODUCT}``
         alone, so it must be there, exact, for every product that has the ``mcp`` feature.
         """
+        if self.mcp_allowed_origins:
+            from src.api.mcp.cors import normalize_allowed_origins
+
+            self.mcp_allowed_origins = normalize_allowed_origins(
+                self.mcp_allowed_origins, debug=self.debug
+            )
         if not self.mcp_enabled:
             return self
         for product in PRODUCT_REGISTRY.values():

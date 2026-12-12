@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.api.dependencies.mcp import build_server_policy
 from src.api.security.mcp import MCP_PATH, mcp_endpoints_for, mcp_feature_guard
 from src.core.config import Settings
+from src.db.repositories.mcp_oauth import McpOAuthRepository
 from src.oauth_server import (
     AUTHORIZATION_PATH,
     AUTHORIZATION_SERVER_METADATA_PATH,
@@ -157,9 +158,21 @@ class McpOAuthController(Controller):
         request: Request[Any, Any, Any],
         mcp_authorization_server: AuthorizationServer,
         session: AsyncSession,
+        settings: Settings,
     ) -> Response[Any]:
         """Register a public client."""
         endpoints = mcp_endpoints_for(request)
+        unused_clients = await McpOAuthRepository(session).count_unused_clients()
+        if unused_clients >= settings.mcp_max_unused_clients:
+            logger.warning("mcp.oauth.register.capacity", count=unused_clients)
+            return _json(
+                {
+                    "error": "temporarily_unavailable",
+                    "error_description": "Registration is temporarily unavailable.",
+                },
+                status_code=503,
+                headers={"Cache-Control": "no-store", "Retry-After": "3600"},
+            )
         try:
             client = await mcp_authorization_server.register(
                 await request.body(), tenant=endpoints.product_id

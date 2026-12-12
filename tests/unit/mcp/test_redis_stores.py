@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from structlog.testing import capture_logs
 
 from src.api.security.utils import hash_token
-from src.api.services.mcp.redis_stores import RedisCodeStore, RedisPendingAuthorizationStore
+from src.api.services.mcp.redis_stores import (
+    CODE_PREFIX,
+    RedisCodeStore,
+    RedisPendingAuthorizationStore,
+)
 from src.oauth_server import AuthorizationCode, PendingAuthorization
 from tests.mcp_support import FakeStoreRedis
 
@@ -52,7 +58,7 @@ async def test_a_code_is_kept_under_its_hash_and_taken_once() -> None:
         scope="studio:read",
         resource="https://api.synthara.app/mcp",
         code_challenge="x" * 43,
-        approved_at=_AT,
+        session_issued_at=_AT,
         expires_at=_AT + timedelta(seconds=60),
     )
 
@@ -62,3 +68,29 @@ async def test_a_code_is_kept_under_its_hash_and_taken_once() -> None:
     assert "mcp_ac_secret" not in repr(redis.data)
     assert await store.take("mcp_ac_secret") == approved
     assert await store.take("mcp_ac_secret") is None
+
+
+async def test_a_code_with_the_previous_schema_is_invalid_grant_and_logged() -> None:
+    redis = FakeStoreRedis()
+    store = RedisCodeStore(lambda: redis)  # type: ignore[arg-type, return-value]
+    code = "mcp_ac_old_schema"
+    legacy_time_field = "approved" + "_at"
+    redis.data[f"{CODE_PREFIX}{hash_token(code)}"] = json.dumps(
+        {
+            "tenant": "synthara",
+            "subject": "u1",
+            "client_id": "c1",
+            "redirect_uri": "https://claude.ai/api/mcp/auth_callback",
+            "scope": "studio:read",
+            "resource": "https://api.synthara.app/mcp",
+            "code_challenge": "x" * 43,
+            legacy_time_field: _AT.isoformat(),
+            "expires_at": (_AT + timedelta(seconds=60)).isoformat(),
+        }
+    ).encode()
+
+    with capture_logs() as logs:
+        assert await store.take(code) is None
+
+    assert logs[0]["event"] == "mcp.oauth.code.undecodable"
+    assert code not in repr(logs)

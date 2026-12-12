@@ -218,9 +218,9 @@ Controls rate limits for authentication endpoints using Redis sliding-window cou
 | `RATE_LIMIT_OAUTH_AUTHORIZE` | `20/minute` | `str` | Limit on `GET /v1/auth/oauth/{provider}/authorize` and `/callback` per IP (one entry per provider, generated from `OAuthProvider`). |
 | `RATE_LIMIT_OAUTH_EXCHANGE` | `20/minute` | `str` | Limit on `POST /v1/auth/oauth/exchange` and `/signup-info` per IP. |
 | `RATE_LIMIT_OAUTH_COMPLETE_SIGNUP` | `5/hour` | `str` | Limit on `POST /v1/auth/oauth/complete-signup` per IP (parity with register). |
-| `RATE_LIMIT_MCP_REGISTER` | `10/hour` | `str` | Limit on `POST /oauth/register` (MCP client registration) per IP. |
+| `RATE_LIMIT_MCP_REGISTER` | `300/hour` | `str` | Limit on `POST /oauth/register` per client IP as seen through `TRUSTED_IP_HEADER`. Server-side MCP clients share their platform egress IP across users, so size this for the platform. |
 | `RATE_LIMIT_MCP_AUTHORIZE` | `30/minute` | `str` | Limit on `GET /oauth/authorize` per IP. |
-| `RATE_LIMIT_MCP_TOKEN` | `60/minute` | `str` | Limit on `POST /oauth/token` and `POST /oauth/revoke` per IP. |
+| `RATE_LIMIT_MCP_TOKEN` | `600/minute` | `str` | Limit on `POST /oauth/token` and `POST /oauth/revoke` per client IP as seen through `TRUSTED_IP_HEADER`. Server-side MCP clients share their platform egress IP across users, so size this for the platform. |
 | `RATE_LIMIT_FEEDBACK` | `10/hour` | `str` | Limit on `POST /v1/feedback` (in-product problem reports) per IP. Counted before authentication. Operator Telegram bursts are further bounded by each admin's `min_interval_seconds` on `feedback.submitted`. |
 
 > **Redis durability (issue #142 F3):** `docker-compose.yml`'s `redis` service runs with
@@ -506,15 +506,18 @@ Lets a user connect an MCP client (claude.ai on web and mobile, Claude Code) to 
 | `MCP_AUTHORIZATION_CODE_TTL_SECONDS` | `60` | `int (10–600)` | Lifetime of the single-use authorization code (Redis). |
 | `MCP_AUTHORIZATION_REQUEST_TTL_SECONDS` | `600` | `int (60–3600)` | How long a request waits on the consent page (Redis). |
 | `MCP_UNUSED_CLIENT_TTL_HOURS` | `24` | `int (≥1)` | A registered client that was never authorized is deleted after this long. |
+| `MCP_MAX_UNUSED_CLIENTS` | `10000` | `int (≥1)` | Registration capacity backstop: when at least this many clients have never been authorized, `POST /oauth/register` returns `503` with `Retry-After: 3600` until the sweep frees capacity. |
 | `MCP_REVOKED_GRANT_RETENTION_DAYS` | `30` | `int (≥1)` | A revoked grant is deleted after this long. |
 | `MCP_SWEEP_INTERVAL_SECONDS` | `3600` | `int (60–86400)` | Seconds between clean-up runs (`mcp_oauth_sweep`, leader-leased; runs where workers run). |
 | `MCP_CONSENT_FRONTEND_PATH` | `/connect/authorize` | `str` | Consent page path under `APP_URL_<P>`. No query or fragment. |
-| `MCP_ALLOWED_ORIGINS` | `[]` | `list[str]` (JSON) | Extra browser origins allowed to call `/mcp`. A request whose `Origin` is neither the API's own nor listed here is refused `403`; a request without `Origin` (every Claude client) is not affected. |
+| `MCP_ALLOWED_ORIGINS` | `[]` | `list[str]` (JSON) | Opt-in browser origins allowed on `/mcp`, MCP metadata, `/oauth/register`, `/oauth/token` and `/oauth/revoke`. Must be bare HTTPS origins, or `http://localhost[:port]` / `http://127.0.0.1[:port]` with `DEBUG`; product CORS origins are rejected. Empty keeps the existing behavior. |
 
 **Startup validation (`Settings.validate_mcp_config`)**, when `MCP_ENABLED` is on, fails naming the setting if:
 - `API_PUBLIC_URL_<P>` is missing for any product with the `mcp` feature (today **both** `VEX` and `SYNTHARA`);
 - it is not a bare `https` origin, with no path or trailing slash (`http://localhost` is allowed with `DEBUG`);
 - `REDIS_URL` is unset.
+
+Whenever `MCP_ALLOWED_ORIGINS` is non-empty (even if MCP is off), each entry must be a bare HTTPS origin, or a localhost/`127.0.0.1` HTTP origin with `DEBUG`. Entries are normalized to lowercase scheme/host with default ports removed and deduplicated. Startup rejects wildcard origins, paths, query/fragment/userinfo, non-loopback HTTP origins, and origins already admitted by product CORS.
 
 The OAuth issuer is `API_PUBLIC_URL_<P>` and the protected resource is `{issuer}/mcp`. Neither is ever derived from request headers, so the value must be exactly what users type into their client. The reverse proxy must pass the public `Host` through unchanged. Grants and token hashes live in PostgreSQL; pending requests and codes live in Redis.
 

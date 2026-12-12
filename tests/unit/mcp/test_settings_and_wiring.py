@@ -124,7 +124,14 @@ def test_an_unconfigured_deployment_is_not_validated() -> None:
 
 @pytest.mark.parametrize(
     ("raw", "expected"),
-    [("", []), ('["https://inspector.example"]', ["https://inspector.example"])],
+    [
+        ("", []),
+        ('["https://inspector.example"]', ["https://inspector.example"]),
+        (
+            '["https://Playground.Example:443", "https://playground.example"]',
+            ["https://playground.example"],
+        ),
+    ],
 )
 def test_allowed_origins_come_from_the_environment(
     monkeypatch: pytest.MonkeyPatch, raw: str, expected: list[str]
@@ -134,13 +141,41 @@ def test_allowed_origins_come_from_the_environment(
     assert _settings().mcp_allowed_origins == expected
 
 
-def test_the_oauth_endpoints_are_rate_limited() -> None:
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "*",
+        "https://example.com/path",
+        "http://example.com",
+        "https://u@x.com",
+        "https://synthara.app",
+    ],
+)
+def test_invalid_mcp_allowed_origins_fail_startup(origin: str) -> None:
+    with pytest.raises(ValidationError, match="MCP_ALLOWED_ORIGINS"):
+        _settings(mcp_allowed_origins=[origin])
+
+
+def test_http_loopback_mcp_origin_requires_debug() -> None:
+    with pytest.raises(ValidationError, match="MCP_ALLOWED_ORIGINS"):
+        _settings(mcp_allowed_origins=["http://localhost:3000"])
+
+    assert _settings(
+        debug=True, mcp_allowed_origins=["http://127.0.0.1:3000"]
+    ).mcp_allowed_origins == ["http://127.0.0.1:3000"]
+
+
+def test_default_mcp_rate_limits() -> None:
     config = build_rate_limit_config(_settings())
 
-    assert config["POST /oauth/register"] == "10/hour"
+    assert config["POST /oauth/register"] == "300/hour"
     assert config["GET /oauth/authorize"] == "30/minute"
-    assert config["POST /oauth/token"] == "60/minute"
-    assert config["POST /oauth/revoke"] == "60/minute"
+    assert config["POST /oauth/token"] == "600/minute"
+    assert config["POST /oauth/revoke"] == "600/minute"
+    settings = _settings()
+    assert settings.rate_limit_mcp_register == "300/hour"
+    assert settings.rate_limit_mcp_token == "600/minute"
+    assert settings.mcp_max_unused_clients == 10000
 
 
 def test_the_http_exception_handler_forwards_headers() -> None:

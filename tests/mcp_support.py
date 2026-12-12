@@ -22,7 +22,7 @@ from tests.oauth_server_fakes import (
 )
 
 if TYPE_CHECKING:
-    from datetime import timedelta
+    from datetime import datetime, timedelta
     from uuid import UUID
 
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -97,7 +97,7 @@ class McpFlow:
         client = await self.server.register(body.encode(), tenant=self.product_id)
         return client.client_id
 
-    async def approve(self, client_id: str) -> str:
+    async def approve(self, client_id: str, *, session_issued_at: datetime | None = None) -> str:
         """Ask and consent; returns the authorization code."""
         pending = await self.server.begin_authorization(
             {
@@ -118,6 +118,7 @@ class McpFlow:
             subject=str(self.user_id),
             approve=True,
             issuer=ISSUER,
+            session_issued_at=session_issued_at or self.clock.now(),
         )
         assert redirect is not None
         return parse_qs(urlsplit(redirect).query)["code"][0]

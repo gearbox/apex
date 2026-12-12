@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from sqlalchemy import delete, insert, select, update
+from sqlalchemy import delete, func, insert, select, update
 
 from src.core.enums import McpGrantRevokedReason, McpTokenKind
 from src.core.uid import new_id
@@ -77,7 +77,7 @@ class McpOAuthRepository:
         Args:
             session: Caller-owned session.
             sessions_terminated_since: Needed by :meth:`create_grant`, to refuse a code
-                that was approved before the user ended every session.
+                whose approving session was ended before code exchange.
         """
         self._session = session
         self._sessions_terminated_since = sessions_terminated_since
@@ -108,6 +108,21 @@ class McpOAuthRepository:
         )
         return None if row is None else _client_from_row(row)
 
+    async def count_unused_clients(self) -> int:
+        """Count every registered client that has never been authorized.
+
+        The partial ``ix_mcp_oauth_clients_unused`` index covers this predicate and bounds
+        the registration-capacity query without scanning client metadata.
+        """
+        return int(
+            await self._session.scalar(
+                select(func.count())
+                .select_from(McpOAuthClient)
+                .where(McpOAuthClient.last_authorized_at.is_(None))
+            )
+            or 0
+        )
+
     # -- grants and tokens ----------------------------------------------
 
     async def create_grant(self, grant: NewGrant) -> str | None:
@@ -115,7 +130,7 @@ class McpOAuthRepository:
 
         Returns:
             The new grant id; ``None`` (nothing written) when the user is not an active
-            user of the product, ended every session since approving, or the client is
+            user of the product, ended the approving session before exchange, or the client is
             gone.
 
         Raises:
@@ -130,7 +145,9 @@ class McpOAuthRepository:
             .with_for_update(read=True)
         )
         # Asked under the lock: a termination that held it has committed by now.
-        if locked is None or await self._sessions_terminated_since(user_id, grant.approved_at):
+        if locked is None or await self._sessions_terminated_since(
+            user_id, grant.session_issued_at
+        ):
             return None
         client_pk = await self._session.scalar(
             update(McpOAuthClient)

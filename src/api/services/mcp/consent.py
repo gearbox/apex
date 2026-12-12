@@ -20,6 +20,7 @@ from src.core.enums import McpGrantRevokedReason
 from src.oauth_server import RedirectKind, validate_redirect_uri
 
 if TYPE_CHECKING:
+    from datetime import datetime
     from uuid import UUID
 
     from src.db.repositories.mcp_oauth import McpOAuthRepository
@@ -86,7 +87,14 @@ class McpConsentService:
         )
 
     async def decide(
-        self, request_id: str, *, product_id: str, user_id: UUID, approve: bool, issuer: str
+        self,
+        request_id: str,
+        *,
+        product_id: str,
+        user_id: UUID,
+        approve: bool,
+        issuer: str,
+        session_issued_at: datetime,
     ) -> McpDecisionOut:
         """Approve or deny a pending request, once.
 
@@ -99,6 +107,7 @@ class McpConsentService:
             subject=str(user_id),
             approve=approve,
             issuer=issuer,
+            session_issued_at=session_issued_at,
         )
         if redirect_to is None:
             raise McpRequestNotFound

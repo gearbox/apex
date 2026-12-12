@@ -19,6 +19,8 @@ The client talks to `/oauth/*` and `/mcp` by itself. The frontend calls only the
 
 MCP is switched on per deployment, for both products. Everything here answers **`404 not_found`** when it is off, and also when the request is not addressed to the product's configured API host (`API_PUBLIC_URL_<PRODUCT>`). Call these endpoints on that host, not through another hostname or a proxy that rewrites `Host`.
 
+Browser MCP clients are opt-in: configure their exact bare origins in `MCP_ALLOWED_ORIGINS`. Those origins receive CORS access only on `/mcp`, the MCP metadata documents, `/oauth/register`, `/oauth/token` and `/oauth/revoke`; the product API CORS policy is unchanged. The default is empty, so browser clients need this setting before they can call MCP directly.
+
 ---
 
 ## 1. Sequence
@@ -152,7 +154,7 @@ A request is decided **once**: disable both buttons while the call is running.
 | Status | `error` | Meaning |
 |---|---|---|
 | 400 | `bad_request` | The body is not `{"decision": "approve" \| "deny"}` |
-| 401 | `unauthorized` | Sign in |
+| 401 | `unauthorized` | Sign in. If an approve raced with logout-all or another session termination, the request remains available; sign in again and retry approve. |
 | 404 | `mcp_request_not_found` | Expired or already answered |
 | 428 | `legal_acceptance_required` | vex only: run the re-acceptance flow ([legal contract](legal-documents-contract.md) §4), refresh the token, send the decision again. The request has not been used. |
 

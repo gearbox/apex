@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Final
 
 import msgspec
+import structlog
 
 from src.api.security.utils import hash_token
 from src.oauth_server import AuthorizationCode, PendingAuthorization
@@ -22,6 +23,7 @@ if TYPE_CHECKING:
 
 PENDING_PREFIX: Final = "mcp:authz:"
 CODE_PREFIX: Final = "mcp:code:"
+logger = structlog.get_logger(__name__)
 
 
 def _decode[T](raw: bytes | str | None, type_: type[T]) -> T | None:
@@ -74,6 +76,13 @@ class RedisCodeStore:
         )
 
     async def take(self, code: str) -> AuthorizationCode | None:
-        """Read and remove a code."""
+        """Read and remove a code; undecodable codes from an older schema are spent."""
         raw = await self._client_factory().getdel(CODE_PREFIX + hash_token(code))
-        return _decode(raw, AuthorizationCode)
+        try:
+            return _decode(raw, AuthorizationCode)
+        except msgspec.DecodeError:
+            # The renamed session timestamp deliberately invalidates codes written by an
+            # older deployment. They are short lived, single-use credentials, so surface
+            # the schema change as invalid_grant instead of a 500.
+            logger.info("mcp.oauth.code.undecodable")
+            return None

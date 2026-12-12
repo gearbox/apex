@@ -85,7 +85,7 @@ class AuthorizationCode:
     scope: str
     resource: str
     code_challenge: str
-    approved_at: datetime
+    session_issued_at: datetime
     expires_at: datetime
 
 
@@ -98,7 +98,7 @@ class NewGrant:
     client_id: str
     scope: str
     resource: str
-    approved_at: datetime
+    session_issued_at: datetime
     created_at: datetime
     refresh_expires_at: datetime
 

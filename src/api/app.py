@@ -32,6 +32,7 @@ from src.api.dependencies.common import (
     init_services,
     shutdown_services,
 )
+from src.api.mcp.cors import McpCorsMiddleware, build_mcp_cors_policy
 from src.api.mcp.plugin import build_mcp_plugin
 from src.api.mcp.tools import MCP_TOOL_HANDLERS
 from src.api.middleware.logging import RequestLoggingMiddleware
@@ -626,7 +627,7 @@ def create_app() -> Litestar:
     # OpenAPI documentation — off by default; see Settings.enable_docs.
     openapi_config = _build_openapi_config(settings) if settings.enable_docs else None
 
-    return Litestar(
+    application = Litestar(
         route_handlers=[
             HealthController,
             AdminHealthController,
@@ -759,6 +760,12 @@ def create_app() -> Litestar:
         signature_types=[UploadFile],
         request_max_body_size=settings.max_upload_size_bytes,
     )
+    cors_policy = build_mcp_cors_policy(settings, mcp_endpoints)
+    if cors_policy is not None:
+        # Litestar's CORS middleware wraps its ASGI handler and answers preflights before
+        # app middleware runs. This opt-in wrapper must sit outside it, scoped to MCP paths.
+        application.asgi_handler = McpCorsMiddleware(application.asgi_handler, cors_policy)
+    return application
 
 
 # Application instance

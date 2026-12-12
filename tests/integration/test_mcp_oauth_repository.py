@@ -10,7 +10,7 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from src.api.services.token_revocation import TokenRevocationService
@@ -18,6 +18,7 @@ from src.core.enums import McpGrantRevokedReason
 from src.core.uid import new_id
 from src.db.models.mcp_oauth import McpOAuthClient, McpOAuthGrant, McpOAuthToken
 from src.db.models.user import User
+from src.db.repositories.mcp_oauth import McpOAuthRepository
 from src.db.repositories.user import UserRepository
 from src.oauth_server import OAuthError, RefreshReused
 from src.workers.mcp_oauth_sweep import McpOAuthSweepWorker
@@ -164,7 +165,7 @@ async def test_session_termination_revokes_mcp_grants(flow: McpFlow) -> None:
         await flow.refresh(client_id, tokens.refresh_token)
 
 
-async def test_a_code_approved_before_sessions_ended_creates_no_grant(
+async def test_code_from_a_terminated_session_is_not_exchanged(
     db_session: AsyncSession, make_user: Any
 ) -> None:
     user = await make_user(email=f"mcp-{uuid4().hex[:12]}@example.com", product_id="synthara")
@@ -173,17 +174,117 @@ async def test_a_code_approved_before_sessions_ended_creates_no_grant(
     clock.current = datetime.now(UTC)
     flow = McpFlow(db_session, user.id, clock=clock, revocation=revocation)
     client_id = await flow.register()
-    code = await flow.approve(client_id)
+    session_issued_at = datetime.fromtimestamp(int(clock.now().timestamp()), UTC)
+    code = await flow.approve(client_id, session_issued_at=session_issued_at)
     termination = make_session_termination(
         user_repo=UserRepository(db_session), token_revocation=revocation, session=db_session
     )
     await termination.terminate_all(user.id, op="logout_all", source="auth")
+    epoch = await revocation.get_current_epoch(user.id)
+    assert epoch is not None
+    # The exchange happens in a later second than Redis's epoch. The code must still be
+    # refused based on its session iat, not the decision handler's wall clock.
+    clock.current = datetime.fromtimestamp(epoch + 1, UTC)
 
     with pytest.raises(OAuthError) as refused:
         await flow.exchange(client_id, code)
 
     assert refused.value.body()["error"] == "invalid_grant"
     assert await _count(db_session, McpOAuthGrant, McpOAuthGrant.user_id == user.id) == 0
+
+
+async def test_logout_all_between_approval_and_exchange_kills_the_code(
+    db_session: AsyncSession, make_user: Any
+) -> None:
+    user = await make_user(email=f"mcp-{uuid4().hex[:12]}@example.com", product_id="synthara")
+    revocation = TokenRevocationService(FakeRedis(), max_token_ttl_seconds=3600)  # type: ignore[arg-type]
+    clock = FakeClock()
+    clock.current = datetime.now(UTC)
+    flow = McpFlow(db_session, user.id, clock=clock, revocation=revocation)
+    client_id = await flow.register()
+    code = await flow.approve(
+        client_id, session_issued_at=datetime.fromtimestamp(int(clock.now().timestamp()), UTC)
+    )
+    termination = make_session_termination(
+        user_repo=UserRepository(db_session), token_revocation=revocation, session=db_session
+    )
+
+    await termination.terminate_all(user.id, op="logout_all", source="auth")
+
+    with pytest.raises(OAuthError) as refused:
+        await flow.exchange(client_id, code)
+    assert refused.value.body()["error"] == "invalid_grant"
+    assert await _count(db_session, McpOAuthGrant, McpOAuthGrant.user_id == user.id) == 0
+
+
+async def test_a_fresh_session_after_logout_all_can_approve(
+    db_session: AsyncSession, make_user: Any
+) -> None:
+    user = await make_user(email=f"mcp-{uuid4().hex[:12]}@example.com", product_id="synthara")
+    redis = FakeRedis()
+    revocation = TokenRevocationService(redis, max_token_ttl_seconds=3600)  # type: ignore[arg-type]
+    clock = FakeClock()
+    clock.current = datetime.now(UTC)
+    flow = McpFlow(db_session, user.id, clock=clock, revocation=revocation)
+    client_id = await flow.register()
+    termination = make_session_termination(
+        user_repo=UserRepository(db_session), token_revocation=revocation, session=db_session
+    )
+    await termination.terminate_all(user.id, op="logout_all", source="auth")
+    epoch = await revocation.get_current_epoch(user.id)
+    assert epoch is not None
+    session_issued_at = datetime.fromtimestamp(epoch + 1, UTC)
+    clock.current = session_issued_at
+
+    code = await flow.approve(client_id, session_issued_at=session_issued_at)
+    tokens = await flow.exchange(client_id, code)
+
+    assert tokens.access_token
+    assert await _count(db_session, McpOAuthGrant, McpOAuthGrant.user_id == user.id) == 1
+
+
+async def test_unused_client_count_uses_the_index(
+    db_engine: AsyncEngine,
+    committed: tuple[async_sessionmaker[AsyncSession], Any, list[str]],
+) -> None:
+    maker, _user_id, client_ids = committed
+    client_ids.extend(f"mcp_unused_{uuid4().hex}" for _ in range(5000))
+    async with maker() as session:
+        session.add_all(
+            [
+                McpOAuthClient(
+                    id=new_id(),
+                    product_id="synthara",
+                    client_id=client_id,
+                    redirect_uris=["https://example.com/callback"],
+                )
+                for client_id in client_ids
+            ]
+        )
+        await session.commit()
+
+    async with db_engine.connect() as connection:
+        autocommit = await connection.execution_options(isolation_level="AUTOCOMMIT")
+        await autocommit.execute(text("VACUUM (ANALYZE) mcp_oauth_clients"))
+
+    async with maker() as session:
+        repository = McpOAuthRepository(session)
+        count = await repository.count_unused_clients()
+        plan = (
+            (
+                await session.execute(
+                    text(
+                        "EXPLAIN (COSTS OFF) SELECT count(*) FROM mcp_oauth_clients "
+                        "WHERE last_authorized_at IS NULL"
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+    assert count >= 5000
+    assert "ix_mcp_oauth_clients_unused" in "\n".join(plan)
 
 
 # -- concurrency: real commits on separate connections ----------------------

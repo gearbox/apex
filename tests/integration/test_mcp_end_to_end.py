@@ -7,6 +7,7 @@ storage and the Redis behind pending requests and codes are the test's own.
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
@@ -23,25 +24,28 @@ from limits.aio.storage import MemoryStorage
 from litestar.di import Provide
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
-from sqlalchemy.ext.asyncio import AsyncSession  # noqa: TC002 - Litestar reads the provider's hints
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.dependencies.common import dependencies
 from src.api.dependencies.mcp import McpTokenVerifier
 from src.api.schemas.studio import ArtistCreate
 from src.api.security.jwt import JWTConfig, JWTService
 from src.api.security.mcp import MCP_VERIFIER_STATE_KEY
+from src.api.services.token_revocation import TokenRevocationService
 from src.core.config import Settings
 from src.core.enums import Product
 from src.core.product_registry import PRODUCT_REGISTRY, SYNTHARA_CONFIG, VEX_CONFIG
+from src.db.models.user import User
+from src.db.repositories.user import UserRepository
+from tests.integration.pg_locks import wait_for_row_lock_waiter
 from tests.legal_support import make_legal_registry
 from tests.mcp_support import ISSUER, RESOURCE, FakeStoreRedis, no_revocation
 from tests.oauth_server_fakes import CHALLENGE, CLAUDE_CALLBACK, VERIFIER
+from tests.revocation_support import FakeRedis
 from tests.studio_world import StudioWorld
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator, Callable
-
-    from src.db.models.user import User
 
 APP_URL: Final = "https://app.synthara.app"
 VEX_ISSUER: Final = "https://api.vex.pics"
@@ -73,6 +77,36 @@ class Apex:
         return {"Authorization": f"Bearer {token}"}
 
 
+class _RevocationProbe(TokenRevocationService):
+    """Let auth_guard pass, then optionally report revocation at the handler recheck."""
+
+    def __init__(self, *, revoked_on_call: int | None) -> None:
+        super().__init__(None, max_token_ttl_seconds=0)
+        self.revoked_on_call = revoked_on_call
+        self.calls = 0
+
+    async def is_revoked(self, payload: Any) -> bool:
+        del payload
+        self.calls += 1
+        return self.calls == self.revoked_on_call
+
+    async def get_current_epoch(self, user_id: Any) -> None:
+        del user_id
+        return
+
+
+class _PassGuardThenCheck(TokenRevocationService):
+    """Force auth_guard through once, then delegate to the real epoch checker."""
+
+    def __init__(self, redis: FakeRedis) -> None:
+        super().__init__(redis, max_token_ttl_seconds=3600)  # type: ignore[arg-type]
+        self.calls = 0
+
+    async def is_revoked(self, payload: Any) -> bool:
+        self.calls += 1
+        return False if self.calls == 1 else await super().is_revoked(payload)
+
+
 BuildApex = "Callable[..., Apex]"
 
 
@@ -81,6 +115,7 @@ def build_apex(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> Cal
     """Build the real app with MCP settings; keyword arguments override them."""
 
     def build(**overrides: Any) -> Apex:
+        revocation = overrides.pop("_revocation_service", None) or no_revocation()
         settings = Settings(
             _env_file=None,  # pyright: ignore[reportCallIssue]
             **{
@@ -93,7 +128,6 @@ def build_apex(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> Cal
             },
         )
         store = FakeStoreRedis()
-        revocation = no_revocation()
 
         async def provide_session() -> AsyncGenerator[AsyncSession]:
             # What get_db_session does: commit on success, roll back on failure.
@@ -378,6 +412,55 @@ async def test_a_revoked_or_refresh_token_does_not_open_mcp(
 # -- OAuth answers -----------------------------------------------------------
 
 
+async def test_configured_browser_origin_can_preflight_and_read_mcp_challenge(
+    build_apex: Callable[..., Apex],
+) -> None:
+    origin = "https://playground.example"
+    apex = build_apex(mcp_allowed_origins=[origin])
+    request_headers = {
+        "Origin": origin,
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "authorization, content-type, mcp-protocol-version",
+    }
+
+    async with apex.http() as http:
+        preflight = await http.options("/mcp", headers=request_headers)
+        unauthorized = await http.post("/mcp", json={}, headers={"Origin": origin})
+        unrelated = await http.options("/v1/mcp/connections", headers=request_headers)
+        unrelated_oauth = await http.options("/oauth/authorize", headers=request_headers)
+        unrelated_api = await http.options("/v1/auth/login", headers=request_headers)
+        product_origin = await http.options(
+            "/v1/auth/login",
+            headers={
+                "Origin": "https://synthara.app",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type",
+            },
+        )
+    async with apex.http("https://other.example") as foreign_http:
+        foreign_host = await foreign_http.post("/mcp", json={}, headers={"Origin": origin})
+
+    assert preflight.status_code == 204, preflight.text
+    assert preflight.headers["access-control-allow-origin"] == origin
+    assert preflight.headers["access-control-allow-methods"] == "POST"
+    assert preflight.headers["access-control-allow-headers"] == (
+        "authorization, content-type, mcp-protocol-version"
+    )
+    assert preflight.headers["access-control-max-age"] == "600"
+    assert unauthorized.status_code == 401, unauthorized.text
+    assert unauthorized.headers["access-control-allow-origin"] == origin
+    assert "www-authenticate" in unauthorized.headers["access-control-expose-headers"].lower()
+    assert "access-control-allow-credentials" not in unauthorized.headers
+    assert "origin" in unauthorized.headers["vary"].lower()
+    assert unrelated.status_code == 400
+    assert unrelated_oauth.status_code == 400
+    assert unrelated_api.status_code == 400
+    assert foreign_host.status_code == 404
+    assert "access-control-allow-origin" not in foreign_host.headers
+    assert product_origin.status_code == 204
+    assert product_origin.headers["access-control-allow-origin"] == "https://synthara.app"
+
+
 @pytest.mark.parametrize(
     ("path", "kwargs", "status", "error"),
     [
@@ -443,6 +526,52 @@ async def test_oauth_refusals_have_the_rfc_shape(
     assert response.headers["cache-control"] == "no-store"
 
 
+async def test_register_backstop_reopens_after_a_client_is_authorized(
+    build_apex: Callable[..., Apex],
+    synthara_user: User,
+    db_session: AsyncSession,
+) -> None:
+    await db_session.commit()
+    apex = build_apex(mcp_max_unused_clients=2)
+
+    async with apex.http() as http:
+        first = await _register(http, "Client one")
+        second = await _register(http, "Client two")
+        refused = await http.post(
+            "/oauth/register",
+            json={"client_name": "Client three", "redirect_uris": [CLAUDE_CALLBACK]},
+        )
+        request_id = await _ask(http, first)
+        decision = await _decide(http, request_id, apex.signed_in(synthara_user), "approve")
+        code = _query(decision.json()["redirect_to"])["code"]
+        exchanged = await http.post(
+            "/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "client_id": first,
+                "code": code,
+                "redirect_uri": CLAUDE_CALLBACK,
+                "code_verifier": VERIFIER,
+                "resource": RESOURCE,
+            },
+        )
+        allowed_again = await http.post(
+            "/oauth/register",
+            json={"client_name": "Client three", "redirect_uris": [CLAUDE_CALLBACK]},
+        )
+
+    assert second
+    assert refused.status_code == 503
+    assert refused.json() == {
+        "error": "temporarily_unavailable",
+        "error_description": "Registration is temporarily unavailable.",
+    }
+    assert refused.headers["retry-after"] == "3600"
+    assert refused.headers["cache-control"] == "no-store"
+    assert exchanged.status_code == 200, exchanged.text
+    assert allowed_again.status_code == 201, allowed_again.text
+
+
 async def test_authorize_never_sends_an_error_to_an_unchecked_uri(
     build_apex: Callable[..., Apex],
 ) -> None:
@@ -471,6 +600,94 @@ async def test_authorize_never_sends_an_error_to_an_unchecked_uri(
 
 
 # -- consent and connections -------------------------------------------------
+
+
+async def test_approval_after_termination_is_refused(
+    build_apex: Callable[..., Apex], synthara_user: User, db_session: AsyncSession
+) -> None:
+    await db_session.commit()
+    user_id, product_id = synthara_user.id, synthara_user.product_id
+    revocation = _RevocationProbe(revoked_on_call=2)
+    apex = build_apex(_revocation_service=revocation)
+
+    async with apex.http() as http:
+        client_id = await _register(http)
+        request_id = await _ask(http, client_id)
+        refused = await _decide(http, request_id, apex.signed_in(synthara_user), "approve")
+
+        assert refused.status_code == 401, refused.text
+        assert f"mcp:authz:{request_id}" in apex.store.data
+        assert not [key for key in apex.store.data if key.startswith("mcp:code:")]
+
+        # A new sign-in can approve the still-pending request.
+        revocation.revoked_on_call = None
+        revocation.calls = 0
+        token, _ = apex.jwt.create_access_token(user_id, product_id=product_id)
+        approved = await _decide(http, request_id, {"Authorization": f"Bearer {token}"}, "approve")
+
+    assert approved.status_code == 200, approved.text
+    assert f"mcp:authz:{request_id}" not in apex.store.data
+    assert [key for key in apex.store.data if key.startswith("mcp:code:")]
+
+
+async def test_deny_needs_no_recheck(
+    build_apex: Callable[..., Apex], synthara_user: User, db_session: AsyncSession
+) -> None:
+    await db_session.commit()
+    revocation = _RevocationProbe(revoked_on_call=2)
+    apex = build_apex(_revocation_service=revocation)
+
+    async with apex.http() as http:
+        client_id = await _register(http)
+        request_id = await _ask(http, client_id)
+        denied = await _decide(http, request_id, apex.signed_in(synthara_user), "deny")
+
+    assert denied.status_code == 200, denied.text
+    assert _query(denied.json()["redirect_to"])["error"] == "access_denied"
+    assert revocation.calls == 1  # only auth_guard ran; deny does not take the recheck lock
+
+
+async def test_decision_waits_for_a_concurrent_termination(
+    build_apex: Callable[..., Apex], db_engine: Any
+) -> None:
+    user_id = uuid4()
+    user = User(
+        id=user_id,
+        email=f"mcp-lock-{user_id.hex}@example.com",
+        password_hash="x",
+        is_active=True,
+        product_id="synthara",
+    )
+    async with AsyncSession(bind=db_engine, expire_on_commit=False) as seed:
+        seed.add(user)
+        await seed.commit()
+
+    redis = FakeRedis()
+    probe = _PassGuardThenCheck(redis)
+    apex = build_apex(_revocation_service=probe)
+    try:
+        async with apex.http() as http:
+            client_id = await _register(http)
+            request_id = await _ask(http, client_id)
+            async with AsyncSession(bind=db_engine, expire_on_commit=False) as holder:
+                await UserRepository(holder).lock_user_for_session_change(user_id)
+                task = asyncio.create_task(
+                    _decide(http, request_id, apex.signed_in(user), "approve")
+                )
+                await wait_for_row_lock_waiter(db_engine, relation="users")
+                assert not task.done()
+                await probe.revoke_user_sessions(user_id)
+                await holder.commit()
+                refused = await asyncio.wait_for(task, timeout=5)
+
+        assert refused.status_code == 401, refused.text
+        assert f"mcp:authz:{request_id}" in apex.store.data
+        assert not [key for key in apex.store.data if key.startswith("mcp:code:")]
+        assert probe.calls == 2
+    finally:
+        async with AsyncSession(bind=db_engine, expire_on_commit=False) as cleanup:
+            await cleanup.delete(user)
+            await cleanup.commit()
 
 
 async def test_a_request_is_described_and_decided_once(

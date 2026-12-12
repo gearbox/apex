@@ -70,6 +70,9 @@ class GrantStore(Protocol):
         Also records that the client has been authorized. Everything happens in the
         caller's transaction.
 
+        The grant's ``session_issued_at`` is the issuance time of the session that approved
+        its code. The host refuses it if that session was terminated before exchange.
+
         Returns:
             The new grant's id, or ``None`` when the subject or the client may no longer
             be granted access (nothing is written then).
