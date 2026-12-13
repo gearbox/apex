@@ -64,6 +64,10 @@ async def test_catalog_query_counts_do_not_grow_with_page_size(
         reset()
         await service.list_tracks(principal, limit=20)
         reset()
+        await service.list_artist_memories(principal, artist.id, limit=1)
+        reset()
+        await service.list_artist_memories(principal, artist.id, limit=20)
+        reset()
         await service.get_project(principal, world.project_id)
         reset()
         await service.get_project(principal, world.project_id)
@@ -83,4 +87,5 @@ async def test_catalog_query_counts_do_not_grow_with_page_size(
     assert counts[2] == counts[3]
     assert counts[4] == counts[5]
     assert counts[6] == counts[7]
+    assert counts[8] == counts[9]
     assert all(count > 0 for count in counts)

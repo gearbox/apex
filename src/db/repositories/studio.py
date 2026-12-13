@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, overload
 
 import msgspec
 from sqlalchemy import (
@@ -66,9 +66,10 @@ from src.db.repositories.keyset import newest_first_page
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping, Sequence
     from datetime import date, datetime
+    from typing import Literal
     from uuid import UUID
 
-    from sqlalchemy import ColumnElement, ScalarSelect
+    from sqlalchemy import ColumnElement, ScalarSelect, Select
     from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
@@ -424,17 +425,21 @@ class StudioArtistMemoryRepository:
         )
         return {artist_id: int(count) for artist_id, count in result.all()}
 
-    async def latest_titles(
+    async def latest_for_artist(
         self,
         artist_id: UUID,
         *,
         user_id: UUID,
         product_id: str,
         limit: int = 10,
-    ) -> Sequence[str]:
-        """Active memory titles in diary order, newest ten by default."""
+    ) -> Sequence[tuple[UUID, str, date | None]]:
+        """Return active memory ids, titles, and dates in diary order."""
         result = await self._session.execute(
-            select(StudioArtistMemory.title)
+            select(
+                StudioArtistMemory.id,
+                StudioArtistMemory.title,
+                StudioArtistMemory.occurred_on,
+            )
             .where(
                 StudioArtistMemory.artist_id == artist_id,
                 StudioArtistMemory.status == StudioMemoryStatus.ACTIVE.value,
@@ -447,7 +452,7 @@ class StudioArtistMemoryRepository:
             )
             .limit(limit)
         )
-        return result.scalars().all()
+        return result.all()
 
     async def update(
         self,
@@ -670,17 +675,57 @@ class StudioProjectRepository:
             .scalar_subquery()
         )
 
+    @overload
+    def _project_query(
+        self, *, user_id: UUID, product_id: str, catalog: Literal[False] = False
+    ) -> Select[*tuple[StudioProjectProfile, str, int]]: ...
+
+    @overload
+    def _project_query(
+        self, *, user_id: UUID, product_id: str, catalog: Literal[True]
+    ) -> Select[*tuple[StudioProjectProfile, str, str | None, int, str | None]]: ...
+
+    def _project_query(
+        self, *, user_id: UUID, product_id: str, catalog: bool = False
+    ) -> Select[*tuple[Any, ...]]:
+        """Build the shared, owner-scoped project/library query for REST and catalog reads."""
+        query = (
+            select(StudioProjectProfile, LibraryProject.name)
+            .select_from(StudioProjectProfile)
+            .join(
+                LibraryProject,
+                and_(
+                    LibraryProject.id == StudioProjectProfile.library_project_id,
+                    LibraryProject.user_id == user_id,
+                    LibraryProject.product_id == product_id,
+                ),
+            )
+            .where(
+                StudioProjectProfile.user_id == user_id,
+                StudioProjectProfile.product_id == product_id,
+            )
+        )
+        if catalog:
+            return query.add_columns(
+                LibraryProject.description,
+                self._track_count(),
+                StudioArtist.name,
+            ).outerjoin(
+                StudioArtist,
+                and_(
+                    StudioArtist.id == StudioProjectProfile.artist_id,
+                    StudioArtist.user_id == user_id,
+                    StudioArtist.product_id == product_id,
+                ),
+            )
+        return query.add_columns(self._track_count())
+
     async def get_row(
         self, library_project_id: UUID, *, user_id: UUID, product_id: str
     ) -> ProjectListRow | None:
         result = await self._session.execute(
-            select(StudioProjectProfile, LibraryProject.name, self._track_count())
-            .join(LibraryProject, LibraryProject.id == StudioProjectProfile.library_project_id)
-            .where(
-                StudioProjectProfile.library_project_id == library_project_id,
-                StudioProjectProfile.user_id == user_id,
-                StudioProjectProfile.product_id == product_id,
-            )
+            self._project_query(user_id=user_id, product_id=product_id)
+            .where(StudioProjectProfile.library_project_id == library_project_id)
             .execution_options(**_FRESH)
         )
         row = result.one_or_none()
@@ -691,34 +736,8 @@ class StudioProjectRepository:
     ) -> tuple[StudioProjectProfile, str, str | None, int, str | None] | None:
         """Return a project and its library description and artist name in one scoped query."""
         result = await self._session.execute(
-            select(
-                StudioProjectProfile,
-                LibraryProject.name,
-                LibraryProject.description,
-                self._track_count(),
-                StudioArtist.name,
-            )
-            .join(
-                LibraryProject,
-                and_(
-                    LibraryProject.id == StudioProjectProfile.library_project_id,
-                    LibraryProject.user_id == user_id,
-                    LibraryProject.product_id == product_id,
-                ),
-            )
-            .outerjoin(
-                StudioArtist,
-                and_(
-                    StudioArtist.id == StudioProjectProfile.artist_id,
-                    StudioArtist.user_id == user_id,
-                    StudioArtist.product_id == product_id,
-                ),
-            )
-            .where(
-                StudioProjectProfile.library_project_id == library_project_id,
-                StudioProjectProfile.user_id == user_id,
-                StudioProjectProfile.product_id == product_id,
-            )
+            self._project_query(user_id=user_id, product_id=product_id, catalog=True)
+            .where(StudioProjectProfile.library_project_id == library_project_id)
             .execution_options(**_FRESH)
         )
         row = result.one_or_none()
@@ -732,23 +751,8 @@ class StudioProjectRepository:
         limit: int,
         cursor_ts: datetime | None = None,
         cursor_id: UUID | None = None,
-        artist_id: UUID | None = None,
-        release_kind: StudioReleaseKind | None = None,
     ) -> Sequence[ProjectListRow]:
-        query = (
-            select(StudioProjectProfile, LibraryProject.name, self._track_count())
-            .join(LibraryProject, LibraryProject.id == StudioProjectProfile.library_project_id)
-            .where(
-                StudioProjectProfile.user_id == user_id,
-                StudioProjectProfile.product_id == product_id,
-                LibraryProject.user_id == user_id,
-                LibraryProject.product_id == product_id,
-            )
-        )
-        if artist_id is not None:
-            query = query.where(StudioProjectProfile.artist_id == artist_id)
-        if release_kind is not None:
-            query = query.where(StudioProjectProfile.release_kind == release_kind.value)
+        query = self._project_query(user_id=user_id, product_id=product_id)
         result = await self._session.execute(
             newest_first_page(
                 query,
@@ -773,34 +777,7 @@ class StudioProjectRepository:
         release_kind: StudioReleaseKind | None = None,
     ) -> Sequence[tuple[ProjectListRow, str | None]]:
         """List projects with artist names, preserving the REST ``ProjectListRow`` contract."""
-        query = (
-            select(
-                StudioProjectProfile,
-                LibraryProject.name,
-                self._track_count(),
-                StudioArtist.name,
-            )
-            .join(
-                LibraryProject,
-                and_(
-                    LibraryProject.id == StudioProjectProfile.library_project_id,
-                    LibraryProject.user_id == user_id,
-                    LibraryProject.product_id == product_id,
-                ),
-            )
-            .outerjoin(
-                StudioArtist,
-                and_(
-                    StudioArtist.id == StudioProjectProfile.artist_id,
-                    StudioArtist.user_id == user_id,
-                    StudioArtist.product_id == product_id,
-                ),
-            )
-            .where(
-                StudioProjectProfile.user_id == user_id,
-                StudioProjectProfile.product_id == product_id,
-            )
-        )
+        query = self._project_query(user_id=user_id, product_id=product_id, catalog=True)
         if artist_id is not None:
             query = query.where(StudioProjectProfile.artist_id == artist_id)
         if release_kind is not None:
@@ -815,7 +792,7 @@ class StudioProjectRepository:
                 limit,
             )
         )
-        return [(ProjectListRow(row[0], row[1], row[2]), row[3]) for row in result.all()]
+        return [(ProjectListRow(row[0], row[1], row[3]), row[4]) for row in result.all()]
 
     async def count_by_artist(
         self,

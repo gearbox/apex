@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 import pytest
 
@@ -78,7 +79,12 @@ async def test_catalog_reads_are_scoped_to_the_grant_owner_and_product(
         with pytest.raises(StudioNotFound):
             await method(principal, foreign_id)
 
-    assert (await service.list_artist_memories(principal, foreign_artist.id)).items == []
+    with pytest.raises(StudioNotFound):
+        await service.list_artist_memories(
+            principal, foreign_artist.id, cursor="malformed-on-purpose"
+        )
+    with pytest.raises(StudioNotFound):
+        await service.list_artist_memories(principal, uuid4())
     assert (await service.list_projects(principal, artist_id=foreign_artist.id)).items == []
     assert (await service.list_tracks(principal, project_id=foreign_project.id)).items == []
     assert (await service.list_tracks(principal, artist_id=foreign_artist.id)).items == []

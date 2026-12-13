@@ -6,7 +6,7 @@ from typing import ClassVar
 
 __all__ = [
     "BadToolRequest",
-    "InvalidCursor",
+    "InvalidToolCursor",
     "McpConnectError",
     "McpConnectionNotFound",
     "McpRequestNotFound",
@@ -63,7 +63,7 @@ class BadToolRequest(McpToolError):
     message = "The tool arguments are invalid."
 
 
-class InvalidCursor(McpToolError):
+class InvalidToolCursor(McpToolError):
     """A cursor is malformed or bound to another tool or filter set."""
 
     code = "invalid_cursor"

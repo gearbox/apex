@@ -11,7 +11,7 @@ import pytest
 from src.api.dependencies.mcp import get_studio_catalog_service
 from src.api.mcp.principal import McpPrincipal
 from src.api.schemas.studio import ArtistCreate
-from src.api.services.mcp.errors import InvalidCursor
+from src.api.services.mcp.errors import BadToolRequest, InvalidToolCursor
 from src.core.enums import AudioAnalysisSource, StudioReleaseKind, SunoSongStatus, SunoVoiceSource
 from src.db.models.library import LibraryAudioAnalysis
 from src.db.repositories.studio_suno import StudioSunoRepository
@@ -105,8 +105,34 @@ async def test_a_cursor_belongs_to_its_filters(
         principal, query="needle", limit=1, cursor=page.next_cursor
     )
     assert following.items
-    with pytest.raises(InvalidCursor):
+    with pytest.raises(InvalidToolCursor):
         await service.list_tracks(principal, query="other", limit=1, cursor=page.next_cursor)
+
+
+async def test_list_queries_are_stripped(studio: StudioWorld, db_session: AsyncSession) -> None:
+    world = studio
+    artist = await world.artists.create(
+        world.user_id, world.product_id, ArtistCreate(name="Whitespace query artist")
+    )
+    await world.enable(artist_id=artist.id)
+    await world.new_track("one two")
+    await world.new_track("one three")
+    await db_session.commit()
+
+    service = await get_studio_catalog_service(db_session)
+    principal = _principal(world)
+    with pytest.raises(BadToolRequest):
+        await service.list_tracks(principal, query="   ")
+    with pytest.raises(BadToolRequest):
+        await service.list_artist_memories(principal, artist.id, query="   ")
+
+    matching = await service.list_tracks(principal, query="  one ")
+    assert {track.title for track in matching.items} == {"one two", "one three"}
+
+    first = await service.list_tracks(principal, query="one", limit=1)
+    assert first.next_cursor is not None
+    second = await service.list_tracks(principal, query=" one ", limit=1, cursor=first.next_cursor)
+    assert second.items
 
 
 async def test_track_detail_returns_defaults_and_handles_missing_plan(
@@ -128,6 +154,28 @@ async def test_track_detail_returns_defaults_and_handles_missing_plan(
     assert detail.plan is not None
     assert detail.plan.content.idea is None
     assert detail.suno is None and detail.analysis is None
+
+
+async def test_lyrics_lines_appear_once(studio: StudioWorld, db_session: AsyncSession) -> None:
+    world = studio
+    await world.enable()
+    track_id = await world.new_track("Lyrics payload")
+    plan_document = make_plan()
+    plan_out, _ = await world.plan(track_id, plan_document)
+    await world.lyrics(
+        track_id,
+        make_lyrics((plan_document.sections[0].id, ["line appears once"])),
+        plan_out.version.id,
+    )
+    await db_session.commit()
+
+    service = await get_studio_catalog_service(db_session)
+    detail = await service.get_track(_principal(world), track_id)
+    assert detail.lyrics is not None
+    encoded = msgspec.json.encode(detail.lyrics).decode("utf-8")
+    decoded = msgspec.json.decode(encoded)
+    assert "content" not in decoded
+    assert encoded.count("line appears once") == 1
 
 
 async def test_get_track_returns_not_found_for_an_unowned_id(
@@ -261,4 +309,7 @@ async def test_track_detail_optional_sections_use_the_exporter_and_limit_songs(
     assert not hasattr(suno_only.suno.songs[0], "image_url")
     assert analysis_only.analysis is not None
     assert analysis_only.analysis.bpm == 123.45
+    assert len(analysis_only.analysis.sections) == 1
+    section = analysis_only.analysis.sections[0]
+    assert (section.start_ms, section.end_ms, section.label) == (0, 1000, "Verse")
     assert not hasattr(analysis_only.analysis, "beats")

@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
+import msgspec
 from litestar.exceptions import NotAuthorizedException
 
 from src.api.schemas.mcp import AccountSummary
@@ -16,6 +17,7 @@ from src.api.schemas.mcp_catalog import (
     ArtistItem,
     ArtistPage,
     AudioVersionItem,
+    LatestMemoryItem,
     LyricsSectionItem,
     LyricsVersionItem,
     MemoryItem,
@@ -35,9 +37,10 @@ from src.api.schemas.mcp_catalog import (
 )
 from src.api.services.mcp.cursors import decode as decode_cursor
 from src.api.services.mcp.cursors import encode as encode_cursor
-from src.api.services.mcp.errors import BadToolRequest, InvalidCursor
+from src.api.services.mcp.errors import BadToolRequest, InvalidToolCursor
 from src.api.services.mcp.snippets import snippet
-from src.core.enums import StudioDocumentKind, StudioMemoryStatus, StudioReleaseKind
+from src.core.audio_analysis import AudioAnalysisSection
+from src.core.enums import SearchKind, StudioDocumentKind, StudioMemoryStatus, StudioReleaseKind
 from src.studio.documents import LyricsDocument, PlanDocument, decode_stored
 from src.studio.errors import StudioNotFound
 from src.studio.renderers.base import RenderContext
@@ -49,7 +52,12 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from src.api.mcp.principal import McpPrincipal
-    from src.db.models.studio import StudioArtist, StudioArtistMemory, StudioTrack
+    from src.db.models.studio import (
+        StudioArtist,
+        StudioArtistMemory,
+        StudioDocumentVersion,
+        StudioTrack,
+    )
     from src.db.repositories.studio import (
         StudioArtistMemoryRepository,
         StudioArtistRepository,
@@ -66,7 +74,6 @@ MAX_PAGE_SIZE = 50
 MAX_PROJECT_TRACKS = 100
 MAX_SUNO_SONGS = 20
 
-SearchKind = Literal["artist", "project", "track", "memory", "lyrics"]
 TrackInclude = Literal["plan", "lyrics", "audio", "suno", "analysis"]
 SEARCH_KINDS: tuple[SearchKind, ...] = ("artist", "project", "track", "memory", "lyrics")
 DEFAULT_TRACK_INCLUDES: tuple[TrackInclude, ...] = ("plan", "lyrics", "audio")
@@ -81,18 +88,21 @@ def _page_size(limit: int | None) -> int:
 
 
 def _query_filter(query: str | None, *, parameter: str) -> str | None:
-    if query is not None and not 1 <= len(query) <= 100:
+    if query is None:
+        return None
+    normalized_query = query.strip()
+    if not 1 <= len(normalized_query) <= 100:
         raise BadToolRequest(detail={"parameter": parameter})
-    return query
+    return normalized_query
 
 
 def _datetime_key(value: str) -> datetime:
     try:
         parsed = datetime.fromisoformat(value)
     except (TypeError, ValueError) as exc:
-        raise InvalidCursor() from exc
+        raise InvalidToolCursor() from exc
     if parsed.tzinfo is None or parsed.utcoffset() is None:
-        raise InvalidCursor()
+        raise InvalidToolCursor()
     return parsed
 
 
@@ -100,14 +110,14 @@ def _date_key(value: str) -> date:
     try:
         return date.fromisoformat(value)
     except (TypeError, ValueError) as exc:
-        raise InvalidCursor() from exc
+        raise InvalidToolCursor() from exc
 
 
 def _uuid_key(value: str) -> UUID:
     try:
         return UUID(value)
     except (TypeError, ValueError) as exc:
-        raise InvalidCursor() from exc
+        raise InvalidToolCursor() from exc
 
 
 class StudioCatalogService:
@@ -216,7 +226,7 @@ class StudioCatalogService:
         )
         if artist is None:
             raise StudioNotFound()
-        active_memory_count, project_count, titles = await self._artist_totals(artist, principal)
+        active_memory_count, project_count, memories = await self._artist_totals(artist, principal)
         return ArtistDetail(
             id=artist.id,
             name=artist.name,
@@ -228,7 +238,10 @@ class StudioCatalogService:
             global_avoid=list(artist.global_avoid),
             has_default_suno_voice=artist.suno_voice_id is not None,
             active_memory_count=active_memory_count,
-            latest_memory_titles=list(titles),
+            latest_memories=[
+                LatestMemoryItem(id=memory_id, title=title, occurred_on=occurred_on)
+                for memory_id, title, occurred_on in memories
+            ],
             project_count=project_count,
             created_at=artist.created_at,
             updated_at=artist.updated_at,
@@ -236,17 +249,17 @@ class StudioCatalogService:
 
     async def _artist_totals(
         self, artist: StudioArtist, principal: McpPrincipal
-    ) -> tuple[int, int, Sequence[str]]:
+    ) -> tuple[int, int, Sequence[tuple[UUID, str, date | None]]]:
         count = await self._memories.count_active(
             artist.id, user_id=principal.user_id, product_id=principal.product_id
         )
         project_counts = await self._projects.count_by_artist(
             [artist.id], user_id=principal.user_id, product_id=principal.product_id
         )
-        titles = await self._memories.latest_titles(
+        memories = await self._memories.latest_for_artist(
             artist.id, user_id=principal.user_id, product_id=principal.product_id, limit=10
         )
-        return count, project_counts.get(artist.id, 0), titles
+        return count, project_counts.get(artist.id, 0), memories
 
     async def list_artist_memories(
         self,
@@ -260,6 +273,11 @@ class StudioCatalogService:
         """List active memories in diary order, optionally matching title or body."""
         page_size = _page_size(limit)
         normalized_query = _query_filter(query, parameter="query")
+        artist = await self._artists.get(
+            artist_id, user_id=principal.user_id, product_id=principal.product_id
+        )
+        if artist is None:
+            raise StudioNotFound()
         filters = {"artist_id": str(artist_id), "query": normalized_query}
         cursor_keys = decode_cursor("list_artist_memories", filters, cursor) if cursor else None
         cursor_occurred_on = (
@@ -588,7 +606,7 @@ class StudioCatalogService:
                     bpm=None if analysis.bpm is None else float(analysis.bpm),
                     key=analysis.key,
                     time_signature=analysis.time_signature,
-                    sections=list(analysis.sections),
+                    sections=msgspec.convert(analysis.sections, list[AudioAnalysisSection]),
                     partial=analysis.partial,
                 )
 
@@ -610,7 +628,9 @@ class StudioCatalogService:
 
     @staticmethod
     def _lyrics_item(
-        row: object, lyrics: LyricsDocument, plan: PlanDocument | LyricsDocument | None
+        row: StudioDocumentVersion,
+        lyrics: LyricsDocument,
+        plan: PlanDocument | LyricsDocument | None,
     ) -> LyricsVersionItem:
         plan_sections = (
             {section.id: section for section in plan.sections}
@@ -629,10 +649,11 @@ class StudioCatalogService:
                 )
             )
         return LyricsVersionItem(
-            version_number=row.version_number,  # type: ignore[attr-defined]
-            origin=row.origin,  # type: ignore[attr-defined]
-            created_at=row.created_at,  # type: ignore[attr-defined]
-            content=lyrics,
+            version_number=row.version_number,
+            origin=row.origin,
+            created_at=row.created_at,
+            language=lyrics.language,
+            line_syllables=lyrics.line_syllables,
             sections=sections,
         )
 

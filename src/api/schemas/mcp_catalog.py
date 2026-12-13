@@ -6,12 +6,19 @@ Field descriptions are surfaced in the output schemas advertised to connected MC
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Any, Literal
+from typing import Literal
 from uuid import UUID
 
 import msgspec
 
-from src.studio.documents import LyricLine, LyricsDocument, PlanDocument, SunoPlanOptions
+from src.core.audio_analysis import AudioAnalysisSection
+from src.studio.documents import (
+    LanguageTag,
+    LyricLine,
+    PlanDocument,
+    SunoPlanOptions,
+    SyllableRange,
+)
 
 
 class ArtistItem(msgspec.Struct, kw_only=True):
@@ -42,6 +49,17 @@ class ArtistPage(msgspec.Struct, kw_only=True):
     """Opaque cursor to pass to the next list_artists call, or null on the last page."""
 
 
+class LatestMemoryItem(msgspec.Struct, kw_only=True):
+    """A recent active memory linked from an artist profile."""
+
+    id: UUID
+    """Memory identifier."""
+    title: str
+    """Memory title."""
+    occurred_on: date | None
+    """Fictional date of the event, or null when undated."""
+
+
 class ArtistDetail(msgspec.Struct, kw_only=True):
     """An artist profile and its active memory and project counts."""
 
@@ -65,8 +83,8 @@ class ArtistDetail(msgspec.Struct, kw_only=True):
     """Whether a default Suno voice is configured; the voice identifier is never exposed."""
     active_memory_count: int
     """Number of active memories."""
-    latest_memory_titles: list[str]
-    """Titles of up to ten active memories in diary order."""
+    latest_memories: list[LatestMemoryItem]
+    """Up to ten active memories in diary order, with ids and dates for follow-up."""
     project_count: int
     """Number of projects associated with this artist."""
     created_at: datetime
@@ -248,8 +266,10 @@ class LyricsVersionItem(msgspec.Struct, kw_only=True):
     """Whether the lyrics came from the user, a planner, or an import."""
     created_at: datetime
     """When this lyrics version was created."""
-    content: LyricsDocument
-    """Structured lyrics; section kinds and labels are supplied by the current plan."""
+    language: LanguageTag
+    """Language tag for the lyrics."""
+    line_syllables: SyllableRange | None
+    """Optional target syllable range for each line."""
     sections: list[LyricsSectionItem]
     """Lyrics sections enriched with their current plan's kind and label."""
 
@@ -316,8 +336,8 @@ class AnalysisSection(msgspec.Struct, kw_only=True):
     """Detected musical key."""
     time_signature: int | None
     """Detected time signature numerator."""
-    sections: list[dict[str, Any]]
-    """Detected high-level audio sections."""
+    sections: list[AudioAnalysisSection]
+    """Detected high-level audio sections with start, end, and label fields."""
     partial: bool
     """Whether this is a partial analysis."""
 

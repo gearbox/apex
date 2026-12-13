@@ -389,6 +389,15 @@ async def test_the_catalog_is_listed(
     for tool in tools_by_name.values():
         assert tool.annotations is not None and tool.annotations.read_only_hint is True
         assert tool.output_schema is not None
+    track_output_schema = tools_by_name["get_track"].output_schema
+    assert track_output_schema is not None
+    schema_defs = track_output_schema["$defs"]
+    analysis_properties = schema_defs["AnalysisSection"]["properties"]
+    analysis_section_schema = analysis_properties["sections"]["items"]
+    if "$ref" in analysis_section_schema:
+        section_schema_name = analysis_section_schema["$ref"].rsplit("/", 1)[-1]
+        analysis_section_schema = schema_defs[section_schema_name]
+    assert {"start_ms", "end_ms", "label"} <= set(analysis_section_schema["properties"])
     artists_schema = tools_by_name["list_artists"].input_schema["properties"]
     assert (artists_schema["limit"]["minimum"], artists_schema["limit"]["maximum"]) == (1, 50)
     memory_schema = tools_by_name["list_artist_memories"].input_schema["properties"]

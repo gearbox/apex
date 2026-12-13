@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 import msgspec
 
-from src.api.services.mcp.errors import InvalidCursor
+from src.api.services.mcp.errors import InvalidToolCursor
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -45,15 +45,15 @@ def encode(tool: str, filters: Mapping[str, object], keys: Sequence[str]) -> str
 
 
 def decode(tool: str, filters: Mapping[str, object], cursor: str) -> list[str]:
-    """Decode and validate a cursor, raising ``InvalidCursor`` for any mismatch."""
+    """Decode and validate a cursor, raising ``InvalidToolCursor`` for any mismatch."""
     if not cursor or _TOKEN.fullmatch(cursor) is None:
-        raise InvalidCursor()
+        raise InvalidToolCursor()
     try:
         padded = cursor + "=" * (-len(cursor) % 4)
         raw = base64.urlsafe_b64decode(padded.encode("ascii"))
         payload = msgspec.json.decode(raw, type=CursorPayload, strict=True)
     except (ValueError, TypeError, msgspec.DecodeError) as exc:
-        raise InvalidCursor() from exc
+        raise InvalidToolCursor() from exc
     if (
         payload.v != 1
         or payload.tool != tool
@@ -61,5 +61,5 @@ def decode(tool: str, filters: Mapping[str, object], cursor: str) -> list[str]:
         or len(payload.k) != _KEY_LENGTHS.get(tool)
         or any(not isinstance(key, str) for key in payload.k)
     ):
-        raise InvalidCursor()
+        raise InvalidToolCursor()
     return payload.k

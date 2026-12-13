@@ -10,8 +10,8 @@ All UUID arguments use UUID strings. Optional query arguments may be omitted. `n
 |---|---|---|
 | `get_account` | none | `display_name`, `product_id`, and total `artists`, `projects`, and `tracks` counts. |
 | `list_artists` | `cursor?`, `limit=20` (1–50) | `items` of `{id, name, style_tags, active_memory_count, project_count}`, plus `limit`, `has_more`, `next_cursor`. Newest artists first. |
-| `get_artist` | `artist_id` | Full profile (`name`, `persona`, `voice_notes`, `default_language`, `aesthetic_references`, `style_tags`, `global_avoid`), `has_default_suno_voice`, active memory and project counts, and up to ten `latest_memory_titles` in diary order. The Suno voice identifier is not returned. |
-| `list_artist_memories` | `artist_id`, `query?` (1–100 characters), `cursor?`, `limit=20` (1–50) | Active memories only: `id`, `artist_id`, `title`, full `body`, `occurred_on`, `themes`, `imagery`, `salience`, and `created_at`. Diary order is `occurred_on DESC NULLS LAST, created_at DESC, id DESC`. Query is a case-insensitive literal substring of title or body; `%`, `_`, and `\\` are escaped. |
+| `get_artist` | `artist_id` | Full profile (`name`, `persona`, `voice_notes`, `default_language`, `aesthetic_references`, `style_tags`, `global_avoid`), `has_default_suno_voice`, active memory and project counts, and up to ten `latest_memories` (`id`, `title`, `occurred_on`) in diary order. The Suno voice identifier is not returned. |
+| `list_artist_memories` | `artist_id`, `query?` (1–100 characters), `cursor?`, `limit=20` (1–50) | The `artist_id` must identify the caller's artist; a missing or foreign artist returns `not_found`. Active memories only: `id`, `artist_id`, `title`, full `body`, `occurred_on`, `themes`, `imagery`, `salience`, and `created_at`. Diary order is `occurred_on DESC NULLS LAST, created_at DESC, id DESC`. Query is a case-insensitive literal substring of title or body; `%`, `_`, and `\\` are escaped. |
 | `list_projects` | `artist_id?`, `release_kind?` (`single`, `ep`, `album`), `cursor?`, `limit=20` (1–50) | `items` of `{id, name, release_kind, artist_id, artist_name, track_count}`, plus page fields. Newest projects first. |
 | `get_project` | `project_id` | `id`, `name`, library `description`, Studio `concept`, `release_kind`, artist id and name, and up to 100 `tracks` in project position order (`id`, `title`, `position`, `has_audio`). `tracks_truncated` reports whether more exist. |
 | `list_tracks` | `project_id?`, `artist_id?`, `query?` (1–100 characters), `has_audio?`, `cursor?`, `limit=20` (1–50) | `items` of `{id, title, project_id, project_name, artist_id, artist_name, position, has_audio, created_at}`, plus page fields. Newest tracks first. All provided filters combine. |
@@ -21,10 +21,10 @@ All UUID arguments use UUID strings. Optional query arguments may be omitted. `n
 ### Track sections
 
 - `plan`: current plan version number, origin, creation time, and the saved `PlanDocument` content.
-- `lyrics`: current lyrics version number, origin, creation time, and saved `LyricsDocument` content. A companion `sections` list adds each section's kind and label from the current plan.
+- `lyrics`: current lyrics version number, origin, creation time, `language`, optional `line_syllables`, and `sections`. Each section has `section_id`, `kind`, `label`, and its `lines`; each lyric line appears once in this result.
 - `audio`: current audio version number, label, origin, duration, creation time, and total audio version count. Audio bytes and signed URLs are never returned.
 - `suno`: the style, exclude, lyrics, instrumental flag, and warnings rendered by the existing Suno renderer for the current plan/lyrics pair; saved plan Suno options; up to twenty newest candidate songs; and `suno_songs_total`. A song URL is returned only when it is HTTPS. `kept` is derived from a matching imported audio version.
-- `analysis`: `bpm`, `key`, `time_signature`, `sections`, and `partial` for the current audio version. Beat arrays are never returned.
+- `analysis`: `bpm`, `key`, `time_signature`, typed `sections` (`start_ms`, `end_ms`, `label`), and `partial` for the current audio version. Beat arrays are never returned.
 
 The user is asking their connected agent to read their own Studio, so plans and lyrics are returned whole, including plan `idea`, `references`, and section `notes`, plus artist `aesthetic_references`. Showing this content here does not add it to the Suno export fields. The catalog never returns `suno_voice_id`, performer cast links, storage keys, holds, image URLs, or audio bytes. Memories are active-only.
 

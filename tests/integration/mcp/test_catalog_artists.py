@@ -4,12 +4,16 @@ from __future__ import annotations
 
 from datetime import date
 from typing import TYPE_CHECKING
+from uuid import uuid4
+
+import pytest
 
 from src.api.dependencies.mcp import get_studio_catalog_service
 from src.api.mcp.principal import McpPrincipal
 from src.api.schemas.studio import ArtistCreate, MemoryCreate
 from src.core.enums import StudioMemoryStatus
 from src.db.repositories.studio import StudioArtistMemoryRepository
+from src.studio.errors import StudioNotFound
 from src.studio.services.memory import MemoryService
 
 if TYPE_CHECKING:
@@ -120,11 +124,26 @@ async def test_artist_detail(
     assert result.global_avoid == ["harsh clipping"]
     assert result.has_default_suno_voice is True
     assert result.active_memory_count == 12
-    assert result.latest_memory_titles == [f"memory-{day}" for day in range(12, 2, -1)]
+    assert [(memory.title, memory.occurred_on) for memory in result.latest_memories] == [
+        (f"memory-{day}", date(2020, 1, day)) for day in range(12, 2, -1)
+    ]
+    assert [memory.id for memory in result.latest_memories] == [
+        memory.id for memory in memories.items[:10]
+    ]
     assert result.project_count == 1
     assert not hasattr(result, "suno_voice_id")
     assert len(memories.items) == 12
     assert all(memory.title != "archived latest" for memory in memories.items)
+
+
+async def test_memories_of_an_unknown_artist_are_not_found(
+    studio: StudioWorld, db_session: AsyncSession
+) -> None:
+    await db_session.commit()
+    service = await get_studio_catalog_service(db_session)
+
+    with pytest.raises(StudioNotFound):
+        await service.list_artist_memories(_principal(studio), uuid4(), cursor="malformed")
 
 
 async def test_memories_order_and_query(studio: StudioWorld, db_session: AsyncSession) -> None:
