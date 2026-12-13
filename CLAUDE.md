@@ -626,7 +626,11 @@ Lifecycle: `lifespan` context manager in `app.py` calls `init_services()` / `shu
     - **A token lives only as long as its grant:** revoking a grant ends everything it issued. A refresh is one conditional `UPDATE`; presenting a spent refresh token revokes the grant (so does the loser of two concurrent refreshes), and the `RefreshReused` that reports it must be **committed**.
     - **Ending sessions ends connections:** `SessionTerminationService.terminate_all` revokes every grant; `create_grant` locks the user row `FOR SHARE` and refuses a code approved at or before the revocation epoch.
     - **OAuth endpoints answer RFC bodies**, never `ErrorEnvelope`; nothing is sent to a redirect URI before the client and the URI are both validated. The consent page's `verified` comes from the redirect URIs (`known_clients.py`), never the client's name. `http_exception_handler` forwards `exc.headers`: the `WWW-Authenticate` challenge depends on it.
-    - **A new tool** is a handler in `src/api/mcp/tools/`, added to `MCP_TOOL_HANDLERS`, guarded by `require_internal_dispatch`, and scoped by the principal's `user_id` **and** `product_id` in SQL.
+    - **Adding an MCP tool:** put its handler in `src/api/mcp/tools/` and decorate it with `mcp_read_tool`; add its read method to `StudioCatalogService` and keep SQL in owner-scoped repositories.
+    - Update `docs/contracts/mcp-tools-contract.md` with the arguments, output and error semantics.
+    - Register Studio tools through `mcp_tool_handlers(settings)`; `get_account` remains available when Studio is disabled.
+    - Keep result schemas descriptive because the MCP client reads their `outputSchema`.
+    - `tests/unit/mcp/test_tool_registry.py` (C15) must pass for the handler guards, metadata, and page DTOs.
 
 ---
 

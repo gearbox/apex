@@ -42,12 +42,14 @@ from src.core.enums import (
     StudioDocumentKind,
     StudioMemoryOrigin,
     StudioMemoryStatus,
+    StudioReleaseKind,
     StudioRunKind,
     StudioRunStage,
     StudioRunStatus,
     StudioUsageKind,
 )
 from src.core.uid import new_id
+from src.db.like import escape_like
 from src.db.models.library import LibraryProject
 from src.db.models.studio import (
     StudioArtist,
@@ -59,15 +61,15 @@ from src.db.models.studio import (
     StudioTrackAudio,
     StudioUsage,
 )
+from src.db.repositories.keyset import newest_first_page
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping, Sequence
     from datetime import date, datetime
     from uuid import UUID
 
-    from sqlalchemy import ColumnElement, ScalarSelect, Select
+    from sqlalchemy import ColumnElement, ScalarSelect
     from sqlalchemy.ext.asyncio import AsyncSession
-    from sqlalchemy.orm import InstrumentedAttribute
 
 __all__ = [
     "SIBLING_CONSTRAINT",
@@ -92,22 +94,6 @@ _IMPORT_QUOTA_LOCK_NAMESPACE = 0x57_05_01
 namespace could deadlock."""
 _RUN_QUOTA_LOCK_NAMESPACE = 0x57_0D_10
 """Advisory-lock namespace of the per-user run quota (first key of ``pg_advisory_xact_lock``)."""
-
-
-def _keyset[*Ts](
-    query: Select[*Ts],
-    created_at: InstrumentedAttribute[datetime],
-    id_: InstrumentedAttribute[UUID],
-    cursor_ts: datetime | None,
-    cursor_id: UUID | None,
-    limit: int,
-) -> Select[*Ts]:
-    """Newest-first keyset page: ``limit + 1`` rows after the cursor (``has_more`` = len > limit)."""
-    if cursor_ts is not None and cursor_id is not None:
-        query = query.where(
-            tuple_(created_at, id_) < tuple_(literal(cursor_ts), literal(cursor_id))
-        )
-    return query.order_by(created_at.desc(), id_.desc()).limit(limit + 1)
 
 
 class StudioArtistRepository:
@@ -201,7 +187,9 @@ class StudioArtistRepository:
             StudioArtist.user_id == user_id, StudioArtist.product_id == product_id
         )
         result = await self._session.execute(
-            _keyset(query, StudioArtist.created_at, StudioArtist.id, cursor_ts, cursor_id, limit)
+            newest_first_page(
+                query, StudioArtist.created_at, StudioArtist.id, cursor_ts, cursor_id, limit
+            )
         )
         return result.scalars().all()
 
@@ -369,6 +357,7 @@ class StudioArtistMemoryRepository:
         cursor_occurred_on: date | None = None,
         cursor_ts: datetime | None = None,
         cursor_id: UUID | None = None,
+        query: str | None = None,
     ) -> Sequence[StudioArtistMemory]:
         """``limit + 1`` memories of ``status`` in **diary order**, after the cursor.
 
@@ -377,15 +366,23 @@ class StudioArtistMemoryRepository:
         cursor_id)`` of the last row of the previous page; there is one only when ``cursor_ts`` and
         ``cursor_id`` are both given (``cursor_occurred_on`` is ``None`` for an undated row).
         """
-        query = select(StudioArtistMemory).where(
+        statement = select(StudioArtistMemory).where(
             StudioArtistMemory.artist_id == artist_id,
             StudioArtistMemory.status == status.value,
             *self._scope(user_id, product_id),
         )
+        if query:
+            pattern = f"%{escape_like(query)}%"
+            statement = statement.where(
+                StudioArtistMemory.title.ilike(pattern, escape="\\")
+                | StudioArtistMemory.body.ilike(pattern, escape="\\")
+            )
         if cursor_ts is not None and cursor_id is not None:
-            query = query.where(_after_in_diary_order(cursor_occurred_on, cursor_ts, cursor_id))
+            statement = statement.where(
+                _after_in_diary_order(cursor_occurred_on, cursor_ts, cursor_id)
+            )
         result = await self._session.execute(
-            query.order_by(
+            statement.order_by(
                 StudioArtistMemory.occurred_on.desc().nulls_last(),
                 StudioArtistMemory.created_at.desc(),
                 StudioArtistMemory.id.desc(),
@@ -405,6 +402,52 @@ class StudioArtistMemoryRepository:
             )
         )
         return result.scalar_one()
+
+    async def count_active_by_artist(
+        self,
+        artist_ids: Collection[UUID],
+        *,
+        user_id: UUID,
+        product_id: str,
+    ) -> dict[UUID, int]:
+        """Count active memories for a page of artists with one owner-scoped query."""
+        if not artist_ids:
+            return {}
+        result = await self._session.execute(
+            select(StudioArtistMemory.artist_id, func.count())
+            .where(
+                StudioArtistMemory.artist_id.in_(list(artist_ids)),
+                StudioArtistMemory.status == StudioMemoryStatus.ACTIVE.value,
+                *self._scope(user_id, product_id),
+            )
+            .group_by(StudioArtistMemory.artist_id)
+        )
+        return {artist_id: int(count) for artist_id, count in result.all()}
+
+    async def latest_titles(
+        self,
+        artist_id: UUID,
+        *,
+        user_id: UUID,
+        product_id: str,
+        limit: int = 10,
+    ) -> Sequence[str]:
+        """Active memory titles in diary order, newest ten by default."""
+        result = await self._session.execute(
+            select(StudioArtistMemory.title)
+            .where(
+                StudioArtistMemory.artist_id == artist_id,
+                StudioArtistMemory.status == StudioMemoryStatus.ACTIVE.value,
+                *self._scope(user_id, product_id),
+            )
+            .order_by(
+                StudioArtistMemory.occurred_on.desc().nulls_last(),
+                StudioArtistMemory.created_at.desc(),
+                StudioArtistMemory.id.desc(),
+            )
+            .limit(limit)
+        )
+        return result.scalars().all()
 
     async def update(
         self,
@@ -618,7 +661,11 @@ class StudioProjectRepository:
         return (
             select(func.count())
             .select_from(StudioTrack)
-            .where(StudioTrack.library_project_id == StudioProjectProfile.library_project_id)
+            .where(
+                StudioTrack.library_project_id == StudioProjectProfile.library_project_id,
+                StudioTrack.user_id == StudioProjectProfile.user_id,
+                StudioTrack.product_id == StudioProjectProfile.product_id,
+            )
             .correlate(StudioProjectProfile)
             .scalar_subquery()
         )
@@ -639,6 +686,44 @@ class StudioProjectRepository:
         row = result.one_or_none()
         return None if row is None else ProjectListRow(row[0], row[1], row[2])
 
+    async def get_catalog_row(
+        self, library_project_id: UUID, *, user_id: UUID, product_id: str
+    ) -> tuple[StudioProjectProfile, str, str | None, int, str | None] | None:
+        """Return a project and its library description and artist name in one scoped query."""
+        result = await self._session.execute(
+            select(
+                StudioProjectProfile,
+                LibraryProject.name,
+                LibraryProject.description,
+                self._track_count(),
+                StudioArtist.name,
+            )
+            .join(
+                LibraryProject,
+                and_(
+                    LibraryProject.id == StudioProjectProfile.library_project_id,
+                    LibraryProject.user_id == user_id,
+                    LibraryProject.product_id == product_id,
+                ),
+            )
+            .outerjoin(
+                StudioArtist,
+                and_(
+                    StudioArtist.id == StudioProjectProfile.artist_id,
+                    StudioArtist.user_id == user_id,
+                    StudioArtist.product_id == product_id,
+                ),
+            )
+            .where(
+                StudioProjectProfile.library_project_id == library_project_id,
+                StudioProjectProfile.user_id == user_id,
+                StudioProjectProfile.product_id == product_id,
+            )
+            .execution_options(**_FRESH)
+        )
+        row = result.one_or_none()
+        return None if row is None else (row[0], row[1], row[2], row[3], row[4])
+
     async def list_page(
         self,
         *,
@@ -647,6 +732,8 @@ class StudioProjectRepository:
         limit: int,
         cursor_ts: datetime | None = None,
         cursor_id: UUID | None = None,
+        artist_id: UUID | None = None,
+        release_kind: StudioReleaseKind | None = None,
     ) -> Sequence[ProjectListRow]:
         query = (
             select(StudioProjectProfile, LibraryProject.name, self._track_count())
@@ -654,10 +741,16 @@ class StudioProjectRepository:
             .where(
                 StudioProjectProfile.user_id == user_id,
                 StudioProjectProfile.product_id == product_id,
+                LibraryProject.user_id == user_id,
+                LibraryProject.product_id == product_id,
             )
         )
+        if artist_id is not None:
+            query = query.where(StudioProjectProfile.artist_id == artist_id)
+        if release_kind is not None:
+            query = query.where(StudioProjectProfile.release_kind == release_kind.value)
         result = await self._session.execute(
-            _keyset(
+            newest_first_page(
                 query,
                 StudioProjectProfile.created_at,
                 StudioProjectProfile.library_project_id,
@@ -667,6 +760,95 @@ class StudioProjectRepository:
             )
         )
         return [ProjectListRow(row[0], row[1], row[2]) for row in result.all()]
+
+    async def list_catalog_page(
+        self,
+        *,
+        user_id: UUID,
+        product_id: str,
+        limit: int,
+        cursor_ts: datetime | None = None,
+        cursor_id: UUID | None = None,
+        artist_id: UUID | None = None,
+        release_kind: StudioReleaseKind | None = None,
+    ) -> Sequence[tuple[ProjectListRow, str | None]]:
+        """List projects with artist names, preserving the REST ``ProjectListRow`` contract."""
+        query = (
+            select(
+                StudioProjectProfile,
+                LibraryProject.name,
+                self._track_count(),
+                StudioArtist.name,
+            )
+            .join(
+                LibraryProject,
+                and_(
+                    LibraryProject.id == StudioProjectProfile.library_project_id,
+                    LibraryProject.user_id == user_id,
+                    LibraryProject.product_id == product_id,
+                ),
+            )
+            .outerjoin(
+                StudioArtist,
+                and_(
+                    StudioArtist.id == StudioProjectProfile.artist_id,
+                    StudioArtist.user_id == user_id,
+                    StudioArtist.product_id == product_id,
+                ),
+            )
+            .where(
+                StudioProjectProfile.user_id == user_id,
+                StudioProjectProfile.product_id == product_id,
+            )
+        )
+        if artist_id is not None:
+            query = query.where(StudioProjectProfile.artist_id == artist_id)
+        if release_kind is not None:
+            query = query.where(StudioProjectProfile.release_kind == release_kind.value)
+        result = await self._session.execute(
+            newest_first_page(
+                query,
+                StudioProjectProfile.created_at,
+                StudioProjectProfile.library_project_id,
+                cursor_ts,
+                cursor_id,
+                limit,
+            )
+        )
+        return [(ProjectListRow(row[0], row[1], row[2]), row[3]) for row in result.all()]
+
+    async def count_by_artist(
+        self,
+        artist_ids: Collection[UUID],
+        *,
+        user_id: UUID,
+        product_id: str,
+    ) -> dict[UUID, int]:
+        """Count projects for artists with one owner-scoped query."""
+        if not artist_ids:
+            return {}
+        result = await self._session.execute(
+            select(StudioProjectProfile.artist_id, func.count())
+            .where(
+                StudioProjectProfile.artist_id.in_(list(artist_ids)),
+                StudioProjectProfile.user_id == user_id,
+                StudioProjectProfile.product_id == product_id,
+            )
+            .group_by(StudioProjectProfile.artist_id)
+        )
+        return {artist_id: int(count) for artist_id, count in result.all() if artist_id is not None}
+
+    async def count_for_owner(self, *, user_id: UUID, product_id: str) -> int:
+        """Count the caller's project profiles."""
+        result = await self._session.execute(
+            select(func.count())
+            .select_from(StudioProjectProfile)
+            .where(
+                StudioProjectProfile.user_id == user_id,
+                StudioProjectProfile.product_id == product_id,
+            )
+        )
+        return result.scalar_one()
 
     async def delete(self, library_project_id: UUID, *, user_id: UUID, product_id: str) -> bool:
         """Delete the profile (the caller verified, under the profile lock, there are no tracks)."""
@@ -798,9 +980,9 @@ class StudioTrackRepository:
         return result.scalar_one_or_none()
 
     async def list_for_project(
-        self, library_project_id: UUID, *, user_id: UUID, product_id: str
+        self, library_project_id: UUID, *, user_id: UUID, product_id: str, limit: int | None = None
     ) -> Sequence[StudioTrack]:
-        result = await self._session.execute(
+        query = (
             select(StudioTrack)
             .where(
                 StudioTrack.library_project_id == library_project_id,
@@ -810,7 +992,80 @@ class StudioTrackRepository:
             .order_by(StudioTrack.position)
             .execution_options(**_FRESH)
         )
+        if limit is not None:
+            query = query.limit(limit)
+        result = await self._session.execute(query)
         return result.scalars().all()
+
+    async def list_page_for_owner(
+        self,
+        *,
+        user_id: UUID,
+        product_id: str,
+        limit: int,
+        project_id: UUID | None = None,
+        artist_id: UUID | None = None,
+        query: str | None = None,
+        has_audio: bool | None = None,
+        cursor_ts: datetime | None = None,
+        cursor_id: UUID | None = None,
+    ) -> Sequence[tuple[StudioTrack, str, str | None, UUID | None]]:
+        """Newest-first owner-scoped track page with its project and artist names."""
+        statement = (
+            select(
+                StudioTrack, LibraryProject.name, StudioArtist.name, StudioProjectProfile.artist_id
+            )
+            .join(
+                StudioProjectProfile,
+                and_(
+                    StudioProjectProfile.library_project_id == StudioTrack.library_project_id,
+                    StudioProjectProfile.user_id == user_id,
+                    StudioProjectProfile.product_id == product_id,
+                ),
+            )
+            .join(
+                LibraryProject,
+                and_(
+                    LibraryProject.id == StudioTrack.library_project_id,
+                    LibraryProject.user_id == user_id,
+                    LibraryProject.product_id == product_id,
+                ),
+            )
+            .outerjoin(
+                StudioArtist,
+                and_(
+                    StudioArtist.id == StudioProjectProfile.artist_id,
+                    StudioArtist.user_id == user_id,
+                    StudioArtist.product_id == product_id,
+                ),
+            )
+            .where(StudioTrack.user_id == user_id, StudioTrack.product_id == product_id)
+        )
+        if project_id is not None:
+            statement = statement.where(StudioTrack.library_project_id == project_id)
+        if artist_id is not None:
+            statement = statement.where(StudioProjectProfile.artist_id == artist_id)
+        if query:
+            statement = statement.where(
+                StudioTrack.title.ilike(f"%{escape_like(query)}%", escape="\\")
+            )
+        if has_audio is not None:
+            statement = statement.where(
+                StudioTrack.current_audio_version_id.is_not(None)
+                if has_audio
+                else StudioTrack.current_audio_version_id.is_(None)
+            )
+        result = await self._session.execute(
+            newest_first_page(
+                statement,
+                StudioTrack.created_at,
+                StudioTrack.id,
+                cursor_ts,
+                cursor_id,
+                limit,
+            )
+        )
+        return [(row[0], row[1], row[2], row[3]) for row in result.all()]
 
     async def count_for_project(
         self, library_project_id: UUID, *, user_id: UUID, product_id: str
@@ -823,6 +1078,15 @@ class StudioTrackRepository:
                 StudioTrack.user_id == user_id,
                 StudioTrack.product_id == product_id,
             )
+        )
+        return result.scalar_one()
+
+    async def count_for_owner(self, *, user_id: UUID, product_id: str) -> int:
+        """Count the caller's tracks."""
+        result = await self._session.execute(
+            select(func.count())
+            .select_from(StudioTrack)
+            .where(StudioTrack.user_id == user_id, StudioTrack.product_id == product_id)
         )
         return result.scalar_one()
 
@@ -1082,7 +1346,7 @@ class StudioDocumentVersionRepository:
         if kind is not None:
             query = query.where(StudioDocumentVersion.kind == kind.value)
         result = await self._session.execute(
-            _keyset(
+            newest_first_page(
                 query,
                 StudioDocumentVersion.created_at,
                 StudioDocumentVersion.id,
@@ -1270,7 +1534,7 @@ class StudioRunRepository:
             StudioRun.product_id == product_id,
         )
         result = await self._session.execute(
-            _keyset(
+            newest_first_page(
                 query, StudioRun.created_at, StudioRun.id, cursor_ts, cursor_id, limit
             ).execution_options(**_FRESH)
         )

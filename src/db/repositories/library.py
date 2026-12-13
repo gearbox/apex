@@ -41,6 +41,7 @@ from src.core.enums import JobStatus, LibrarySort, MediaKind
 from src.core.library_limits import PINNED_EXPIRY
 from src.core.library_ref import AssetRef, LibraryAssetSource
 from src.core.uid import new_id
+from src.db.like import escape_like
 from src.db.models.library import LibraryAssetHold, LibraryAssetMetadata, LibraryAssetTag
 from src.db.models.storage import GenerationJob, GenerationOutput, UserImage
 
@@ -101,16 +102,6 @@ def _kind_prefix_pattern(kind: MediaKind) -> str:
     Never ``NOT LIKE 'video/%'`` for images: that listed audio (and any future kind) as images.
     """
     return f"{kind.value}/%"
-
-
-def _escape_like_term(term: str) -> str:
-    """Escape LIKE metacharacters so user search input is matched literally.
-
-    Order matters: the escape character itself must be escaped first, or a
-    literal backslash in the input would be mis-paired with the escaping of
-    ``%``/``_`` that follows.
-    """
-    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 class _UnsetUpdate:
@@ -236,7 +227,7 @@ class LibraryRepository:
             cursor_rank = _SOURCE_RANK[LibraryAssetSource(cursor_source_raw)]
 
         expiring_threshold = datetime.now(UTC) + _EXPIRING_SOON_WINDOW
-        search_term = _escape_like_term(query) if query else None
+        search_term = escape_like(query) if query else None
 
         include_upload = model is None and source in (None, LibraryAssetSource.UPLOAD)
         include_output = source in (None, LibraryAssetSource.OUTPUT)

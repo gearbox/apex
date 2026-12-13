@@ -1161,10 +1161,10 @@ async def _start_video_lifecycle_workers(
             redis_client_factory=get_operational_redis_client,
         )
         await poller.start()
-        started_event = provider_label + ".video_poller_in_process_started"
+        started_event = f"{provider_label}.video_poller_in_process_started"
         logger.info(started_event)
     else:
-        disabled_event = provider_label + ".video_poller_disabled"
+        disabled_event = f"{provider_label}.video_poller_disabled"
         logger.warning(
             disabled_event,
             hint=(
@@ -2601,7 +2601,7 @@ dependencies = {
     ),
     "mcp_consent_service": Provide(mcp_wiring.get_mcp_consent_service, sync_to_thread=False),
     "mcp_principal": Provide(mcp_wiring.get_mcp_principal, sync_to_thread=False),
-    "studio_catalog_service": Provide(mcp_wiring.get_studio_catalog_service, sync_to_thread=False),
+    "studio_catalog_service": Provide(mcp_wiring.get_studio_catalog_service),
     # Health
     "health_service": Provide(get_health_service, sync_to_thread=False),
     # GPU sessions

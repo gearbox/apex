@@ -109,6 +109,17 @@ class UserRepository:
         )
         return result.scalar_one_or_none()
 
+    async def get_active_user_for_product(self, user_id: UUID, *, product_id: str) -> User | None:
+        """Get an active account only when both its user id and product match."""
+        result = await self._session.execute(
+            select(User).where(
+                User.id == user_id,
+                User.product_id == product_id,
+                User.is_active == True,  # noqa: E712
+            )
+        )
+        return result.scalar_one_or_none()
+
     async def get_active_user_by_email(
         self,
         email: str,

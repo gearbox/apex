@@ -12,6 +12,7 @@ from annotated_types import Le
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
+from limits import parse as parse_rate_limit_rule
 from pydantic import BaseModel, BeforeValidator, Field, SecretStr, computed_field, model_validator
 from pydantic_core import PydanticUseDefault
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -2287,6 +2288,10 @@ class Settings(BaseSettings):
             "TRUSTED_IP_HEADER; server-side clients share platform egress IPs across users."
         ),
     )
+    rate_limit_mcp_tools: str = Field(
+        default="120/minute",
+        description="Per-grant rate limit for read-only MCP tool calls.",
+    )
 
     # -------------------------------------------------------------------------
     # Aisha Job Poller
@@ -2701,6 +2706,10 @@ class Settings(BaseSettings):
         The issuer and resource of the OAuth server come from ``API_PUBLIC_URL_{PRODUCT}``
         alone, so it must be there, exact, for every product that has the ``mcp`` feature.
         """
+        try:
+            parse_rate_limit_rule(self.rate_limit_mcp_tools)
+        except ValueError as exc:
+            raise ValueError("RATE_LIMIT_MCP_TOOLS must be a valid limits rate expression") from exc
         if self.mcp_allowed_origins:
             self.mcp_allowed_origins = normalize_allowed_origins(
                 self.mcp_allowed_origins, debug=self.debug

@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from litestar import Request  # noqa: TC002 - read by Litestar at runtime
 from litestar.exceptions import NotAuthorizedException
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession  # noqa: TC002 - read by Litestar at runtime
 
 from src.api.mcp.principal import PRINCIPAL_STATE_KEY, McpPrincipal
@@ -26,6 +27,16 @@ from src.api.services.token_revocation import (
 from src.core.config import Settings  # noqa: TC001 - read by Litestar at runtime
 from src.core.redis import get_operational_redis_client
 from src.db.repositories.mcp_oauth import McpOAuthRepository
+from src.db.repositories.studio import (
+    StudioArtistMemoryRepository,
+    StudioArtistRepository,
+    StudioProjectRepository,
+    StudioTrackRepository,
+)
+from src.db.repositories.studio_search import StudioSearchRepository
+from src.db.repositories.studio_suno import StudioSunoRepository
+from src.db.repositories.studio_track_audio import StudioTrackAudioRepository
+from src.db.repositories.user import UserRepository
 from src.oauth_server import AuthorizationServer, ServerPolicy
 
 if TYPE_CHECKING:
@@ -192,6 +203,16 @@ def get_mcp_principal(request: Request[Any, Any, Any]) -> McpPrincipal:
     return principal
 
 
-def get_studio_catalog_service(session: AsyncSession) -> StudioCatalogService:
-    """Provide the MCP tools' read side per request."""
-    return StudioCatalogService(session)
+async def get_studio_catalog_service(session: AsyncSession) -> StudioCatalogService:
+    """Provide the MCP read side after making the request transaction read-only."""
+    await session.execute(text("SET TRANSACTION READ ONLY"))
+    return StudioCatalogService(
+        users=UserRepository(session),
+        artists=StudioArtistRepository(session),
+        memories=StudioArtistMemoryRepository(session),
+        projects=StudioProjectRepository(session),
+        tracks=StudioTrackRepository(session),
+        track_audio=StudioTrackAudioRepository(session),
+        suno=StudioSunoRepository(session),
+        search=StudioSearchRepository(session),
+    )

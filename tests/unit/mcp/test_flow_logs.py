@@ -60,7 +60,7 @@ class _Verifier:
 
 class _Catalog(StudioCatalogService):
     def __init__(self) -> None:
-        super().__init__(AsyncMock(spec=AsyncSession))
+        pass
 
     async def account_summary(self, principal: Any) -> AccountSummary:
         return AccountSummary(
