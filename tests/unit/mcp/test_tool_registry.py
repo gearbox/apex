@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+from typing import Annotated, get_args, get_origin, get_type_hints
+
 import msgspec
+from litestar.params import ParameterKwarg
 from litestar_mcp.mcp.executor import require_internal_dispatch
 
 from src.api.mcp.guard import mcp_studio_guard, mcp_tool_rate_guard
 from src.api.mcp.tools import mcp_tool_handlers
 from src.api.schemas.mcp_catalog import ArtistPage, MemoryPage, ProjectPage, TrackPage
 from src.core.config import Settings
+
+_UUID_PATTERN = r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 
 
 def _settings(*, studio_enabled: bool) -> Settings:
@@ -59,3 +64,67 @@ def test_registry_only_keeps_get_account_when_studio_is_disabled() -> None:
     handlers = mcp_tool_handlers(_settings(studio_enabled=False))
 
     assert [handler.opt["mcp_tool"] for handler in handlers] == ["get_account"]
+
+
+def _annotation_metadata(annotation: object) -> list[object]:
+    if get_origin(annotation) is Annotated:
+        args = get_args(annotation)
+        return [*_annotation_metadata(args[0]), *args[1:]]
+    return [meta for arg in get_args(annotation) for meta in _annotation_metadata(arg)]
+
+
+def test_argument_bounds_use_msgspec_meta_only() -> None:
+    handlers = mcp_tool_handlers(_settings(studio_enabled=True))
+    expected: dict[str, dict[str, dict[str, object]]] = {
+        "list_artists": {
+            "cursor": {"max_length": 4096},
+            "limit": {"ge": 1, "le": 50},
+        },
+        "get_artist": {"artist_id": {"pattern": _UUID_PATTERN}},
+        "list_artist_memories": {
+            "artist_id": {"pattern": _UUID_PATTERN},
+            "search_query": {"min_length": 1, "max_length": 100},
+            "cursor": {"max_length": 4096},
+            "limit": {"ge": 1, "le": 50},
+        },
+        "list_projects": {
+            "artist_id": {"pattern": _UUID_PATTERN},
+            "cursor": {"max_length": 4096},
+            "limit": {"ge": 1, "le": 50},
+        },
+        "get_project": {"project_id": {"pattern": _UUID_PATTERN}},
+        "list_tracks": {
+            "project_id": {"pattern": _UUID_PATTERN},
+            "artist_id": {"pattern": _UUID_PATTERN},
+            "title_query": {"min_length": 1, "max_length": 100},
+            "cursor": {"max_length": 4096},
+            "limit": {"ge": 1, "le": 50},
+        },
+        "get_track": {
+            "track_id": {"pattern": _UUID_PATTERN},
+            "include": {"min_length": 1, "max_length": 5},
+        },
+        "search_studio": {
+            "search_query": {"min_length": 2, "max_length": 100},
+            "kinds": {"min_length": 1, "max_length": 5},
+            "limit": {"ge": 1, "le": 20},
+        },
+    }
+    bounds = ("ge", "le", "gt", "lt", "min_length", "max_length")
+
+    for handler in handlers:
+        tool_name = handler.opt["mcp_tool"]
+        hints = get_type_hints(handler.fn, include_extras=True)
+        for parameter_name, constraints in expected.get(tool_name, {}).items():
+            metadata = _annotation_metadata(hints[parameter_name])
+            assert any(
+                isinstance(item, msgspec.Meta)
+                and all(getattr(item, name) == value for name, value in constraints.items())
+                for item in metadata
+            ), f"{tool_name}.{parameter_name} must declare {constraints} with msgspec.Meta"
+        for name, annotation in hints.items():
+            for item in _annotation_metadata(annotation):
+                if isinstance(item, ParameterKwarg):
+                    assert not any(getattr(item, bound, None) is not None for bound in bounds), (
+                        f"{tool_name}.{name} must not declare bounds in Parameter"
+                    )

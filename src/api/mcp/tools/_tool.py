@@ -2,14 +2,27 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Annotated, Any
 from uuid import UUID
 
+import msgspec
 from litestar import get
 from litestar_mcp.mcp.executor import require_internal_dispatch
 
 from src.api.mcp.guard import mcp_studio_guard, mcp_tool_rate_guard
 from src.api.services.mcp.errors import BadToolRequest
+
+UUIDString = Annotated[
+    str,
+    msgspec.Meta(
+        pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    ),
+]
+PageCursor = Annotated[str, msgspec.Meta(max_length=4096)]
+PageLimit = Annotated[int, msgspec.Meta(ge=1, le=50)]
+ListQuery = Annotated[str, msgspec.Meta(min_length=1, max_length=100)]
+SearchQuery = Annotated[str, msgspec.Meta(min_length=2, max_length=100)]
+SearchLimit = Annotated[int, msgspec.Meta(ge=1, le=20)]
 
 if TYPE_CHECKING:
     from collections.abc import Callable

@@ -149,6 +149,8 @@ async def test_track_detail_returns_defaults_and_handles_missing_plan(
     principal = _principal(world)
     missing = await service.get_track(principal, no_plan)
     detail = await service.get_track(principal, with_plan)
+    with pytest.raises(BadToolRequest):
+        await service.get_track(principal, with_plan, include=[])
     assert missing.included == ["plan", "lyrics", "audio"]
     assert missing.plan is None and missing.lyrics is None and missing.audio is None
     assert detail.plan is not None

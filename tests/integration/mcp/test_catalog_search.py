@@ -100,6 +100,8 @@ async def test_search_kinds_snippets_current_lyrics_and_truncation(
 
     artist_only = await service.search_studio(principal, "CatalogNeedle", kinds=["artist"])
     assert {hit.kind for hit in artist_only.hits} == {"artist"}
+    with pytest.raises(BadToolRequest):
+        await service.search_studio(principal, "CatalogNeedle", kinds=[])
     old_lyrics = await service.search_studio(principal, "OldLyricsOnly", kinds=["lyrics"])
     assert old_lyrics.hits == []
     with pytest.raises(BadToolRequest):

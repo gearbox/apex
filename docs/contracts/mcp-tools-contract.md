@@ -15,8 +15,8 @@ All UUID arguments use UUID strings. Optional query arguments may be omitted. `n
 | `list_projects` | `artist_id?`, `release_kind?` (`single`, `ep`, `album`), `cursor?`, `limit=20` (1–50) | `items` of `{id, name, release_kind, artist_id, artist_name, track_count}`, plus page fields. Newest projects first. |
 | `get_project` | `project_id` | `id`, `name`, library `description`, Studio `concept`, `release_kind`, artist id and name, and up to 100 `tracks` in project position order (`id`, `title`, `position`, `has_audio`). `tracks_truncated` reports whether more exist. |
 | `list_tracks` | `project_id?`, `artist_id?`, `query?` (1–100 characters), `has_audio?`, `cursor?`, `limit=20` (1–50) | `items` of `{id, title, project_id, project_name, artist_id, artist_name, position, has_audio, created_at}`, plus page fields. Newest tracks first. All provided filters combine. |
-| `get_track` | `track_id`, `include?` (values `plan`, `lyrics`, `audio`, `suno`, `analysis`) | Track identity and requested sections. Default `include` is `plan`, `lyrics`, `audio`; `included` records the request. Missing current sections are `null`. |
-| `search_studio` | `query` (2–100 characters), `kinds?` (any of `artist`, `project`, `track`, `memory`, `lyrics`), `limit=5` (1–20 per kind) | `hits` grouped in fixed kind order and `truncated_kinds`. Each hit has `kind`, `id`, `title`, `snippet` (at most 160 characters), and related `artist_id`, `project_id`, and `track_id` when applicable. |
+| `get_track` | `track_id`, `include?` (1–5 values from `plan`, `lyrics`, `audio`, `suno`, `analysis`) | Track identity and requested sections. Omit `include` for the default `plan`, `lyrics`, and `audio`; duplicate values are de-duplicated. `included` records the selected sections. Missing current sections are `null`. |
+| `search_studio` | `query` (2–100 characters), `kinds?` (1–5 values from `artist`, `project`, `track`, `memory`, `lyrics`), `limit=5` (1–20 per kind) | `hits` grouped in fixed kind order and `truncated_kinds`. Each hit has `kind`, `id`, `title`, `snippet` (at most 160 characters), and related `artist_id`, `project_id`, and `track_id` when applicable. Omit `kinds` to search all five; duplicate values are de-duplicated. |
 
 ### Track sections
 
@@ -34,9 +34,11 @@ List tools use opaque base64url cursors containing a version, tool name, a 16-ch
 
 ### Search behavior
 
-Search is case-insensitive literal substring matching. It searches artist name/persona, project name/concept, track title, active memory title/body, and line text in the track's current lyrics version. Replaced lyrics versions are not searched. `kinds` defaults to all five kinds; an empty list returns no hits. `limit` applies separately to each selected kind, and each kind's results are newest first (`created_at DESC`, then id; lyrics use the track's creation time). Snippets are taken from the first matched field and collapse whitespace.
+Search is case-insensitive literal substring matching. It searches artist name/persona, project name/concept, track title, active memory title/body, and line text in the track's current lyrics version. Replaced lyrics versions are not searched. `kinds` accepts 1–5 values; omit it to search all five kinds, and duplicate values are de-duplicated. `include` accepts 1–5 values; omit it for the `plan`, `lyrics`, and `audio` default, and duplicate values are de-duplicated. Empty arrays are invalid. `limit` applies separately to each selected kind, and each kind's results are newest first (`created_at DESC`, then id; lyrics use the track's creation time). Snippets are taken from the first matched field and collapse whitespace.
 
 ## Errors
+
+Argument errors are rejected by the MCP layer before a tool runs. They are MCP `isError: true` results without `structuredContent`; their text contains `{"error":"Invalid tool arguments","errors":[{"path":"/arguments/limit","message":"Must be >= 1"}]}`. This covers missing required arguments, unknown arguments, wrong types, invalid enum or UUID values, and values outside declared bounds.
 
 Tool errors are MCP `isError: true` results without `structuredContent`. Their text is the standard Apex JSON error envelope:
 
@@ -46,9 +48,10 @@ Tool errors are MCP `isError: true` results without `structuredContent`. Their t
 
 | Code | Status | Meaning |
 |---|---:|---|
+| Argument validation | — | Rejected by the MCP layer before dispatch. Text is `{"error":"Invalid tool arguments","errors":[{"path":"...","message":"..."}]}`; it is not an Apex error envelope. |
 | `not_found` | 404 | The requested Studio record is missing or belongs to another user or product. |
 | `invalid_cursor` | 400 | Cursor is malformed, for another tool, or bound to different filters. |
-| `bad_request` | 400 | Tool argument validation failed. |
+| `bad_request` | 400 | A list query is empty after whitespace is stripped, or a defensive service-level argument check fails. |
 | `studio_unavailable` | 404 | The request's product does not have the Studio feature. |
 | `too_many_requests` | 429 | The OAuth grant exceeded `RATE_LIMIT_MCP_TOOLS`; `detail.retry_after` gives seconds until retry. |
 | `internal_error` | 500 | An unexpected server error occurred; exception text is never returned. |

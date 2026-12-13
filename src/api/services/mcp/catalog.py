@@ -491,6 +491,8 @@ class StudioCatalogService:
         include: Sequence[TrackInclude] | None = None,
     ) -> TrackDetail:
         """Read a track and the requested current plan, lyrics, audio, Suno, and analysis data."""
+        if include is not None and not include:
+            raise BadToolRequest(detail={"parameter": "include"})
         included = tuple(dict.fromkeys(DEFAULT_TRACK_INCLUDES if include is None else include))
         found = await self._tracks.get_with_current_versions(
             track_id, user_id=principal.user_id, product_id=principal.product_id
@@ -549,15 +551,15 @@ class StudioCatalogService:
             )
             if audio_result is not None:
                 audio_row, audio_count = audio_result
-            if "audio" in included and audio_row is not None:
-                audio_item = AudioVersionItem(
-                    version_number=audio_row.version_number,
-                    label=audio_row.label,
-                    origin=audio_row.origin,
-                    duration_ms=audio_row.duration_ms,
-                    created_at=audio_row.created_at,
-                    version_count=audio_count,
-                )
+        if "audio" in included and audio_row is not None:
+            audio_item = AudioVersionItem(
+                version_number=audio_row.version_number,
+                label=audio_row.label,
+                origin=audio_row.origin,
+                duration_ms=audio_row.duration_ms,
+                created_at=audio_row.created_at,
+                version_count=audio_count,
+            )
 
         suno_item = None
         if "suno" in included and isinstance(plan, PlanDocument):
@@ -676,6 +678,8 @@ class StudioCatalogService:
         limit: int | None = None,
     ) -> SearchResult:
         """Search current Studio records by case-insensitive literal substring."""
+        if kinds is not None and not kinds:
+            raise BadToolRequest(detail={"parameter": "kinds"})
         normalized_query = query.strip()
         if not 2 <= len(normalized_query) <= 100:
             raise BadToolRequest(detail={"parameter": "query"})
@@ -697,16 +701,16 @@ class StudioCatalogService:
             )
             if len(rows) > page_size:
                 truncated_kinds.append(kind)
-            for row in rows[:page_size]:
-                hits.append(
-                    SearchHit(
-                        kind=kind,
-                        id=row.id,
-                        title=row.title,
-                        snippet=snippet(row.matched_text, normalized_query),
-                        artist_id=row.artist_id,
-                        project_id=row.project_id,
-                        track_id=row.track_id,
-                    )
+            hits.extend(
+                SearchHit(
+                    kind=kind,
+                    id=row.id,
+                    title=row.title,
+                    snippet=snippet(row.matched_text, normalized_query),
+                    artist_id=row.artist_id,
+                    project_id=row.project_id,
+                    track_id=row.track_id,
                 )
+                for row in rows[:page_size]
+            )
         return SearchResult(hits=hits, truncated_kinds=truncated_kinds, limit=page_size)
