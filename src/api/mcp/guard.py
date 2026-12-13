@@ -14,11 +14,13 @@ import structlog
 from litestar.exceptions import NotAuthorizedException, PermissionDeniedException
 
 from src.api.mcp.principal import PRINCIPAL_STATE_KEY, McpPrincipal
+from src.api.middleware.rate_limit import hit_rate_limit, parse_rate_limit
 from src.api.security.mcp import (
     MCP_SCOPE_STUDIO_READ,
     MCP_VERIFIER_STATE_KEY,
     mcp_endpoints_for,
 )
+from src.api.services.mcp.errors import StudioUnavailable, ToolRateLimited
 
 if TYPE_CHECKING:
     from litestar.connection import ASGIConnection
@@ -79,3 +81,30 @@ async def mcp_bearer_guard(
         scopes=scopes,
     )
     cast("dict[str, Any]", connection.scope)[_OWNER_SCOPE_KEY] = context.subject
+
+
+async def mcp_tool_rate_guard(
+    connection: ASGIConnection[Any, Any, Any, Any], _handler: BaseRouteHandler
+) -> None:
+    """Limit catalog calls by the connected OAuth grant, independent of platform egress IP."""
+    principal: McpPrincipal | None = connection.state.get(PRINCIPAL_STATE_KEY)
+    if principal is None:
+        raise NotAuthorizedException()
+    settings = connection.app.state["settings"]
+    outcome = await hit_rate_limit(
+        f"rate_limit:mcp_tool:{principal.grant_id}",
+        parse_rate_limit(settings.rate_limit_mcp_tools),
+    )
+    if not outcome.allowed:
+        raise ToolRateLimited(detail={"retry_after": outcome.retry_after or 0})
+
+
+async def mcp_studio_guard(
+    connection: ASGIConnection[Any, Any, Any, Any], _handler: BaseRouteHandler
+) -> None:
+    """Refuse catalog tools when this request's product has no Studio feature."""
+    product_config = connection.state.get("product_config")
+    if product_config is None:
+        raise RuntimeError("Product scope missing — ProductMiddleware not applied")
+    if not product_config.has_feature("studio"):
+        raise StudioUnavailable()

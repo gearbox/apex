@@ -1,10 +1,20 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import TYPE_CHECKING, Final, assert_never
+from typing import TYPE_CHECKING, Final, Literal, assert_never
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+
+
+SearchKind = Literal["artist", "project", "track", "memory", "lyrics"]
+"""A supported Studio catalog search kind, shared by its service and repository."""
+
+ReleaseKindArg = Literal["single", "ep", "album"]
+"""A release kind accepted by the Studio catalog tools."""
+
+TrackInclude = Literal["plan", "lyrics", "audio", "suno", "analysis"]
+"""A section of a Studio track exposed by the catalog tools."""
 
 
 class Product(StrEnum):

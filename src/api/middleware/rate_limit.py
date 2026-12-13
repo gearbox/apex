@@ -9,10 +9,12 @@ network round-trips and must not block the event loop.
 from __future__ import annotations
 
 import time
+from dataclasses import dataclass
+from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
 import structlog
-from limits import parse
+from limits import RateLimitItem, parse
 from limits.aio.storage import MemoryStorage, RedisStorage, Storage
 from limits.aio.strategies import MovingWindowRateLimiter
 from litestar import Request, Response
@@ -160,6 +162,59 @@ def get_real_ip(request: Request[Any, Any, Any], settings: Settings) -> str:
     return request.client.host if request.client else "127.0.0.1"
 
 
+@dataclass(frozen=True, slots=True)
+class RateLimitOutcome:
+    """The moving-window decision and response headers for one rate-limit hit."""
+
+    allowed: bool
+    retry_after: int | None
+    limit: int | None
+    remaining: int | None
+    reset_time: int | None
+
+
+async def hit_rate_limit(
+    key: str, limit: RateLimitItem, *, route: str = "mcp_tool"
+) -> RateLimitOutcome:
+    """Increment one shared Redis rate-limit key, failing open on storage outages.
+
+    Args:
+        key: Stable key shared by all callers of this limit.
+        limit: Parsed limits library rule.
+        route: Safe route label for the existing storage warning.
+    """
+    limiter = MovingWindowRateLimiter(get_rate_limiter_storage())
+    try:
+        allowed = await limiter.hit(limit, key)
+        stats = await limiter.get_window_stats(limit, key)
+    except (RedisError, OSError) as exc:
+        logger.warning(
+            "rate_limit.storage_error",
+            route=route,
+            error=str(exc),
+            error_type=type(exc).__name__,
+        )
+        return RateLimitOutcome(
+            allowed=True, retry_after=None, limit=None, remaining=None, reset_time=None
+        )
+
+    reset_time = int(stats.reset_time)
+    retry_after = max(0, reset_time - int(time.time())) if not allowed else None
+    return RateLimitOutcome(
+        allowed=allowed,
+        retry_after=retry_after,
+        limit=limit.amount,
+        remaining=max(0, stats.remaining),
+        reset_time=reset_time,
+    )
+
+
+@lru_cache(maxsize=32)
+def parse_rate_limit(limit: str) -> RateLimitItem:
+    """Parse a settings limit once for each configured string."""
+    return parse(limit)
+
+
 def build_rate_limit_config(settings: Settings) -> dict[str, str]:
     """Build the route configuration mapping for the middleware.
 
@@ -234,8 +289,6 @@ class RateLimitMiddleware(MiddlewareProtocol):
             # Route not rate limited, pass through
             return await self.app(scope, receive, send)
 
-        storage = get_rate_limiter_storage()
-        limiter = MovingWindowRateLimiter(storage)
         # Resolved fresh per request (not captured at middleware construction,
         # which happens once at app-creation time) so trust-mode config is
         # never stale relative to the currently active Settings.
@@ -252,25 +305,18 @@ class RateLimitMiddleware(MiddlewareProtocol):
         # catch — a `limits` programming error or a bad limit string must
         # still surface, so only the two storage calls are wrapped, not the
         # rest of the request.
-        try:
-            # hit() atomically increments and returns False when limit is exceeded
-            allowed = await limiter.hit(limit_item, key)
-            stats = await limiter.get_window_stats(limit_item, key)
-        except (RedisError, OSError) as exc:
-            logger.warning(
-                "rate_limit.storage_error",
-                route=route_key,
-                error=str(exc),
-                error_type=type(exc).__name__,
-            )
+        outcome = await hit_rate_limit(key, limit_item, route=route_key)
+        if outcome.limit is None:
             return await self.app(scope, receive, send)
 
-        limit = limit_item.amount
-        remaining = max(0, stats.remaining)
-        reset_time = int(stats.reset_time)
+        limit = outcome.limit
+        remaining = outcome.remaining
+        reset_time = outcome.reset_time
+        if remaining is None or reset_time is None:
+            return await self.app(scope, receive, send)
 
-        if not allowed:
-            retry_after = max(0, reset_time - int(time.time()))
+        if not outcome.allowed:
+            retry_after = outcome.retry_after or 0
 
             logger.warning("rate_limit.exceeded", ip=ip, route=route_key)
 

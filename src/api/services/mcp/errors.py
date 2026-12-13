@@ -4,7 +4,16 @@ from __future__ import annotations
 
 from typing import ClassVar
 
-__all__ = ["McpConnectError", "McpConnectionNotFound", "McpRequestNotFound"]
+__all__ = [
+    "BadToolRequest",
+    "InvalidToolCursor",
+    "McpConnectError",
+    "McpConnectionNotFound",
+    "McpRequestNotFound",
+    "McpToolError",
+    "StudioUnavailable",
+    "ToolRateLimited",
+]
 
 
 class McpConnectError(Exception):
@@ -32,3 +41,47 @@ class McpConnectionNotFound(McpConnectError):
     code = "mcp_connection_not_found"
     status_code = 404
     message = "Connected app not found."
+
+
+class McpToolError(Exception):
+    """A safe, stable error returned by an MCP catalog tool."""
+
+    code = "mcp_tool_error"
+    status_code = 400
+    message = "The tool request could not be completed."
+
+    def __init__(self, *, detail: dict[str, object] | None = None) -> None:
+        super().__init__(self.code)
+        self.detail = detail
+
+
+class BadToolRequest(McpToolError):
+    """A well-formed tool call whose semantic argument is outside the contract."""
+
+    code = "bad_request"
+    status_code = 400
+    message = "The tool arguments are invalid."
+
+
+class InvalidToolCursor(McpToolError):
+    """A cursor is malformed or bound to another tool or filter set."""
+
+    code = "invalid_cursor"
+    status_code = 400
+    message = "The page cursor is invalid for this request."
+
+
+class StudioUnavailable(McpToolError):
+    """The current product does not provide Studio catalog tools."""
+
+    code = "studio_unavailable"
+    status_code = 404
+    message = "Studio is not available for this product."
+
+
+class ToolRateLimited(McpToolError):
+    """The connected grant exceeded its MCP tool-call budget."""
+
+    code = "too_many_requests"
+    status_code = 429
+    message = "Too many tool calls. Try again shortly."

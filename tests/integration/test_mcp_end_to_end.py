@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import json
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -24,24 +25,31 @@ from limits.aio.storage import MemoryStorage
 from litestar.di import Provide
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
+from mcp.types import ContentBlock, TextContent
+from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
+from structlog.testing import capture_logs
 
 from src.api.dependencies.common import dependencies
 from src.api.dependencies.mcp import McpTokenVerifier
-from src.api.schemas.studio import ArtistCreate
+from src.api.middleware import rate_limit
+from src.api.schemas.studio import ArtistCreate, MemoryCreate, ProjectProfilePut
 from src.api.security.jwt import JWTConfig, JWTService
 from src.api.security.mcp import MCP_VERIFIER_STATE_KEY
+from src.api.services.mcp.catalog import StudioCatalogService
 from src.api.services.token_revocation import TokenRevocationService
 from src.core.config import Settings
-from src.core.enums import Product
+from src.core.enums import Product, StudioReleaseKind
 from src.core.product_registry import PRODUCT_REGISTRY, SYNTHARA_CONFIG, VEX_CONFIG
 from src.db.models.user import User
 from src.db.repositories.user import UserRepository
+from src.studio.services.memory import MemoryService
 from tests.integration.pg_locks import wait_for_row_lock_waiter
 from tests.legal_support import make_legal_registry
 from tests.mcp_support import ISSUER, RESOURCE, FakeStoreRedis, no_revocation
 from tests.oauth_server_fakes import CHALLENGE, CLAUDE_CALLBACK, VERIFIER
 from tests.revocation_support import FakeRedis
+from tests.studio_support import make_lyrics, make_plan
 from tests.studio_world import StudioWorld
 
 if TYPE_CHECKING:
@@ -53,6 +61,12 @@ STATE: Final = "client-state-91"
 PRM_URL: Final = f"{ISSUER}/.well-known/oauth-protected-resource/mcp"
 CHALLENGE_HEADER: Final = f'Bearer resource_metadata="{PRM_URL}", scope="studio:read"'
 _JWT_SECRET: Final = "integration-mcp-secret-key-32-bytes-long"
+
+
+def _text_content(content: ContentBlock) -> str:
+    if not isinstance(content, TextContent):
+        raise TypeError(f"Expected text content, got {type(content).__name__}")
+    return content.text
 
 
 @dataclass
@@ -321,10 +335,11 @@ async def test_a_client_connects_and_calls_get_account(
     ):
         assert client.protocol_version == "2026-07-28"
         listed = await client.list_tools()
-        (tool,) = listed.tools
+        tools_by_name = {tool.name: tool for tool in listed.tools}
         result = await client.call_tool("get_account", {})
 
-    assert tool.name == "get_account"
+    assert list(tools_by_name) == ["get_account"]
+    tool = tools_by_name["get_account"]
     assert tool.annotations is not None
     assert tool.annotations.read_only_hint is True
     assert tool.output_schema is not None
@@ -341,14 +356,450 @@ async def test_a_client_connects_and_calls_get_account(
     }
 
 
-async def test_the_tool_route_cannot_be_called_over_http(
+async def test_the_catalog_is_listed(
     build_apex: Callable[..., Apex], synthara_user: User, db_session: AsyncSession
 ) -> None:
     await db_session.commit()
-    apex = build_apex()
+    apex = build_apex(studio_enabled=True)
+    async with apex.http() as http:
+        _, tokens = await _connect(apex, http, synthara_user)
+
+    async with (
+        httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=apex.app),
+            base_url=ISSUER,
+            headers={"Authorization": f"Bearer {tokens['access_token']}"},
+        ) as transport,
+        Client(streamable_http_client(RESOURCE, http_client=transport)) as client,
+    ):
+        listed = await client.list_tools()
+
+    tools_by_name = {tool.name: tool for tool in listed.tools}
+    assert set(tools_by_name) == {
+        "get_account",
+        "list_artists",
+        "get_artist",
+        "list_artist_memories",
+        "list_projects",
+        "get_project",
+        "list_tracks",
+        "get_track",
+        "search_studio",
+    }
+    for tool in tools_by_name.values():
+        assert tool.annotations is not None and tool.annotations.read_only_hint is True
+        assert tool.output_schema is not None
+    track_output_schema = tools_by_name["get_track"].output_schema
+    assert track_output_schema is not None
+    schema_defs = track_output_schema["$defs"]
+    analysis_properties = schema_defs["AnalysisSection"]["properties"]
+    analysis_section_schema = analysis_properties["sections"]["items"]
+    if "$ref" in analysis_section_schema:
+        section_schema_name = analysis_section_schema["$ref"].rsplit("/", 1)[-1]
+        analysis_section_schema = schema_defs[section_schema_name]
+    assert {"start_ms", "end_ms", "label"} <= set(analysis_section_schema["properties"])
+    artists_schema = tools_by_name["list_artists"].input_schema["properties"]
+    assert (artists_schema["limit"]["minimum"], artists_schema["limit"]["maximum"]) == (1, 50)
+    memory_schema = tools_by_name["list_artist_memories"].input_schema["properties"]
+    assert "query" in memory_schema, memory_schema
+    memory_query_schema = next(
+        branch for branch in memory_schema["query"]["anyOf"] if branch.get("type") == "string"
+    )
+    assert (memory_query_schema["minLength"], memory_query_schema["maxLength"]) == (1, 100)
+    track_list_schema = tools_by_name["list_tracks"].input_schema["properties"]
+    track_query_schema = next(
+        branch for branch in track_list_schema["query"]["anyOf"] if branch.get("type") == "string"
+    )
+    assert (track_query_schema["minLength"], track_query_schema["maxLength"]) == (1, 100)
+    search_schema = tools_by_name["search_studio"].input_schema["properties"]
+    assert (search_schema["query"]["minLength"], search_schema["query"]["maxLength"]) == (2, 100)
+    search_kinds_schema = (
+        search_schema["kinds"].get("items") or search_schema["kinds"]["anyOf"][0]["items"]
+    )
+    assert search_kinds_schema["enum"] == [
+        "artist",
+        "project",
+        "track",
+        "memory",
+        "lyrics",
+    ]
+    search_kinds_array_schema = next(
+        branch for branch in search_schema["kinds"]["anyOf"] if branch.get("type") == "array"
+    )
+    assert (
+        search_kinds_array_schema["minLength"],
+        search_kinds_array_schema["maxLength"],
+    ) == (1, 5)
+    assert (search_schema["limit"]["minimum"], search_schema["limit"]["maximum"]) == (1, 20)
+    project_schema = tools_by_name["list_projects"].input_schema["properties"]
+    release_kind_schema = (
+        project_schema["release_kind"].get("enum")
+        or project_schema["release_kind"]["anyOf"][0]["enum"]
+    )
+    assert release_kind_schema == ["single", "ep", "album"]
+    track_schema = tools_by_name["get_track"].input_schema["properties"]
+    include_schema = (
+        track_schema["include"].get("items") or track_schema["include"]["anyOf"][0]["items"]
+    )
+    assert include_schema["enum"] == [
+        "plan",
+        "lyrics",
+        "audio",
+        "suno",
+        "analysis",
+    ]
+    include_array_schema = next(
+        branch for branch in track_schema["include"]["anyOf"] if branch.get("type") == "array"
+    )
+    assert (include_array_schema["minLength"], include_array_schema["maxLength"]) == (1, 5)
+
+
+async def test_without_studio_only_get_account_is_listed(
+    build_apex: Callable[..., Apex], synthara_user: User, db_session: AsyncSession
+) -> None:
+    await db_session.commit()
+    apex = build_apex(studio_enabled=False)
+    async with apex.http() as http:
+        _, tokens = await _connect(apex, http, synthara_user)
+
+    async with (
+        httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=apex.app),
+            base_url=ISSUER,
+            headers={"Authorization": f"Bearer {tokens['access_token']}"},
+        ) as transport,
+        Client(streamable_http_client(RESOURCE, http_client=transport)) as client,
+    ):
+        listed = await client.list_tools()
+
+    assert [tool.name for tool in listed.tools] == ["get_account"]
+
+
+async def test_a_client_reads_the_whole_catalog(
+    build_apex: Callable[..., Apex],
+    db_session: AsyncSession,
+    synthara_user: User,
+    make_library_project: Any,
+) -> None:
+    library_project = await make_library_project(
+        user=synthara_user, product_id=synthara_user.product_id
+    )
+    world = StudioWorld(
+        session=db_session,
+        user=synthara_user,
+        library_project=library_project,
+        product_id=synthara_user.product_id,
+    )
+    first_artist = await world.artists.create(
+        synthara_user.id,
+        synthara_user.product_id,
+        ArtistCreate(name="CatalogNeedle", persona="night singer"),
+    )
+    second_artist = await world.artists.create(
+        synthara_user.id,
+        synthara_user.product_id,
+        ArtistCreate(name="CatalogNeedle Guest"),
+    )
+    await world.enable(artist_id=first_artist.id)
+    await world.projects.upsert_profile(
+        library_project.id,
+        synthara_user.id,
+        synthara_user.product_id,
+        ProjectProfilePut(
+            release_kind=StudioReleaseKind.SINGLE,
+            artist_id=first_artist.id,
+            concept="CatalogNeedle project concept",
+        ),
+    )
+    track_id = await world.new_track("CatalogNeedle song")
+    plan_document = make_plan(title="CatalogNeedle song", idea="private plan idea")
+    plan, _ = await world.plan(track_id, plan_document)
+    await world.lyrics(
+        track_id,
+        make_lyrics((plan_document.sections[0].id, ["CatalogNeedle lyric"])),
+        plan.version.id,
+    )
+    memory = await MemoryService(db_session).create(
+        first_artist.id,
+        synthara_user.id,
+        synthara_user.product_id,
+        MemoryCreate(title="CatalogNeedle memory", body="a quiet night"),
+    )
+    assert memory.status == "active"
+    await db_session.commit()
+
+    apex = build_apex(studio_enabled=True)
+    async with apex.http() as http:
+        _, tokens = await _connect(apex, http, synthara_user)
+
+    async with (
+        httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=apex.app),
+            base_url=ISSUER,
+            headers={"Authorization": f"Bearer {tokens['access_token']}"},
+        ) as transport,
+        Client(streamable_http_client(RESOURCE, http_client=transport)) as client,
+    ):
+        artist_page = await client.call_tool("list_artists", {"limit": 1})
+        assert artist_page.structured_content is not None
+        first_page = artist_page.structured_content
+        assert first_page["has_more"] is True
+        next_page = await client.call_tool(
+            "list_artists", {"limit": 1, "cursor": first_page["next_cursor"]}
+        )
+        assert next_page.structured_content is not None
+        artist = await client.call_tool("get_artist", {"artist_id": str(first_artist.id)})
+        memories = await client.call_tool(
+            "list_artist_memories", {"artist_id": str(first_artist.id), "query": "CatalogNeedle"}
+        )
+        projects = await client.call_tool("list_projects", {"artist_id": str(first_artist.id)})
+        project = await client.call_tool("get_project", {"project_id": str(library_project.id)})
+        tracks = await client.call_tool("list_tracks", {"project_id": str(library_project.id)})
+        track = await client.call_tool(
+            "get_track", {"track_id": str(track_id), "include": ["plan", "lyrics"]}
+        )
+        track_default = await client.call_tool("get_track", {"track_id": str(track_id)})
+        track_lyrics = await client.call_tool(
+            "get_track", {"track_id": str(track_id), "include": ["lyrics", "lyrics"]}
+        )
+        search = await client.call_tool(
+            "search_studio", {"query": "CatalogNeedle", "kinds": ["artist", "memory"]}
+        )
+        search_all = await client.call_tool("search_studio", {"query": "CatalogNeedle"})
+        search_duplicate_kinds = await client.call_tool(
+            "search_studio",
+            {"query": "CatalogNeedle Guest", "kinds": ["artist", "artist"]},
+        )
+        account = await client.call_tool("get_account", {})
+
+    results = {
+        "artist_page": artist_page,
+        "next_page": next_page,
+        "artist": artist,
+        "memories": memories,
+        "projects": projects,
+        "project": project,
+        "tracks": tracks,
+        "track": track,
+        "track_default": track_default,
+        "track_lyrics": track_lyrics,
+        "search": search,
+        "search_all": search_all,
+        "search_duplicate_kinds": search_duplicate_kinds,
+        "account": account,
+    }
+    assert not any(result.is_error for result in results.values()), {
+        name: _text_content(result.content[0])
+        for name, result in results.items()
+        if result.is_error
+    }
+    assert {item["id"] for item in first_page["items"] + next_page.structured_content["items"]} == {
+        str(first_artist.id),
+        str(second_artist.id),
+    }
+    assert artist.structured_content["persona"] == "night singer"
+    assert memories.structured_content["items"][0]["title"] == "CatalogNeedle memory"
+    assert projects.structured_content["items"][0]["name"] == library_project.name
+    assert project.structured_content["tracks"][0]["id"] == str(track_id)
+    assert tracks.structured_content["items"][0]["id"] == str(track_id)
+    assert track.structured_content["plan"]["content"]["idea"] == "private plan idea"
+    assert track.structured_content["included"] == ["plan", "lyrics"]
+    assert track_default.structured_content["included"] == ["plan", "lyrics", "audio"]
+    assert track_lyrics.structured_content["included"] == ["lyrics"]
+    assert track_lyrics.structured_content["lyrics"] is not None
+    assert track_lyrics.structured_content["plan"] is None
+    assert track_lyrics.structured_content["audio"] is None
+    assert search.structured_content["hits"]
+    assert {hit["kind"] for hit in search_all.structured_content["hits"]} == {
+        "artist",
+        "project",
+        "track",
+        "memory",
+        "lyrics",
+    }
+    assert [hit["kind"] for hit in search_duplicate_kinds.structured_content["hits"]] == ["artist"]
+    assert account.structured_content["product_id"] == "synthara"
+
+
+async def test_empty_arrays_are_refused_before_dispatch(
+    build_apex: Callable[..., Apex],
+    db_session: AsyncSession,
+    synthara_user: User,
+    make_library_project: Any,
+) -> None:
+    library_project = await make_library_project(
+        user=synthara_user, product_id=synthara_user.product_id
+    )
+    world = StudioWorld(
+        session=db_session,
+        user=synthara_user,
+        library_project=library_project,
+        product_id=synthara_user.product_id,
+    )
+    await world.enable()
+    track_id = await world.new_track("Empty array validation")
+    await db_session.commit()
+    apex = build_apex(studio_enabled=True)
+
+    async with _connected_client(apex, synthara_user) as client:
+        search = await client.call_tool("search_studio", {"query": "validation", "kinds": []})
+        track = await client.call_tool("get_track", {"track_id": str(track_id), "include": []})
+
+    for result, path in ((search, "/arguments/kinds"), (track, "/arguments/include")):
+        assert result.is_error is True
+        assert result.structured_content is None
+        error = json.loads(_text_content(result.content[0]))
+        assert error["error"] == "Invalid tool arguments"
+        assert any(item["path"] == path for item in error["errors"]), error
+
+
+async def test_list_arguments_reach_the_tool(
+    build_apex: Callable[..., Apex],
+    db_session: AsyncSession,
+    synthara_user: User,
+    make_library_project: Any,
+) -> None:
+    library_project = await make_library_project(
+        user=synthara_user, product_id=synthara_user.product_id
+    )
+    world = StudioWorld(
+        session=db_session,
+        user=synthara_user,
+        library_project=library_project,
+        product_id=synthara_user.product_id,
+    )
+    artist = await world.artists.create(
+        synthara_user.id,
+        synthara_user.product_id,
+        ArtistCreate(name="BoundaryNeedle artist"),
+    )
+    await world.enable(artist_id=artist.id)
+    await world.projects.upsert_profile(
+        library_project.id,
+        synthara_user.id,
+        synthara_user.product_id,
+        ProjectProfilePut(
+            release_kind=StudioReleaseKind.SINGLE,
+            artist_id=artist.id,
+            concept="BoundaryNeedle project",
+        ),
+    )
+    track_id = await world.new_track("BoundaryNeedle track")
+    plan_document = make_plan(title="BoundaryNeedle plan")
+    plan, _ = await world.plan(track_id, plan_document)
+    await world.lyrics(
+        track_id,
+        make_lyrics((plan_document.sections[0].id, ["BoundaryNeedle lyric"])),
+        plan.version.id,
+    )
+    await MemoryService(db_session).create(
+        artist.id,
+        synthara_user.id,
+        synthara_user.product_id,
+        MemoryCreate(title="BoundaryNeedle memory", body="A remembered phrase."),
+    )
+    await db_session.commit()
+    apex = build_apex(studio_enabled=True)
+
+    async with _connected_client(apex, synthara_user) as client:
+        all_kinds = await client.call_tool("search_studio", {"query": "BoundaryNeedle"})
+        default_sections = await client.call_tool("get_track", {"track_id": str(track_id)})
+        lyrics_only = await client.call_tool(
+            "get_track", {"track_id": str(track_id), "include": ["lyrics"]}
+        )
+        duplicate_sections = await client.call_tool(
+            "get_track", {"track_id": str(track_id), "include": ["lyrics", "lyrics"]}
+        )
+        duplicate_kinds = await client.call_tool(
+            "search_studio", {"query": "BoundaryNeedle", "kinds": ["artist", "artist"]}
+        )
+
+    for result in (all_kinds, default_sections, lyrics_only, duplicate_sections, duplicate_kinds):
+        assert not result.is_error, result.content
+    assert {hit["kind"] for hit in all_kinds.structured_content["hits"]} == {
+        "artist",
+        "project",
+        "track",
+        "memory",
+        "lyrics",
+    }
+    assert default_sections.structured_content["included"] == ["plan", "lyrics", "audio"]
+    assert lyrics_only.structured_content["included"] == ["lyrics"]
+    assert duplicate_sections.structured_content["included"] == ["lyrics"]
+    assert [hit["kind"] for hit in duplicate_kinds.structured_content["hits"]] == ["artist"]
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "arguments", "path"),
+    [
+        ("list_artists", {"limit": 0}, "/arguments/limit"),
+        ("list_artists", {"limit": 51}, "/arguments/limit"),
+        ("list_artists", {"limit": "many"}, "/arguments/limit"),
+        ("search_studio", {"query": "x"}, "/arguments/query"),
+        ("list_artists", {"cursor": "x" * 4097}, "/arguments/cursor"),
+        ("get_artist", {"artist_id": "not-a-uuid"}, "/arguments/artist_id"),
+        ("get_artist", {}, "/arguments/artist_id"),
+        ("list_projects", {"release_kind": "compilation"}, "/arguments/release_kind"),
+        ("list_artists", {"nope": 1}, "/arguments"),
+    ],
+)
+async def test_argument_errors_have_one_shape(
+    build_apex: Callable[..., Apex],
+    db_session: AsyncSession,
+    synthara_user: User,
+    tool_name: str,
+    arguments: dict[str, Any],
+    path: str,
+) -> None:
+    await db_session.commit()
+    apex = build_apex(studio_enabled=True)
+
+    async with _connected_client(apex, synthara_user) as client:
+        result = await client.call_tool(tool_name, arguments)
+
+    assert result.is_error is True
+    assert result.structured_content is None
+    text = _text_content(result.content[0])
+    error = json.loads(text)
+    assert error["error"] == "Invalid tool arguments"
+    assert any(item["path"] == path for item in error["errors"]), error
+    assert "/_mcp/" not in text
+
+
+async def test_blank_list_query_is_a_tool_error(
+    build_apex: Callable[..., Apex], db_session: AsyncSession, synthara_user: User
+) -> None:
+    await db_session.commit()
+    apex = build_apex(studio_enabled=True)
+
+    async with _connected_client(apex, synthara_user) as client:
+        result = await client.call_tool("list_tracks", {"query": "   "})
+
+    _assert_tool_error_envelope(result, "bad_request")
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/_mcp/account",
+        "/_mcp/list_artists",
+        "/_mcp/get_artist",
+        "/_mcp/list_artist_memories",
+        "/_mcp/list_projects",
+        "/_mcp/get_project",
+        "/_mcp/list_tracks",
+        "/_mcp/get_track",
+        "/_mcp/search_studio",
+    ],
+)
+async def test_the_tool_route_cannot_be_called_over_http(
+    build_apex: Callable[..., Apex], synthara_user: User, db_session: AsyncSession, path: str
+) -> None:
+    await db_session.commit()
+    apex = build_apex(studio_enabled=True)
 
     async with apex.http() as http:
-        response = await http.get("/_mcp/account", headers=apex.signed_in(synthara_user))
+        response = await http.get(path, headers=apex.signed_in(synthara_user))
 
     assert response.status_code == 403, response.text
 
@@ -833,3 +1284,132 @@ async def test_nothing_of_mcp_exists_where_it_is_not_served(
         }
 
     assert answers == dict.fromkeys(answers, 404)
+
+
+@asynccontextmanager
+async def _mcp_client_for_token(apex: Apex, token: str) -> AsyncIterator[Client]:
+    async with (
+        httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=apex.app),
+            base_url=ISSUER,
+            headers={"Authorization": f"Bearer {token}"},
+        ) as transport,
+        Client(streamable_http_client(RESOURCE, http_client=transport)) as client,
+    ):
+        yield client
+
+
+@asynccontextmanager
+async def _connected_client(apex: Apex, user: User) -> AsyncIterator[Client]:
+    """Open an SDK MCP client after completing this user's OAuth grant."""
+    async with apex.http() as http:
+        _, tokens = await _connect(apex, http, user)
+    async with _mcp_client_for_token(apex, tokens["access_token"]) as client:
+        yield client
+
+
+def _assert_tool_error_envelope(result: Any, code: str) -> dict[str, Any]:
+    assert result.is_error is True
+    assert result.structured_content is None
+    envelope = json.loads(result.content[0].text)
+    assert envelope["error"] == code, envelope
+    assert isinstance(envelope["message"], str)
+    assert isinstance(envelope["status_code"], int)
+    return envelope
+
+
+async def test_sdk_tool_errors_use_the_standard_envelope(
+    build_apex: Callable[..., Apex],
+    synthara_user: User,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await db_session.commit()
+    apex = build_apex(studio_enabled=True, rate_limit_mcp_tools="100/minute")
+    async with apex.http() as http:
+        _, tokens = await _connect(apex, http, synthara_user)
+
+    with capture_logs() as error_logs:
+        async with _mcp_client_for_token(apex, tokens["access_token"]) as client:
+            missing = await client.call_tool("get_artist", {"artist_id": str(uuid4())})
+            invalid_cursor = await client.call_tool("list_tracks", {"cursor": "garbage"})
+            blank_query = await client.call_tool("list_tracks", {"query": "   "})
+    _assert_tool_error_envelope(missing, "not_found")
+    _assert_tool_error_envelope(invalid_cursor, "invalid_cursor")
+    _assert_tool_error_envelope(blank_query, "bad_request")
+    completions = [event for event in error_logs if event["event"] == "mcp.tool.completed"]
+    assert len(completions) == 3
+    assert any(
+        event["tool"] == "get_artist"
+        and event["outcome"] == "error"
+        and event["error"] == "not_found"
+        for event in completions
+    )
+
+    async def secret_failure(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("secret-xyz")
+
+    monkeypatch.setattr(StudioCatalogService, "get_artist", secret_failure)
+    async with _mcp_client_for_token(apex, tokens["access_token"]) as client:
+        internal = await client.call_tool("get_artist", {"artist_id": str(uuid4())})
+    assert "secret-xyz" not in _text_content(internal.content[0])
+    _assert_tool_error_envelope(internal, "internal_error")
+
+    unavailable_config = replace(SYNTHARA_CONFIG, features=SYNTHARA_CONFIG.features - {"studio"})
+    monkeypatch.setattr(
+        "src.api.middleware.product.resolve_product_by_domain",
+        lambda _hostname: unavailable_config,
+    )
+    async with _mcp_client_for_token(apex, tokens["access_token"]) as client:
+        unavailable = await client.call_tool("list_artists", {})
+    _assert_tool_error_envelope(unavailable, "studio_unavailable")
+
+
+async def test_rate_limit_is_per_grant_and_returns_retry_after(
+    build_apex: Callable[..., Apex],
+    synthara_user: User,
+    db_session: AsyncSession,
+) -> None:
+    await db_session.commit()
+    apex = build_apex(studio_enabled=True, rate_limit_mcp_tools="2/minute")
+    async with apex.http() as http:
+        _, first_tokens = await _connect(apex, http, synthara_user)
+
+    async with _mcp_client_for_token(apex, first_tokens["access_token"]) as client:
+        assert not (await client.call_tool("get_account", {})).is_error
+        assert not (await client.call_tool("get_account", {})).is_error
+        limited = await client.call_tool("get_account", {})
+    envelope = _assert_tool_error_envelope(limited, "too_many_requests")
+    assert isinstance(envelope["detail"]["retry_after"], int)
+
+    async with apex.http() as http:
+        _, second_tokens = await _connect(apex, http, synthara_user)
+    async with _mcp_client_for_token(apex, second_tokens["access_token"]) as client:
+        assert not (await client.call_tool("get_account", {})).is_error
+
+
+async def test_rate_limit_storage_failure_fails_open_through_the_tool(
+    build_apex: Callable[..., Apex],
+    synthara_user: User,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class BrokenLimiter:
+        def __init__(self, _storage: object) -> None:
+            pass
+
+        async def hit(self, *_args: Any) -> bool:
+            raise RedisError("test storage failure")
+
+    monkeypatch.setattr(rate_limit, "MovingWindowRateLimiter", BrokenLimiter)
+    await db_session.commit()
+    apex = build_apex(studio_enabled=True)
+    async with apex.http() as http:
+        _, tokens = await _connect(apex, http, synthara_user)
+
+    with capture_logs() as logs:
+        async with _mcp_client_for_token(apex, tokens["access_token"]) as client:
+            result = await client.call_tool("get_account", {})
+
+    assert result.is_error is False
+    assert any(event["event"] == "rate_limit.storage_error" for event in logs)

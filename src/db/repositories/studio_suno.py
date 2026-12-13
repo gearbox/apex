@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Final
 
-from sqlalchemy import and_, delete, func, literal, or_, select, text, tuple_, update
+from sqlalchemy import and_, delete, exists, func, literal, or_, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from src.core.enums import ExternalProvider, SunoGenerationStatus
@@ -67,6 +67,14 @@ class ClaimedRow:
     claimed_at: datetime
 
 
+@dataclass(frozen=True, slots=True)
+class CatalogSongRow:
+    """A Suno song plus whether it has become an owned audio version."""
+
+    song: StudioSunoSong
+    kept: bool
+
+
 class StudioSunoRepository:
     """Data access for ``studio_suno_generations`` and ``studio_suno_songs``."""
 
@@ -83,6 +91,48 @@ class StudioSunoRepository:
     @staticmethod
     def _song_scope(user_id: UUID, product_id: str) -> tuple[ColumnElement[bool], ...]:
         return (StudioSunoSong.user_id == user_id, StudioSunoSong.product_id == product_id)
+
+    async def list_songs_for_track(
+        self,
+        track_id: UUID,
+        *,
+        user_id: UUID,
+        product_id: str,
+        limit: int = 20,
+    ) -> tuple[Sequence[CatalogSongRow], int]:
+        """Return newest songs and the total count, deriving ``kept`` through audio ownership."""
+        total = (
+            select(func.count())
+            .select_from(StudioSunoSong)
+            .where(
+                StudioSunoSong.track_id == track_id,
+                *self._song_scope(user_id, product_id),
+            )
+            .scalar_subquery()
+        )
+        kept = exists(
+            select(StudioTrackAudio.id).where(
+                StudioTrackAudio.track_id == track_id,
+                StudioTrackAudio.user_id == user_id,
+                StudioTrackAudio.product_id == product_id,
+                StudioTrackAudio.external_provider == ExternalProvider.SUNO.value,
+                StudioTrackAudio.external_ref == StudioSunoSong.external_ref,
+            )
+        )
+        result = await self._session.execute(
+            select(StudioSunoSong, kept, total)
+            .where(
+                StudioSunoSong.track_id == track_id,
+                *self._song_scope(user_id, product_id),
+            )
+            .order_by(StudioSunoSong.created_at.desc(), StudioSunoSong.id.desc())
+            .limit(limit)
+            .execution_options(populate_existing=True)
+        )
+        rows = result.all()
+        return [CatalogSongRow(song=row[0], kept=bool(row[1])) for row in rows], (
+            0 if not rows else int(rows[0][2])
+        )
 
     # -- limits ------------------------------------------------------------------------------
 

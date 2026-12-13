@@ -2,25 +2,17 @@
 
 from __future__ import annotations
 
-from litestar import get
-from litestar_mcp.mcp.executor import require_internal_dispatch
-
-from src.api.mcp.principal import McpPrincipal
-from src.api.schemas.mcp import AccountSummary
+from src.api.mcp.principal import McpPrincipal  # noqa: TC001 - read by Litestar at runtime
+from src.api.mcp.tools._tool import mcp_read_tool
+from src.api.schemas.mcp import AccountSummary  # noqa: TC001 - read by Litestar at runtime
 from src.api.services.mcp.catalog import (
-    StudioCatalogService,
+    StudioCatalogService,  # noqa: TC001 - read by Litestar at runtime
 )
 
 
-@get(
-    "/_mcp/account",
-    mcp_tool="get_account",
-    mcp_read_only=True,
-    guards=[require_internal_dispatch],
-    include_in_schema=False,
-)
+@mcp_read_tool("get_account", studio=False, path="/_mcp/account")
 async def get_account(
     mcp_principal: McpPrincipal, studio_catalog_service: StudioCatalogService
 ) -> AccountSummary:
-    """Get the signed-in Synthara account: display name, product and studio item counts."""
+    """Get the signed-in account's display name, product, and Studio item counts. Use this to identify the connected account before browsing its catalog."""
     return await studio_catalog_service.account_summary(mcp_principal)

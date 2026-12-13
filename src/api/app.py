@@ -34,7 +34,7 @@ from src.api.dependencies.common import (
 )
 from src.api.mcp.cors import McpCorsMiddleware, build_mcp_cors_policy
 from src.api.mcp.plugin import build_mcp_plugin
-from src.api.mcp.tools import MCP_TOOL_HANDLERS
+from src.api.mcp.tools import mcp_tool_handlers
 from src.api.middleware.logging import RequestLoggingMiddleware
 from src.api.middleware.product import ProductMiddleware
 from src.api.middleware.rate_limit import RateLimitMiddleware, build_rate_limit_config
@@ -124,7 +124,7 @@ from src.api.services.library_project import (
     LibraryProjectNameConflictError,
 )
 from src.api.services.library_tag import LibraryTagNameConflictError
-from src.api.services.mcp.errors import McpConnectError
+from src.api.services.mcp.errors import McpConnectError, McpToolError
 from src.api.services.unified_jobs import JobInProgressError
 from src.core.config import Settings, get_settings
 from src.core.external_providers import ExternalProviderError
@@ -379,6 +379,12 @@ def mcp_connect_error_handler(
 ) -> Response[Any]:
     _log_handler_event("mcp.connect.error", request, exc.status_code, code=exc.code)
     return _error(exc.code, exc.message, exc.status_code)
+
+
+def mcp_tool_error_handler(request: Request[Any, Any, Any], exc: McpToolError) -> Response[Any]:
+    """Render a stable MCP tool error without logging user content or details."""
+    _log_handler_event("mcp.tool.error", request, exc.status_code, code=exc.code)
+    return _error(exc.code, exc.message, exc.status_code, exc.detail)
 
 
 def external_provider_error_handler(
@@ -700,10 +706,10 @@ def create_app() -> Litestar:
             # MCP: the OAuth server and the consent API (404 unless MCP serves this host)
             McpOAuthController,  # /.well-known/oauth-*, /oauth/*
             McpConnectController,  # /v1/mcp/*
-            *(MCP_TOOL_HANDLERS if mcp_plugin is not None else ()),
+            *(mcp_tool_handlers(settings) if mcp_plugin is not None else ()),
         ],
         plugins=[] if mcp_plugin is None else [mcp_plugin],
-        state=State({MCP_ENDPOINTS_STATE_KEY: mcp_endpoints}),
+        state=State({MCP_ENDPOINTS_STATE_KEY: mcp_endpoints, "settings": settings}),
         exception_handlers={
             HTTPException: http_exception_handler,
             NulCharacterError: nul_character_handler,
@@ -727,6 +733,7 @@ def create_app() -> Litestar:
             JobInProgressError: job_in_progress_handler,
             StudioError: studio_error_handler,
             McpConnectError: mcp_connect_error_handler,
+            McpToolError: mcp_tool_error_handler,
             ExternalProviderError: external_provider_error_handler,
             IdempotencyConflictError: idempotency_conflict_handler,
             LegalDocumentNotFoundError: legal_document_not_found_handler,

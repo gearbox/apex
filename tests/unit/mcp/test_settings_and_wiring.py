@@ -179,6 +179,7 @@ def test_default_mcp_rate_limits() -> None:
     settings = _settings()
     assert settings.rate_limit_mcp_register == "300/hour"
     assert settings.rate_limit_mcp_token == "600/minute"
+    assert settings.rate_limit_mcp_tools == "120/minute"
     assert settings.mcp_max_unused_clients == 10000
 
 

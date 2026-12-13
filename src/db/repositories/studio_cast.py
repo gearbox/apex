@@ -32,7 +32,8 @@ from src.db.models.studio_cast import (
     StudioCastMember,
     StudioCastReference,
 )
-from src.db.repositories.studio import _FRESH, _keyset
+from src.db.repositories.keyset import newest_first_page
+from src.db.repositories.studio import _FRESH
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping, Sequence
@@ -211,7 +212,7 @@ class StudioCastMemberRepository:
                 )
             )
         result = await self._session.execute(
-            _keyset(
+            newest_first_page(
                 query,
                 StudioCastMember.created_at,
                 StudioCastMember.id,

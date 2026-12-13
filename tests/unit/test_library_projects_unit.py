@@ -23,31 +23,31 @@ from src.api.schemas.library import (
 )
 from src.api.schemas.pagination import decode_library_cursor, encode_library_cursor
 from src.api.services.library_project import LibraryProjectService, LibraryProjectValidationError
-from src.db.repositories.library import _escape_like_term
+from src.db.like import escape_like
 
 pytestmark = pytest.mark.unit
 
 
-class TestEscapeLikeTerm:
+class TestEscapeLike:
     def test_plain_text_unchanged(self) -> None:
-        assert _escape_like_term("sunset") == "sunset"
+        assert escape_like("sunset") == "sunset"
 
     def test_percent_escaped(self) -> None:
-        assert _escape_like_term("100%done") == "100\\%done"
+        assert escape_like("100%done") == "100\\%done"
 
     def test_underscore_escaped(self) -> None:
-        assert _escape_like_term("a_b") == "a\\_b"
+        assert escape_like("a_b") == "a\\_b"
 
     def test_backslash_escaped_first(self) -> None:
         # A literal backslash must become \\ BEFORE % / _ escaping runs, or
         # a raw "\%" in the input would be mis-paired with the escaping below.
-        assert _escape_like_term("a\\b") == "a\\\\b"
+        assert escape_like("a\\b") == "a\\\\b"
 
     def test_combined_metacharacters(self) -> None:
-        assert _escape_like_term("50%_off\\sale") == "50\\%\\_off\\\\sale"
+        assert escape_like("50%_off\\sale") == "50\\%\\_off\\\\sale"
 
     def test_empty_string(self) -> None:
-        assert _escape_like_term("") == ""
+        assert escape_like("") == ""
 
 
 class TestBulkOperationDecoding:

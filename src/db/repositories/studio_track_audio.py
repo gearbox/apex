@@ -22,18 +22,19 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import msgspec
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import and_, delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import aliased
 
 from src.core.library_ref import LibraryAssetSource
-from src.db.models.library import LibraryAssetHold
+from src.db.models.library import LibraryAssetHold, LibraryAudioAnalysis
 from src.db.models.studio import (
     StudioAudioTimeline,
     StudioStoryboard,
     StudioTrack,
     StudioTrackAudio,
 )
+from src.db.repositories.studio_audio_analysis import read_audio_analysis
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -179,6 +180,48 @@ class StudioTrackAudioRepository:
 
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
+
+    async def current_for_track_with_count(
+        self, track_id: UUID, *, user_id: UUID, product_id: str
+    ) -> tuple[StudioTrackAudio | None, int] | None:
+        """Read the current audio version and total count for one owned track in one query."""
+        count = (
+            select(func.count())
+            .select_from(StudioTrackAudio)
+            .where(
+                StudioTrackAudio.track_id == StudioTrack.id,
+                StudioTrackAudio.user_id == user_id,
+                StudioTrackAudio.product_id == product_id,
+            )
+            .correlate(StudioTrack)
+            .scalar_subquery()
+        )
+        result = await self._session.execute(
+            select(StudioTrackAudio, count)
+            .select_from(StudioTrack)
+            .outerjoin(
+                StudioTrackAudio,
+                and_(
+                    StudioTrackAudio.id == StudioTrack.current_audio_version_id,
+                    StudioTrackAudio.track_id == StudioTrack.id,
+                    StudioTrackAudio.user_id == user_id,
+                    StudioTrackAudio.product_id == product_id,
+                ),
+            )
+            .where(
+                StudioTrack.id == track_id,
+                StudioTrack.user_id == user_id,
+                StudioTrack.product_id == product_id,
+            )
+        )
+        row = result.one_or_none()
+        return None if row is None else (row[0], int(row[1]))
+
+    async def read_analysis(
+        self, audio_id: UUID, *, user_id: UUID, product_id: str
+    ) -> tuple[bool, LibraryAudioAnalysis | None]:
+        """Read the selected audio analysis through this repository's session."""
+        return await read_audio_analysis(self._session, audio_id, user_id, product_id)
 
     @staticmethod
     def _owned(audio_id: UUID, user_id: UUID, product_id: str) -> tuple[ColumnElement[bool], ...]:

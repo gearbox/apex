@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from litestar_mcp import LitestarMCP, MCPConfig
 
 from src.api.mcp.guard import mcp_bearer_guard
+from src.api.mcp.hooks import log_tool_call
 from src.api.security.mcp import MCP_PATH, MCP_RESOURCE_NAME
 
 if TYPE_CHECKING:
@@ -39,5 +40,6 @@ def build_mcp_plugin(
             include_in_schema=False,
             auto_output_schema=True,
             name=MCP_RESOURCE_NAME,
+            after_tool_call=log_tool_call,
         )
     )

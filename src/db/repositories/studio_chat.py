@@ -31,7 +31,8 @@ from src.db.models.studio_chat import (
     StudioArtistChatMessage,
     StudioMemoryDraft,
 )
-from src.db.repositories.studio import _FRESH, _keyset
+from src.db.repositories.keyset import newest_first_page
+from src.db.repositories.studio import _FRESH
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -162,7 +163,7 @@ class StudioChatRepository:
             StudioArtistChat.product_id == product_id,
         )
         result = await self._session.execute(
-            _keyset(
+            newest_first_page(
                 query, StudioArtistChat.updated_at, StudioArtistChat.id, cursor_ts, cursor_id, limit
             ).execution_options(**_FRESH)
         )
