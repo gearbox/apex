@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated
 
 import msgspec
 from litestar.params import Parameter
@@ -18,9 +18,9 @@ from src.api.mcp.tools._tool import (
 )
 from src.api.schemas.mcp_catalog import TrackDetail, TrackPage  # noqa: TC001 - read by Litestar at runtime
 from src.api.services.mcp.catalog import StudioCatalogService  # noqa: TC001 - read by Litestar at runtime
+from src.core.enums import TrackInclude
 
-TrackSection = Literal["plan", "lyrics", "audio", "suno", "analysis"]
-TrackSections = Annotated[list[TrackSection], msgspec.Meta(min_length=1, max_length=5)]
+TrackSections = Annotated[list[TrackInclude], msgspec.Meta(min_length=1, max_length=5)]
 
 
 @mcp_read_tool("list_tracks")

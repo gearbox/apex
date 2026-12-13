@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -40,7 +40,14 @@ from src.api.services.mcp.cursors import encode as encode_cursor
 from src.api.services.mcp.errors import BadToolRequest, InvalidToolCursor
 from src.api.services.mcp.snippets import snippet
 from src.core.audio_analysis import AudioAnalysisSection
-from src.core.enums import SearchKind, StudioDocumentKind, StudioMemoryStatus, StudioReleaseKind
+from src.core.enums import (
+    ReleaseKindArg,
+    SearchKind,
+    StudioDocumentKind,
+    StudioMemoryStatus,
+    StudioReleaseKind,
+    TrackInclude,
+)
 from src.studio.documents import LyricsDocument, PlanDocument, decode_stored
 from src.studio.errors import StudioNotFound
 from src.studio.renderers.base import RenderContext
@@ -74,7 +81,6 @@ MAX_PAGE_SIZE = 50
 MAX_PROJECT_TRACKS = 100
 MAX_SUNO_SONGS = 20
 
-TrackInclude = Literal["plan", "lyrics", "audio", "suno", "analysis"]
 SEARCH_KINDS: tuple[SearchKind, ...] = ("artist", "project", "track", "memory", "lyrics")
 DEFAULT_TRACK_INCLUDES: tuple[TrackInclude, ...] = ("plan", "lyrics", "audio")
 
@@ -336,7 +342,7 @@ class StudioCatalogService:
         principal: McpPrincipal,
         *,
         artist_id: UUID | None = None,
-        release_kind: Literal["single", "ep", "album"] | None = None,
+        release_kind: ReleaseKindArg | None = None,
         cursor: str | None = None,
         limit: int | None = None,
     ) -> ProjectPage:

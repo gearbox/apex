@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated
 
 from litestar.params import Parameter
 
@@ -10,6 +10,7 @@ from src.api.mcp.principal import McpPrincipal  # noqa: TC001 - read by Litestar
 from src.api.mcp.tools._tool import PageCursor, PageLimit, UUIDString, mcp_read_tool, uuid_argument
 from src.api.schemas.mcp_catalog import ProjectDetail, ProjectPage  # noqa: TC001 - read by Litestar at runtime
 from src.api.services.mcp.catalog import StudioCatalogService  # noqa: TC001 - read by Litestar at runtime
+from src.core.enums import ReleaseKindArg  # noqa: TC001 - read by Litestar at runtime
 
 
 @mcp_read_tool("list_projects")
@@ -21,7 +22,7 @@ async def list_projects(
         Parameter(description="Only projects associated with this artist UUID."),
     ] = None,
     release_kind: Annotated[
-        Literal["single", "ep", "album"] | None,
+        ReleaseKindArg | None,
         Parameter(description="Filter by single, EP, or album."),
     ] = None,
     cursor: Annotated[

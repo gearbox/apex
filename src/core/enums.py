@@ -10,6 +10,12 @@ if TYPE_CHECKING:
 SearchKind = Literal["artist", "project", "track", "memory", "lyrics"]
 """A supported Studio catalog search kind, shared by its service and repository."""
 
+ReleaseKindArg = Literal["single", "ep", "album"]
+"""A release kind accepted by the Studio catalog tools."""
+
+TrackInclude = Literal["plan", "lyrics", "audio", "suno", "analysis"]
+"""A section of a Studio track exposed by the catalog tools."""
+
 
 class Product(StrEnum):
     """Product identifiers."""

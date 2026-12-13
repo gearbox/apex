@@ -49,7 +49,7 @@ from src.core.enums import (
     StudioUsageKind,
 )
 from src.core.uid import new_id
-from src.db.like import escape_like
+from src.db.like import ilike_contains
 from src.db.models.library import LibraryProject
 from src.db.models.studio import (
     StudioArtist,
@@ -373,10 +373,9 @@ class StudioArtistMemoryRepository:
             *self._scope(user_id, product_id),
         )
         if query:
-            pattern = f"%{escape_like(query)}%"
             statement = statement.where(
-                StudioArtistMemory.title.ilike(pattern, escape="\\")
-                | StudioArtistMemory.body.ilike(pattern, escape="\\")
+                ilike_contains(StudioArtistMemory.title, query)
+                | ilike_contains(StudioArtistMemory.body, query)
             )
         if cursor_ts is not None and cursor_id is not None:
             statement = statement.where(
@@ -1023,9 +1022,7 @@ class StudioTrackRepository:
         if artist_id is not None:
             statement = statement.where(StudioProjectProfile.artist_id == artist_id)
         if query:
-            statement = statement.where(
-                StudioTrack.title.ilike(f"%{escape_like(query)}%", escape="\\")
-            )
+            statement = statement.where(ilike_contains(StudioTrack.title, query))
         if has_audio is not None:
             statement = statement.where(
                 StudioTrack.current_audio_version_id.is_not(None)

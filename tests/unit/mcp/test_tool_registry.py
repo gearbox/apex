@@ -10,8 +10,11 @@ from litestar_mcp.mcp.executor import require_internal_dispatch
 
 from src.api.mcp.guard import mcp_studio_guard, mcp_tool_rate_guard
 from src.api.mcp.tools import mcp_tool_handlers
+from src.api.mcp.tools.search import SearchKinds
+from src.api.mcp.tools.tracks import TrackSections
 from src.api.schemas.mcp_catalog import ArtistPage, MemoryPage, ProjectPage, TrackPage
 from src.core.config import Settings
+from src.core.enums import ReleaseKindArg, SearchKind, StudioReleaseKind, TrackInclude
 
 _UUID_PATTERN = r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 
@@ -58,6 +61,12 @@ def test_catalog_pages_have_the_shared_page_shape() -> None:
             "has_more",
             "next_cursor",
         }
+
+
+def test_tool_choice_literals_match_core_enums() -> None:
+    assert get_args(get_args(get_args(SearchKinds)[0])[0]) == get_args(SearchKind)
+    assert get_args(get_args(get_args(TrackSections)[0])[0]) == get_args(TrackInclude)
+    assert set(get_args(ReleaseKindArg)) == {kind.value for kind in StudioReleaseKind}
 
 
 def test_registry_only_keeps_get_account_when_studio_is_disabled() -> None:

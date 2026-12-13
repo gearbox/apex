@@ -51,7 +51,7 @@ Tool errors are MCP `isError: true` results without `structuredContent`. Their t
 | Argument validation | — | Rejected by the MCP layer before dispatch. Text is `{"error":"Invalid tool arguments","errors":[{"path":"...","message":"..."}]}`; it is not an Apex error envelope. |
 | `not_found` | 404 | The requested Studio record is missing or belongs to another user or product. |
 | `invalid_cursor` | 400 | Cursor is malformed, for another tool, or bound to different filters. |
-| `bad_request` | 400 | A list query is empty after whitespace is stripped, or a defensive service-level argument check fails. |
+| `bad_request` | 400 | A list query is empty after whitespace is stripped; `search_studio` has fewer than 2 characters after stripping (for example, `" a "`); or a defensive service-level argument check fails. |
 | `studio_unavailable` | 404 | The request's product does not have the Studio feature. |
 | `too_many_requests` | 429 | The OAuth grant exceeded `RATE_LIMIT_MCP_TOOLS`; `detail.retry_after` gives seconds until retry. |
 | `internal_error` | 500 | An unexpected server error occurred; exception text is never returned. |
