@@ -249,25 +249,6 @@ class TrackReleaseArtistRef(msgspec.Struct, kw_only=True):
     name: str
 
 
-class TrackReleaseItem(msgspec.Struct, kw_only=True):
-    """One release record enriched with related catalog names."""
-
-    id: UUID
-    track_id: UUID
-    destination: StudioReleaseDestination
-    label: str | None
-    url: str | None
-    released_on: date | None
-    audio_version_number: int | None
-    external_id: str | None
-    note: str | None
-    created_at: datetime
-    updated_at: datetime
-    track: TrackReleaseTrackRef
-    project: TrackReleaseProjectRef
-    artist: TrackReleaseArtistRef | None
-
-
 class TrackReleaseSummary(msgspec.Struct, kw_only=True):
     """Release fields returned inside get_track without repeating related catalog blocks."""
 
@@ -281,6 +262,15 @@ class TrackReleaseSummary(msgspec.Struct, kw_only=True):
     note: str | None
     created_at: datetime
     updated_at: datetime
+
+
+class TrackReleaseItem(TrackReleaseSummary):
+    """One release record enriched with related catalog names."""
+
+    track_id: UUID
+    track: TrackReleaseTrackRef
+    project: TrackReleaseProjectRef
+    artist: TrackReleaseArtistRef | None
 
 
 class TrackReleasePage(msgspec.Struct, kw_only=True):

@@ -43,6 +43,9 @@ from src.studio.constraints import (
     MEMORY_THEME_MAX,
     MEMORY_THEMES_MAX,
     MEMORY_TITLE_MAX,
+    RELEASE_LABEL_MAX,
+    RELEASE_NOTE_MAX,
+    RELEASE_URL_MAX,
     SUNO_MODEL_PATTERN,
     SUNO_VARIETY_MAX,
 )
@@ -133,6 +136,9 @@ _MemoryThemes = Annotated[
 _MemoryImagery = Annotated[
     list[Annotated[str, Meta(max_length=MEMORY_IMAGE_MAX)]], Meta(max_length=MEMORY_IMAGERY_MAX)
 ]
+_ReleaseLabel = Annotated[str, Meta(max_length=RELEASE_LABEL_MAX)]
+_ReleaseNote = Annotated[str, Meta(max_length=RELEASE_NOTE_MAX)]
+_ReleaseUrl = Annotated[str, Meta(max_length=RELEASE_URL_MAX)]
 _Salience = Annotated[int, Meta(ge=1, le=5)]
 _CastName = Annotated[str, Meta(min_length=1, max_length=CAST_NAME_MAX)]
 _CastDescription = Annotated[str, Meta(max_length=CAST_DESCRIPTION_MAX)]
@@ -464,22 +470,22 @@ class TrackReleaseCreate(msgspec.Struct, forbid_unknown_fields=True, kw_only=Tru
     """Record where a track was released; integration-owned ``external_id`` is not writable."""
 
     destination: StudioReleaseDestination
-    label: str | None = None
-    url: str | None = None
+    label: _ReleaseLabel | None = None
+    url: _ReleaseUrl | None = None
     released_on: date | None = None
     audio_version_id: UUID | None = None
-    note: str | None = None
+    note: _ReleaseNote | None = None
 
 
 class TrackReleasePatch(msgspec.Struct, forbid_unknown_fields=True, kw_only=True):
     """Tri-state release update: omitted keeps a value, and null clears nullable values."""
 
     destination: StudioReleaseDestination | msgspec.UnsetType = msgspec.UNSET
-    label: str | msgspec.UnsetType | None = msgspec.UNSET
-    url: str | msgspec.UnsetType | None = msgspec.UNSET
+    label: _ReleaseLabel | msgspec.UnsetType | None = msgspec.UNSET
+    url: _ReleaseUrl | msgspec.UnsetType | None = msgspec.UNSET
     released_on: date | msgspec.UnsetType | None = msgspec.UNSET
     audio_version_id: UUID | msgspec.UnsetType | None = msgspec.UNSET
-    note: str | msgspec.UnsetType | None = msgspec.UNSET
+    note: _ReleaseNote | msgspec.UnsetType | None = msgspec.UNSET
 
 
 class TrackReleaseAudioOut(msgspec.Struct, kw_only=True):

@@ -5,20 +5,37 @@ from __future__ import annotations
 from urllib.parse import urlsplit
 
 from src.core.enums import StudioReleaseDestination
-from src.studio.constraints import RELEASE_LABEL_MAX, RELEASE_URL_MAX
+from src.studio.constraints import RELEASE_URL_MAX
 from src.studio.errors import ReleaseInvalid, ReleaseUrlInvalid
 
 __all__ = ["normalize_release_url", "validate_release_fields"]
 
+_BIDI_CONTROLS = frozenset(
+    {
+        "\u200e",
+        "\u200f",
+        *map(chr, range(0x202A, 0x202F)),
+        *map(chr, range(0x2066, 0x206A)),
+    }
+)
+
 
 def normalize_release_url(raw: str) -> str:
-    """Trim and validate an HTTPS release URL without rewriting its path or query string.
+    """Validate an HTTPS release URL without rewriting its path or query string.
 
     Userinfo and fragments are refused so a link is safe to share in an assistant-visible
     catalog. Hosts are deliberately not destination-specific: short links and artist-owned
     domains are valid destinations too.
     """
-    value = raw.strip()
+    if any(
+        ord(character) < 0x20
+        or ord(character) == 0x7F
+        or character.isspace()
+        or character in _BIDI_CONTROLS
+        for character in raw
+    ):
+        raise ReleaseUrlInvalid
+    value = raw
     if not value or len(value) > RELEASE_URL_MAX or "#" in value:
         raise ReleaseUrlInvalid
     try:
@@ -46,7 +63,7 @@ def validate_release_fields(
     clean_label = None if label is None else label.strip()
     clean_url = None if url is None else normalize_release_url(url)
 
-    if clean_label is not None and not 1 <= len(clean_label) <= RELEASE_LABEL_MAX:
+    if clean_label is not None and len(clean_label) < 1:
         raise ReleaseInvalid("label")
     if (
         destination in (StudioReleaseDestination.OTHER, StudioReleaseDestination.OFFLINE)
@@ -58,5 +75,4 @@ def validate_release_fields(
             raise ReleaseInvalid("url")
     elif clean_url is None:
         raise ReleaseInvalid("url")
-
     return clean_label, clean_url

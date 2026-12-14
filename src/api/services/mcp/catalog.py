@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypedDict
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -71,6 +71,7 @@ if TYPE_CHECKING:
         StudioArtistMemory,
         StudioDocumentVersion,
         StudioTrack,
+        StudioTrackRelease,
     )
     from src.db.repositories.studio import (
         StudioArtistMemoryRepository,
@@ -94,6 +95,37 @@ MAX_SUNO_SONGS = 20
 
 SEARCH_KINDS: tuple[SearchKind, ...] = ("artist", "project", "track", "memory", "lyrics")
 DEFAULT_TRACK_INCLUDES: tuple[TrackInclude, ...] = ("plan", "lyrics", "audio", "releases")
+
+
+class _ReleaseSummaryFields(TypedDict):
+    id: UUID
+    destination: StudioReleaseDestination
+    label: str | None
+    url: str | None
+    released_on: date | None
+    audio_version_number: int | None
+    external_id: str | None
+    note: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+def _release_summary_fields(
+    release: StudioTrackRelease, audio_version_number: int | None
+) -> _ReleaseSummaryFields:
+    """Map the shared release fields returned by both catalog release views."""
+    return {
+        "id": release.id,
+        "destination": StudioReleaseDestination(release.destination),
+        "label": release.label,
+        "url": release.url,
+        "released_on": release.released_on,
+        "audio_version_number": audio_version_number,
+        "external_id": release.external_id,
+        "note": release.note,
+        "created_at": release.created_at,
+        "updated_at": release.updated_at,
+    }
 
 
 def _page_size(limit: int | None) -> int:
@@ -579,17 +611,8 @@ class StudioCatalogService:
     def _release_item(row: ReleaseCatalogRow) -> TrackReleaseItem:
         release = row.release
         return TrackReleaseItem(
-            id=release.id,
+            **_release_summary_fields(release, row.audio_version_number),
             track_id=release.track_id,
-            destination=StudioReleaseDestination(release.destination),
-            label=release.label,
-            url=release.url,
-            released_on=release.released_on,
-            audio_version_number=row.audio_version_number,
-            external_id=release.external_id,
-            note=release.note,
-            created_at=release.created_at,
-            updated_at=release.updated_at,
             track=TrackReleaseTrackRef(id=release.track_id, title=row.track_title),
             project=TrackReleaseProjectRef(id=row.project_id, name=row.project_name),
             artist=(
@@ -735,16 +758,9 @@ class StudioCatalogService:
             )
             release_items = [
                 TrackReleaseSummary(
-                    id=release.id,
-                    destination=StudioReleaseDestination(release.destination),
-                    label=release.label,
-                    url=release.url,
-                    released_on=release.released_on,
-                    audio_version_number=None if audio is None else audio.version_number,
-                    external_id=release.external_id,
-                    note=release.note,
-                    created_at=release.created_at,
-                    updated_at=release.updated_at,
+                    **_release_summary_fields(
+                        release, None if audio is None else audio.version_number
+                    )
                 )
                 for release, audio in release_rows
             ]

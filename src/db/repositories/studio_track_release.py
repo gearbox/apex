@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from datetime import date, datetime
     from uuid import UUID
 
-    from sqlalchemy import ColumnElement
+    from sqlalchemy import ColumnElement, Select
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from src.core.enums import StudioReleaseDestination
@@ -59,6 +59,41 @@ class StudioTrackReleaseRepository:
             StudioTrackRelease.product_id == product_id,
         )
 
+    @staticmethod
+    def _track_join(user_id: UUID, product_id: str) -> ColumnElement[bool]:
+        return and_(
+            StudioTrack.id == StudioTrackRelease.track_id,
+            StudioTrack.user_id == user_id,
+            StudioTrack.product_id == product_id,
+        )
+
+    @staticmethod
+    def _audio_outerjoin(user_id: UUID, product_id: str) -> ColumnElement[bool]:
+        return and_(
+            StudioTrackAudio.id == StudioTrackRelease.audio_version_id,
+            StudioTrackAudio.track_id == StudioTrackRelease.track_id,
+            StudioTrackAudio.user_id == user_id,
+            StudioTrackAudio.product_id == product_id,
+        )
+
+    def _select_owned(
+        self,
+        release_id: UUID,
+        *,
+        user_id: UUID,
+        product_id: str,
+        for_update: bool,
+    ) -> Select[ReleaseModel]:
+        statement = (
+            select(StudioTrackRelease)
+            .join(StudioTrack, self._track_join(user_id, product_id))
+            .where(*self._owned(release_id, user_id, product_id))
+            .execution_options(populate_existing=True)
+        )
+        if for_update:
+            statement = statement.with_for_update(of=StudioTrackRelease)
+        return statement
+
     async def insert(
         self,
         *,
@@ -92,17 +127,7 @@ class StudioTrackReleaseRepository:
 
     async def get(self, release_id: UUID, *, user_id: UUID, product_id: str) -> ReleaseModel | None:
         result = await self._session.execute(
-            select(StudioTrackRelease)
-            .join(
-                StudioTrack,
-                and_(
-                    StudioTrack.id == StudioTrackRelease.track_id,
-                    StudioTrack.user_id == user_id,
-                    StudioTrack.product_id == product_id,
-                ),
-            )
-            .where(*self._owned(release_id, user_id, product_id))
-            .execution_options(populate_existing=True)
+            self._select_owned(release_id, user_id=user_id, product_id=product_id, for_update=False)
         )
         return result.scalar_one_or_none()
 
@@ -110,18 +135,7 @@ class StudioTrackReleaseRepository:
         self, release_id: UUID, *, user_id: UUID, product_id: str
     ) -> ReleaseModel | None:
         result = await self._session.execute(
-            select(StudioTrackRelease)
-            .join(
-                StudioTrack,
-                and_(
-                    StudioTrack.id == StudioTrackRelease.track_id,
-                    StudioTrack.user_id == user_id,
-                    StudioTrack.product_id == product_id,
-                ),
-            )
-            .where(*self._owned(release_id, user_id, product_id))
-            .with_for_update(of=StudioTrackRelease)
-            .execution_options(populate_existing=True)
+            self._select_owned(release_id, user_id=user_id, product_id=product_id, for_update=True)
         )
         return result.scalar_one_or_none()
 
@@ -166,14 +180,7 @@ class StudioTrackReleaseRepository:
         result = await self._session.execute(
             select(func.count())
             .select_from(StudioTrackRelease)
-            .join(
-                StudioTrack,
-                and_(
-                    StudioTrack.id == StudioTrackRelease.track_id,
-                    StudioTrack.user_id == user_id,
-                    StudioTrack.product_id == product_id,
-                ),
-            )
+            .join(StudioTrack, self._track_join(user_id, product_id))
             .where(
                 StudioTrackRelease.track_id == track_id,
                 StudioTrackRelease.user_id == user_id,
@@ -195,14 +202,7 @@ class StudioTrackReleaseRepository:
         result = await self._session.execute(
             select(StudioTrackRelease.track_id, func.count())
             .select_from(StudioTrackRelease)
-            .join(
-                StudioTrack,
-                and_(
-                    StudioTrack.id == StudioTrackRelease.track_id,
-                    StudioTrack.user_id == user_id,
-                    StudioTrack.product_id == product_id,
-                ),
-            )
+            .join(StudioTrack, self._track_join(user_id, product_id))
             .where(
                 StudioTrackRelease.track_id.in_(list(track_ids)),
                 StudioTrackRelease.user_id == user_id,
@@ -216,14 +216,7 @@ class StudioTrackReleaseRepository:
         result = await self._session.execute(
             select(
                 select(StudioTrackRelease.id)
-                .join(
-                    StudioTrack,
-                    and_(
-                        StudioTrack.id == StudioTrackRelease.track_id,
-                        StudioTrack.user_id == user_id,
-                        StudioTrack.product_id == product_id,
-                    ),
-                )
+                .join(StudioTrack, self._track_join(user_id, product_id))
                 .where(
                     StudioTrackRelease.audio_version_id == audio_id,
                     StudioTrackRelease.user_id == user_id,
@@ -239,23 +232,8 @@ class StudioTrackReleaseRepository:
     ) -> Sequence[tuple[ReleaseModel, StudioTrackAudio | None]]:
         result = await self._session.execute(
             select(StudioTrackRelease, StudioTrackAudio)
-            .join(
-                StudioTrack,
-                and_(
-                    StudioTrack.id == StudioTrackRelease.track_id,
-                    StudioTrack.user_id == user_id,
-                    StudioTrack.product_id == product_id,
-                ),
-            )
-            .outerjoin(
-                StudioTrackAudio,
-                and_(
-                    StudioTrackAudio.id == StudioTrackRelease.audio_version_id,
-                    StudioTrackAudio.track_id == StudioTrackRelease.track_id,
-                    StudioTrackAudio.user_id == user_id,
-                    StudioTrackAudio.product_id == product_id,
-                ),
-            )
+            .join(StudioTrack, self._track_join(user_id, product_id))
+            .outerjoin(StudioTrackAudio, self._audio_outerjoin(user_id, product_id))
             .where(
                 StudioTrackRelease.track_id == track_id,
                 StudioTrackRelease.user_id == user_id,
@@ -275,23 +253,8 @@ class StudioTrackReleaseRepository:
     ) -> tuple[ReleaseModel, StudioTrackAudio | None] | None:
         result = await self._session.execute(
             select(StudioTrackRelease, StudioTrackAudio)
-            .join(
-                StudioTrack,
-                and_(
-                    StudioTrack.id == StudioTrackRelease.track_id,
-                    StudioTrack.user_id == user_id,
-                    StudioTrack.product_id == product_id,
-                ),
-            )
-            .outerjoin(
-                StudioTrackAudio,
-                and_(
-                    StudioTrackAudio.id == StudioTrackRelease.audio_version_id,
-                    StudioTrackAudio.track_id == StudioTrackRelease.track_id,
-                    StudioTrackAudio.user_id == user_id,
-                    StudioTrackAudio.product_id == product_id,
-                ),
-            )
+            .join(StudioTrack, self._track_join(user_id, product_id))
+            .outerjoin(StudioTrackAudio, self._audio_outerjoin(user_id, product_id))
             .where(*self._owned(release_id, user_id, product_id))
             .execution_options(populate_existing=True)
         )
@@ -316,21 +279,14 @@ class StudioTrackReleaseRepository:
         statement = (
             select(
                 StudioTrackRelease,
-                StudioTrack.title,
-                StudioTrack.library_project_id,
-                LibraryProject.name,
-                StudioProjectProfile.artist_id,
-                StudioArtist.name,
-                StudioTrackAudio.version_number,
+                StudioTrack.title.label("track_title"),
+                StudioTrack.library_project_id.label("project_id"),
+                LibraryProject.name.label("project_name"),
+                StudioProjectProfile.artist_id.label("artist_id"),
+                StudioArtist.name.label("artist_name"),
+                StudioTrackAudio.version_number.label("audio_version_number"),
             )
-            .join(
-                StudioTrack,
-                and_(
-                    StudioTrack.id == StudioTrackRelease.track_id,
-                    StudioTrack.user_id == user_id,
-                    StudioTrack.product_id == product_id,
-                ),
-            )
+            .join(StudioTrack, self._track_join(user_id, product_id))
             .join(
                 StudioProjectProfile,
                 and_(
@@ -355,15 +311,7 @@ class StudioTrackReleaseRepository:
                     StudioArtist.product_id == product_id,
                 ),
             )
-            .outerjoin(
-                StudioTrackAudio,
-                and_(
-                    StudioTrackAudio.id == StudioTrackRelease.audio_version_id,
-                    StudioTrackAudio.track_id == StudioTrackRelease.track_id,
-                    StudioTrackAudio.user_id == user_id,
-                    StudioTrackAudio.product_id == product_id,
-                ),
-            )
+            .outerjoin(StudioTrackAudio, self._audio_outerjoin(user_id, product_id))
             .where(
                 StudioTrackRelease.user_id == user_id,
                 StudioTrackRelease.product_id == product_id,
@@ -403,4 +351,15 @@ class StudioTrackReleaseRepository:
             .limit(limit)
             .execution_options(populate_existing=True)
         )
-        return [ReleaseCatalogRow(*row) for row in result.all()]
+        return [
+            ReleaseCatalogRow(
+                release=row._mapping[StudioTrackRelease],
+                track_title=row._mapping["track_title"],
+                project_id=row._mapping["project_id"],
+                project_name=row._mapping["project_name"],
+                artist_id=row._mapping["artist_id"],
+                artist_name=row._mapping["artist_name"],
+                audio_version_number=row._mapping["audio_version_number"],
+            )
+            for row in result.all()
+        ]

@@ -38,13 +38,29 @@ def test_valid_release_fields_are_trimmed(
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
-        ("  https://example.com/path?q=One%2FTwo  ", "https://example.com/path?q=One%2FTwo"),
+        ("https://example.com/path?q=One%2FTwo", "https://example.com/path?q=One%2FTwo"),
         ("https://on.soundcloud.com/short", "https://on.soundcloud.com/short"),
         ("https://youtu.be/id", "https://youtu.be/id"),
     ],
 )
-def test_normalize_url_strips_without_rewriting(raw: str, expected: str) -> None:
+def test_normalize_url_preserves_path_and_query(raw: str, expected: str) -> None:
     assert normalize_release_url(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "https://exa\x00mple.com/song",
+        "https://exa\nmple.com/song",
+        "https://example.com/pa\tth",
+        "https://example.com/a path",
+        "https://example.com/path\x7f",
+        "https://example.com/path\u202e",
+    ],
+)
+def test_control_and_bidi_characters_are_refused(raw: str) -> None:
+    with pytest.raises(ReleaseUrlInvalid):
+        normalize_release_url(raw)
 
 
 @pytest.mark.parametrize(
@@ -58,6 +74,7 @@ def test_normalize_url_strips_without_rewriting(raw: str, expected: str) -> None
         "https://example.com/song#",
         f"https://example.com/{'x' * 2050}",
         "https://example.com:invalid/song",
+        " https://example.com/song ",
     ],
 )
 def test_invalid_urls_raise_typed_error(raw: str) -> None:
@@ -68,7 +85,7 @@ def test_invalid_urls_raise_typed_error(raw: str) -> None:
 def test_url_length_boundary_is_2048_characters() -> None:
     prefix = "https://example.com/"
     valid = prefix + "x" * (RELEASE_URL_MAX - len(prefix))
-    invalid = valid + "x"
+    invalid = f"{valid}x"
     assert len(valid) == RELEASE_URL_MAX
     assert normalize_release_url(valid) == valid
     with pytest.raises(ReleaseUrlInvalid):
@@ -83,12 +100,6 @@ def test_url_length_boundary_is_2048_characters() -> None:
         (StudioReleaseDestination.OFFLINE, None, None, "label"),
         (StudioReleaseDestination.SPOTIFY, "Spotify", None, "url"),
         (StudioReleaseDestination.SPOTIFY, "  ", "https://example.com/song", "label"),
-        (
-            StudioReleaseDestination.SPOTIFY,
-            "x" * 81,
-            "https://example.com/song",
-            "label",
-        ),
     ],
 )
 def test_cross_field_rules_name_the_invalid_field(

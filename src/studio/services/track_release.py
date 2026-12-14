@@ -22,13 +22,15 @@ from src.db.integrity import violated_constraint
 from src.db.repositories.studio import StudioTrackRepository
 from src.db.repositories.studio_track_audio import StudioTrackAudioRepository, TrackAudioRow
 from src.db.repositories.studio_track_release import StudioTrackReleaseRepository
-from src.studio.constraints import MAX_RELEASES_PER_TRACK, RELEASE_NOTE_MAX
+from src.studio.constraints import MAX_RELEASES_PER_TRACK, collect_text_issues
 from src.studio.errors import (
     AudioVersionNotOnTrack,
+    DocumentIssue,
     ReleaseAlreadyExists,
     ReleaseInvalid,
     ReleaseLimitReached,
     ReleaseNotFound,
+    StudioDocumentInvalid,
     StudioNotFound,
 )
 from src.studio.release_links import validate_release_fields
@@ -69,6 +71,10 @@ class TrackReleaseService:
         data: TrackReleaseCreate,
     ) -> TrackReleaseOut:
         """Create a release under the track lock, enforcing the count and same-track audio link."""
+        label, url, note = self._text_fields(data, data.label, data.url, data.note)
+        label, url = validate_release_fields(data.destination, label, url)
+        released_on = self._released_on(data.released_on)
+
         track = await self._tracks.lock(track_id, user_id=user_id, product_id=product_id)
         if track is None:
             raise StudioNotFound
@@ -78,9 +84,6 @@ class TrackReleaseService:
         if count >= MAX_RELEASES_PER_TRACK:
             raise ReleaseLimitReached(MAX_RELEASES_PER_TRACK)
 
-        label, url = validate_release_fields(data.destination, data.label, data.url)
-        released_on = self._released_on(data.released_on)
-        note = self._note(data.note)
         audio = await self._audio_for_track(data.audio_version_id, track_id, user_id, product_id)
         try:
             async with self._session.begin_nested():
@@ -129,6 +132,15 @@ class TrackReleaseService:
         current = await self._releases.get(release_id, user_id=user_id, product_id=product_id)
         if current is None:
             raise ReleaseNotFound
+
+        if not self._has_patch(data):
+            return await self.get(release_id, user_id, product_id)
+
+        values = self._merged_patch(data, current)
+        destination, label, url, released_on, audio_version_id, note = self._validate_patch_values(
+            data, values
+        )
+
         track = await self._tracks.lock(current.track_id, user_id=user_id, product_id=product_id)
         if track is None:
             raise ReleaseNotFound
@@ -136,23 +148,12 @@ class TrackReleaseService:
         if locked is None:
             raise ReleaseNotFound
 
-        destination = (
-            StudioReleaseDestination(locked.destination)
-            if isinstance(data.destination, msgspec.UnsetType)
-            else data.destination
+        # Re-merge under the track lock in case another PATCH completed after the initial read.
+        values = self._merged_patch(data, locked)
+        destination, label, url, released_on, audio_version_id, note = self._validate_patch_values(
+            data, values
         )
-        label = self._patch_value(data.label, locked.label)
-        url = self._patch_value(data.url, locked.url)
-        released_on = self._patch_value(data.released_on, locked.released_on)
-        audio_version_id = self._patch_value(data.audio_version_id, locked.audio_version_id)
-        note = self._patch_value(data.note, locked.note)
-
-        label, url = validate_release_fields(destination, label, url)
-        released_on = self._released_on(released_on)
-        note = self._note(note)
         audio = await self._audio_for_track(audio_version_id, track.id, user_id, product_id)
-        if not self._has_patch(data):
-            return await self.get(release_id, user_id, product_id)
         try:
             async with self._session.begin_nested():
                 updated = await self._releases.update(
@@ -251,6 +252,76 @@ class TrackReleaseService:
         return stored if isinstance(value, msgspec.UnsetType) else value
 
     @staticmethod
+    def _merged_patch(
+        data: TrackReleasePatch, stored: StudioTrackRelease
+    ) -> tuple[
+        StudioReleaseDestination, str | None, str | None, date | None, UUID | None, str | None
+    ]:
+        destination = (
+            StudioReleaseDestination(stored.destination)
+            if isinstance(data.destination, msgspec.UnsetType)
+            else data.destination
+        )
+        return (
+            destination,
+            TrackReleaseService._patch_value(data.label, stored.label),
+            TrackReleaseService._patch_value(data.url, stored.url),
+            TrackReleaseService._patch_value(data.released_on, stored.released_on),
+            TrackReleaseService._patch_value(data.audio_version_id, stored.audio_version_id),
+            TrackReleaseService._patch_value(data.note, stored.note),
+        )
+
+    @classmethod
+    def _validate_patch_values(
+        cls,
+        data: TrackReleasePatch,
+        values: tuple[
+            StudioReleaseDestination,
+            str | None,
+            str | None,
+            date | None,
+            UUID | None,
+            str | None,
+        ],
+    ) -> tuple[
+        StudioReleaseDestination, str | None, str | None, date | None, UUID | None, str | None
+    ]:
+        destination, label, url, released_on, audio_version_id, note = values
+        label, url, note = cls._text_fields(data, label, url, note)
+        label, url = validate_release_fields(destination, label, url)
+        return (
+            destination,
+            label,
+            url,
+            cls._released_on(released_on),
+            audio_version_id,
+            note,
+        )
+
+    @staticmethod
+    def _text_fields(
+        data: TrackReleaseCreate | TrackReleasePatch,
+        label: str | None,
+        url: str | None,
+        note: str | None,
+    ) -> tuple[str | None, str | None, str | None]:
+        normalized_label = None if label is None else unicodedata.normalize("NFC", label)
+        normalized_note = TrackReleaseService._note(note)
+        issues: list[DocumentIssue] = []
+        collect_text_issues(
+            msgspec.structs.replace(
+                data,
+                label=normalized_label,
+                url=url,
+                note=normalized_note,
+            ),
+            issues,
+        )
+        if issues:
+            raise StudioDocumentInvalid(tuple(issues))
+        return normalized_label, url, normalized_note
+
+    @staticmethod
     def _has_patch(data: TrackReleasePatch) -> bool:
         return any(
             not isinstance(getattr(data, field), msgspec.UnsetType) for field in _RELEASE_FIELDS
@@ -269,10 +340,8 @@ class TrackReleaseService:
     def _note(value: str | None) -> str | None:
         if value is None:
             return None
-        normalized = unicodedata.normalize("NFC", value)
-        if len(normalized) > RELEASE_NOTE_MAX:
-            raise ReleaseInvalid("note")
-        return normalized
+        normalized = unicodedata.normalize("NFC", value).strip()
+        return normalized or None
 
     @staticmethod
     def _raise_integrity(exc: IntegrityError) -> None:

@@ -12,6 +12,7 @@ from sqlalchemy import event, update
 
 from src.api.dependencies.mcp import get_studio_catalog_service
 from src.api.mcp.principal import McpPrincipal
+from src.api.schemas.mcp_catalog import TrackDetail, TrackReleasePage
 from src.api.schemas.studio import (
     ArtistCreate,
     TrackAudioCreate,
@@ -165,6 +166,7 @@ async def test_get_track_default_release_section_and_audio_version_number(
     service = await get_studio_catalog_service(db_session)
     detail = await service.get_track(_principal(world), track_id)
     releases_only = await service.get_track(_principal(world), track_id, include=["releases"])
+    listed = await service.list_releases(_principal(world), track_id=track_id)
     assert detail.included == ["plan", "lyrics", "audio", "releases"]
     assert detail.releases is not None and len(detail.releases) == 1
     assert detail.releases[0].id == release.id
@@ -172,6 +174,53 @@ async def test_get_track_default_release_section_and_audio_version_number(
     assert releases_only.included == ["releases"]
     assert releases_only.releases is not None and releases_only.releases[0].id == release.id
     assert "track" not in msgspec.to_builtins(releases_only.releases[0])
+    list_payload = msgspec.to_builtins(listed.items[0])
+    assert list_payload["id"] == str(release.id)
+    assert list_payload["track"] == {"id": str(track_id), "title": "Track with release"}
+    assert list_payload["project"]["id"] == str(world.project_id)
+    summary_payload = msgspec.to_builtins(releases_only.releases[0])
+    assert summary_payload["id"] == str(release.id)
+    assert summary_payload["audio_version_number"] == 1
+    assert "track" not in summary_payload and "track_id" not in summary_payload
+
+
+def test_release_output_schemas_keep_their_properties() -> None:
+    list_schema = msgspec.json.schema(TrackReleasePage)
+    track_schema = msgspec.json.schema(TrackDetail)
+    assert set(list_schema["$defs"]["TrackReleasePage"]["properties"]) == {
+        "items",
+        "limit",
+        "has_more",
+        "next_cursor",
+    }
+    assert set(list_schema["$defs"]["TrackReleaseItem"]["properties"]) == {
+        "id",
+        "track_id",
+        "destination",
+        "label",
+        "url",
+        "released_on",
+        "audio_version_number",
+        "external_id",
+        "note",
+        "created_at",
+        "updated_at",
+        "track",
+        "project",
+        "artist",
+    }
+    assert set(track_schema["$defs"]["TrackReleaseSummary"]["properties"]) == {
+        "id",
+        "destination",
+        "label",
+        "url",
+        "released_on",
+        "audio_version_number",
+        "external_id",
+        "note",
+        "created_at",
+        "updated_at",
+    }
 
 
 async def test_list_releases_uses_created_at_and_id_as_tie_breakers(
