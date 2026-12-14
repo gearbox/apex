@@ -28,6 +28,7 @@ def _service(session: AsyncSession, *guards: object) -> LibraryProjectService:
     return LibraryProjectService(
         session,
         deletion_guards=guards or (StudioProjectDeletionGuard(),),  # type: ignore[arg-type]
+        deletion_hooks=(),
     )
 
 

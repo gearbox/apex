@@ -209,7 +209,7 @@ class RunWorld:
                     ),
                 )
                 artist_id = created.id
-            await StudioProjectService(session).upsert_profile(
+            await StudioProjectService(session, make_holds(session)).upsert_profile(
                 project.id,
                 user.id,
                 PRODUCT,

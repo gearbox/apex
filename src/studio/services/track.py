@@ -31,10 +31,10 @@ from src.studio.services.mappers import (
     lyrics_version_detail,
     plan_version_detail,
     require_current_rows,
-    track_out,
 )
+from src.studio.services.read_models import build_track_out, build_track_outs
 from src.studio.services.track_audio import build_audio_outs
-from src.studio.validation import normalize_text
+from src.studio.validation import normalize_block, normalize_text
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -111,7 +111,7 @@ class TrackService:
             project_id=str(library_project_id),
             position=track.position,
         )
-        return track_out(track)
+        return await build_track_out(self._session, track, user_id=user_id, product_id=product_id)
 
     async def list_for_project(
         self, library_project_id: UUID, user_id: UUID, product_id: str
@@ -124,7 +124,7 @@ class TrackService:
         tracks = await self._tracks.list_for_project(
             library_project_id, user_id=user_id, product_id=product_id
         )
-        return [track_out(t) for t in tracks]
+        return await build_track_outs(self._session, tracks, user_id=user_id, product_id=product_id)
 
     async def reorder(
         self,
@@ -153,7 +153,9 @@ class TrackService:
         reordered = await self._tracks.list_for_project(
             library_project_id, user_id=user_id, product_id=product_id
         )
-        return [track_out(t) for t in reordered]
+        return await build_track_outs(
+            self._session, reordered, user_id=user_id, product_id=product_id
+        )
 
     async def get_detail(self, track_id: UUID, user_id: UUID, product_id: str) -> TrackDetail:
         # The track and the rows its pointers name come from ONE statement, so a concurrent
@@ -179,12 +181,15 @@ class TrackService:
             if audio_row is not None
             else None
         )
-        base = track_out(track)
+        base = await build_track_out(self._session, track, user_id=user_id, product_id=product_id)
         return TrackDetail(
             id=base.id,
             library_project_id=base.library_project_id,
             position=base.position,
             title=base.title,
+            caption=base.caption,
+            story=base.story,
+            artwork=base.artwork,
             current_plan_version_id=base.current_plan_version_id,
             current_lyrics_version_id=base.current_lyrics_version_id,
             current_audio_version_id=current_audio.id if current_audio is not None else None,
@@ -198,21 +203,35 @@ class TrackService:
     async def patch(
         self, track_id: UUID, user_id: UUID, product_id: str, data: TrackPatch
     ) -> TrackOut:
-        track = await self._tracks.get(track_id, user_id=user_id, product_id=product_id)
-        if track is None:
+        current = await self._tracks.get(track_id, user_id=user_id, product_id=product_id)
+        if current is None:
             raise StudioNotFound
-        if data.title is msgspec.UNSET:
-            return track_out(track)
-        updated = await self._tracks.update_title(
+        changes: dict[str, object] = {}
+        issues: list[DocumentIssue] = []
+        if data.title is not msgspec.UNSET:
+            changes["title"] = _normalize_title(data.title, TrackPatch)
+        if data.caption is not msgspec.UNSET:
+            caption = None if data.caption is None else normalize_text(data.caption) or None
+            changes["caption"] = caption
+        if data.story is not msgspec.UNSET:
+            changes["story"] = normalize_block(data.story)
+        collect_text_issues(msgspec.structs.replace(data, **changes), issues)
+        if issues:
+            raise StudioDocumentInvalid(tuple(issues))
+        if not changes:
+            return await build_track_out(
+                self._session, current, user_id=user_id, product_id=product_id
+            )
+        updated = await self._tracks.update_fields(
             track_id,
             user_id=user_id,
             product_id=product_id,
-            title=_normalize_title(data.title, TrackPatch),
+            changes=changes,
         )
         if updated is None:
             raise StudioNotFound
-        logger.info("studio.track_renamed", track_id=str(track_id))
-        return track_out(updated)
+        logger.info("studio.track_patched", track_id=str(track_id), fields=sorted(changes))
+        return await build_track_out(self._session, updated, user_id=user_id, product_id=product_id)
 
     async def delete(self, track_id: UUID, user_id: UUID, product_id: str) -> None:
         """Delete a track and (by cascade) all its versions, audio versions, finished runs and
@@ -258,6 +277,9 @@ class TrackService:
             *await self._audio.hold_ids_of_track(track_id),
             *await StudioShotPickRepository(self._session).hold_ids_of_track(track_id),
         ]
+        artwork_holds = int(track.artwork_hold_id is not None)
+        if track.artwork_hold_id is not None:
+            hold_ids.append(track.artwork_hold_id)
         await self._tracks.delete(track_id, user_id=user_id, product_id=product_id)
         await self._holds.release(hold_ids)
         logger.info(
@@ -265,4 +287,5 @@ class TrackService:
             track_id=str(track_id),
             project_id=str(track.library_project_id),
             audio_version_count=len(hold_ids),
+            artwork_holds=artwork_holds,
         )

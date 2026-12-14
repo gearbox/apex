@@ -50,6 +50,7 @@ _MIGRATION_067_PATH = _MIGRATION_065_PATH.with_name("067_studio_plan_suno_option
 _MIGRATION_068_PATH = _MIGRATION_065_PATH.with_name("068_studio_shot_takes.py")
 _MIGRATION_069_PATH = _MIGRATION_065_PATH.with_name("069_mcp_oauth.py")
 _MIGRATION_070_PATH = _MIGRATION_065_PATH.with_name("070_studio_track_releases.py")
+_MIGRATION_071_PATH = _MIGRATION_065_PATH.with_name("071_studio_release_kit.py")
 _TABLES = (
     "studio_artists",
     "studio_project_profiles",
@@ -110,6 +111,7 @@ def _run(connection: Connection, action: str, *, revision: str = "055") -> None:
         "068": lambda: _load_migration(_MIGRATION_068_PATH, "revision_068"),
         "069": lambda: _load_migration(_MIGRATION_069_PATH, "revision_069"),
         "070": lambda: _load_migration(_MIGRATION_070_PATH, "revision_070"),
+        "071": lambda: _load_migration(_MIGRATION_071_PATH, "revision_071"),
     }[revision]()
     with Operations.context(MigrationContext.configure(connection)):
         getattr(migration, action)()
@@ -144,13 +146,15 @@ async def test_upgrade_downgrade_upgrade_round_trip(db_engine: AsyncEngine) -> N
         transaction = await connection.begin()
         assert await _tables(connection) == set(_TABLES)
 
-        # newest first: 070's releases reference tracks and audio, 066's storyboards sit on the audio and timeline tables,
+        # newest first: 071's artwork pointers reference holds, 070's releases reference tracks and audio,
+        # 066's storyboards sit on the audio and timeline tables,
         # 065's Suno generations sit on 055's tracks and on 062's unique key over
         # them, 064 renames 060's ledger, 063's timelines sit on 062's audio versions,
         # whose table and columns sit on
         # 055's tracks (and on 061's holds), 061's
         # column and FK sit on 055's artists, 060's tables reference 055's artists (and 059's
         # unique key on them), 059's table references 055's artists, 057's references 055's tracks
+        await connection.run_sync(_run, "downgrade", revision="071")
         await connection.run_sync(_run, "downgrade", revision="070")
         await connection.run_sync(_run, "downgrade", revision="069")
         await connection.run_sync(_run, "downgrade", revision="068")
@@ -183,6 +187,7 @@ async def test_upgrade_downgrade_upgrade_round_trip(db_engine: AsyncEngine) -> N
         await connection.run_sync(_run, "upgrade", revision="068")
         await connection.run_sync(_run, "upgrade", revision="069")
         await connection.run_sync(_run, "upgrade", revision="070")
+        await connection.run_sync(_run, "upgrade", revision="071")
         assert await _tables(connection) == set(_TABLES)
         await transaction.rollback()
 

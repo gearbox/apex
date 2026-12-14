@@ -57,8 +57,6 @@ from src.api.schemas.studio import (
 )
 from src.api.services.library_holds import (
     AssetHolder,
-    AssetNotEligibleError,
-    AssetNotFoundError,
 )
 from src.api.services.library_media import build_media_object
 from src.core.enums import (
@@ -67,7 +65,7 @@ from src.core.enums import (
     StudioDocumentKind,
     StudioTrackAudioOrigin,
 )
-from src.core.library_ref import AssetRef, LibraryAssetSource, parse_asset_ref
+from src.core.library_ref import AssetRef, LibraryAssetSource
 from src.core.uid import new_id
 from src.db.integrity import violated_constraint
 from src.db.models.studio import (
@@ -88,8 +86,6 @@ from src.db.repositories.studio_track_release import StudioTrackReleaseRepositor
 from src.db.repositories.user_image import UserImageRepository
 from src.studio.constraints import MAX_AUDIO_VERSIONS_PER_TRACK, collect_text_issues
 from src.studio.errors import (
-    AssetNotEligible,
-    AssetNotFound,
     AudioHasTimelines,
     AudioInUseByRun,
     AudioVersionIsCurrent,
@@ -106,6 +102,7 @@ from src.studio.errors import (
     VersionKindMismatch,
     VersionNotFound,
 )
+from src.studio.services.holds import hold_studio_asset, parse_asset_field
 from src.studio.services.mappers import decode_lyrics, decode_plan
 from src.studio.validation import check_pair_compatible
 
@@ -124,7 +121,6 @@ __all__ = ["AudioSource", "TrackAudioService", "build_audio_outs"]
 logger = structlog.get_logger(__name__)
 
 _EMPTY: Final = "empty_after_normalization"
-_INVALID_ASSET: Final = "invalid_asset_ref"
 
 _ACCEPTED_KINDS: Final = frozenset({MediaKind.AUDIO})
 """A track audio version pins audio only."""
@@ -566,11 +562,7 @@ class TrackAudioService:
 
     @staticmethod
     def _asset(raw: str, path: str, issues: list[DocumentIssue]) -> AssetRef | None:
-        try:
-            return parse_asset_ref(raw)
-        except ValueError:
-            issues.append(DocumentIssue(path, _INVALID_ASSET))
-            return None
+        return parse_asset_field(raw, path, issues)
 
     @staticmethod
     def _label(raw: str | None, issues: list[DocumentIssue]) -> str | None:
@@ -637,18 +629,14 @@ class TrackAudioService:
         self, asset: AssetRef, audio_id: UUID, *, user_id: UUID, product_id: str
     ) -> UUID:
         """Pin ``asset`` for the version; the library's errors become the studio's."""
-        try:
-            return await self._holds.hold(
-                asset,
-                holder=AssetHolder(kind=TRACK_AUDIO_HOLDER_KIND, id=audio_id),
-                user_id=user_id,
-                product_id=product_id,
-                accept=_ACCEPTED_KINDS,
-            )
-        except AssetNotFoundError as exc:
-            raise AssetNotFound from exc
-        except AssetNotEligibleError as exc:
-            raise AssetNotEligible(exc.reason.value) from exc
+        return await hold_studio_asset(
+            self._holds,
+            asset,
+            holder=AssetHolder(kind=TRACK_AUDIO_HOLDER_KIND, id=audio_id),
+            user_id=user_id,
+            product_id=product_id,
+            accept=_ACCEPTED_KINDS,
+        )
 
     async def _asset_duration(self, asset: AssetRef, user_id: UUID) -> int:
         """The pinned asset's duration, read **after** the hold took its lock on the asset row.

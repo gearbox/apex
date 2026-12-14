@@ -160,6 +160,19 @@ class TestPatchProjectHttp:
         assert "404" in responses
         assert "409" in responses
 
+    def test_openapi_description_limit_is_on_the_string_branch(
+        self, jwt_service: JWTService
+    ) -> None:
+        service = AsyncMock(spec=LibraryProjectService)
+
+        with _make_client(service, jwt_service) as client:
+            description = client.app.openapi_schema.components.schemas[
+                "LibraryProjectPatch"
+            ].properties["description"]
+
+        assert description.one_of[0].type.value == "string"
+        assert description.one_of[0].max_length == 4_000
+
 
 class TestGetProjectHttp:
     def test_unknown_id_returns_404(

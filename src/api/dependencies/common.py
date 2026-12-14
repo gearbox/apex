@@ -140,6 +140,7 @@ from src.llm.registry import LlmModelRegistry
 from src.studio.chat.supervisor import ChatTaskSupervisor
 from src.studio.constraints import SUNO_SONGS_PER_GENERATION
 from src.studio.services.artist import ArtistService
+from src.studio.services.artwork import ArtworkService
 from src.studio.services.cast import CastService
 from src.studio.services.chat import ChatService
 from src.studio.services.chat_context import ArtistChatContextAssembler
@@ -149,7 +150,10 @@ from src.studio.services.importer import SunoImportService
 from src.studio.services.memory import MemoryService
 from src.studio.services.memory_draft import MemoryDraftService
 from src.studio.services.project import StudioProjectService
-from src.studio.services.project_deletion_guard import StudioProjectDeletionGuard
+from src.studio.services.project_deletion_guard import (
+    StudioProjectArtworkRelease,
+    StudioProjectDeletionGuard,
+)
 from src.studio.services.run import StudioRunService
 from src.studio.services.run_events import StudioRunEvents
 from src.studio.services.storyboard import StoryboardService
@@ -824,9 +828,14 @@ def get_library_service(session: AsyncSession) -> LibraryService:
     return LibraryService(session=session)
 
 
-def get_library_project_service(session: AsyncSession) -> LibraryProjectService:
-    """Provide LibraryProjectService per-request, with the contexts that may veto a delete."""
-    return LibraryProjectService(session=session, deletion_guards=(StudioProjectDeletionGuard(),))
+def get_library_project_service(session: AsyncSession, settings: Settings) -> LibraryProjectService:
+    """Provide LibraryProjectService with Studio's project-delete ports wired in."""
+    holds = AssetHoldService(session, retention_days=settings.retention_days)
+    return LibraryProjectService(
+        session=session,
+        deletion_guards=(StudioProjectDeletionGuard(),),
+        deletion_hooks=(StudioProjectArtworkRelease(holds),),
+    )
 
 
 def get_library_tag_service(session: AsyncSession) -> LibraryTagService:
@@ -854,9 +863,18 @@ def get_studio_memory_service(session: AsyncSession) -> MemoryService:
     return MemoryService(session)
 
 
-def get_studio_project_service(session: AsyncSession) -> StudioProjectService:
-    """Provide the StudioProjectService per-request."""
-    return StudioProjectService(session)
+def get_studio_project_service(session: AsyncSession, settings: Settings) -> StudioProjectService:
+    """Provide StudioProjectService with the library hold lifecycle."""
+    return StudioProjectService(
+        session, AssetHoldService(session, retention_days=settings.retention_days)
+    )
+
+
+def get_studio_artwork_service(session: AsyncSession, settings: Settings) -> ArtworkService:
+    """Provide ArtworkService and its transaction-sharing library hold service."""
+    return ArtworkService(
+        session, AssetHoldService(session, retention_days=settings.retention_days)
+    )
 
 
 def get_studio_track_service(session: AsyncSession, settings: Settings) -> TrackService:
@@ -2574,6 +2592,7 @@ dependencies = {
     "studio_timeline_service": Provide(get_studio_timeline_service, sync_to_thread=False),
     "studio_memory_service": Provide(get_studio_memory_service, sync_to_thread=False),
     "studio_project_service": Provide(get_studio_project_service, sync_to_thread=False),
+    "studio_artwork_service": Provide(get_studio_artwork_service, sync_to_thread=False),
     "studio_track_service": Provide(get_studio_track_service, sync_to_thread=False),
     "studio_version_service": Provide(get_studio_version_service, sync_to_thread=False),
     "studio_export_service": Provide(get_studio_export_service, sync_to_thread=False),

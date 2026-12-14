@@ -16,6 +16,8 @@ from typing import TYPE_CHECKING, ClassVar, Literal
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from src.core.enums import ArtworkIneligibleReason
+
 __all__ = [
     "AnalysisNotFound",
     "ArtistBusy",
@@ -23,6 +25,7 @@ __all__ = [
     "ArtistLimitReached",
     "ArtistNameConflict",
     "ArtistNotFound",
+    "ArtworkNotEligible",
     "AssetNotEligible",
     "AssetNotFound",
     "AudioHasNoLyrics",
@@ -295,6 +298,33 @@ class AssetNotEligible(StudioError):
 
     def __init__(self, reason: str) -> None:
         super().__init__({"reason": reason})
+
+
+class ArtworkNotEligible(StudioError):
+    """The image is held fine but cannot be artwork; ``detail.reason`` says why (RK-4, RK-12)."""
+
+    code = "artwork_not_eligible"
+    status_code = 422
+    message = "The image cannot be used as artwork."
+
+    def __init__(
+        self,
+        reason: ArtworkIneligibleReason,
+        *,
+        asset: str,
+        width: int | None,
+        height: int | None,
+        content_type: str,
+    ) -> None:
+        super().__init__(
+            {
+                "reason": reason.value,
+                "asset": asset,
+                "width": width,
+                "height": height,
+                "content_type": content_type,
+            }
+        )
 
 
 # --- 400 / 422 -------------------------------------------------------------------------------

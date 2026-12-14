@@ -60,10 +60,10 @@ from src.studio.services.mappers import (
     decode_lyrics,
     decode_plan,
     require_current_row,
-    track_out,
     version_detail,
     version_summary,
 )
+from src.studio.services.read_models import build_track_out
 from src.studio.validation import (
     check_pair_compatible,
     content_hash,
@@ -535,7 +535,7 @@ class DocumentVersionService:
                 lyrics_version_id=str(lyrics_id) if lyrics_id else None,
                 audio_version_id=str(audio_id) if audio_id else None,
             )
-        return track_out(track)
+        return await build_track_out(self._session, track, user_id=user_id, product_id=product_id)
 
     # -- delete ------------------------------------------------------------------------------
 

@@ -17,6 +17,7 @@ from msgspec import Meta
 from src.api.schemas.media import MediaObject
 from src.core.enums import (
     ExternalProvider,
+    StudioArtworkSource,
     StudioDocumentKind,
     StudioDocumentOrigin,
     StudioExportTarget,
@@ -48,6 +49,8 @@ from src.studio.constraints import (
     RELEASE_URL_MAX,
     SUNO_MODEL_PATTERN,
     SUNO_VARIETY_MAX,
+    TRACK_CAPTION_MAX,
+    TRACK_STORY_MAX,
 )
 from src.studio.documents import (
     LanguageTag,
@@ -61,6 +64,8 @@ __all__ = [
     "ArtistCreate",
     "ArtistOut",
     "ArtistPatch",
+    "ArtworkOut",
+    "ArtworkPut",
     "CastLookIn",
     "CastLookOut",
     "CastLookPatch",
@@ -127,6 +132,8 @@ _AestheticRefs = Annotated[
 ]
 _Tags = Annotated[list[Tag], Meta(max_length=40)]
 _TrackTitle = Annotated[str, Meta(min_length=1, max_length=200)]
+_TrackCaption = Annotated[str, Meta(max_length=TRACK_CAPTION_MAX)]
+_TrackStory = Annotated[str, Meta(max_length=TRACK_STORY_MAX)]
 _Concept = Annotated[str, Meta(max_length=8000)]
 _MemoryTitle = Annotated[str, Meta(min_length=1, max_length=MEMORY_TITLE_MAX)]
 _MemoryBody = Annotated[str, Meta(min_length=1, max_length=MEMORY_BODY_MAX)]
@@ -365,10 +372,24 @@ class ProjectProfilePut(msgspec.Struct, forbid_unknown_fields=True, kw_only=True
     concept: _Concept | None = None
 
 
+class ArtworkPut(msgspec.Struct, forbid_unknown_fields=True, kw_only=True):
+    """Artwork asset reference, square JPEG/PNG of at least 800 px per edge."""
+
+    asset: _AssetRefText
+
+
+class ArtworkOut(msgspec.Struct, kw_only=True):
+    source: StudioArtworkSource
+    asset: MediaObject
+    distribution_ready: bool
+
+
 class ProjectProfileOut(msgspec.Struct, kw_only=True):
     library_project_id: UUID
     name: str
     """The library project's name."""
+    description: str | None
+    artwork: ArtworkOut | None
     release_kind: StudioReleaseKind
     artist_id: UUID | None
     concept: str | None
@@ -383,6 +404,10 @@ class TrackCreate(msgspec.Struct, forbid_unknown_fields=True, kw_only=True):
 
 class TrackPatch(msgspec.Struct, forbid_unknown_fields=True, kw_only=True):
     title: _TrackTitle | msgspec.UnsetType = msgspec.UNSET
+    caption: _TrackCaption | msgspec.UnsetType | None = msgspec.UNSET
+    """One line, ≤ 140 after normalization; ``null`` or blank clears."""
+    story: _TrackStory | msgspec.UnsetType | None = msgspec.UNSET
+    """Prose (line breaks kept), ≤ 4,000 after normalization; ``null`` or blank clears."""
 
 
 class TrackOrderPut(msgspec.Struct, forbid_unknown_fields=True, kw_only=True):
@@ -395,6 +420,9 @@ class TrackOut(msgspec.Struct, kw_only=True):
     library_project_id: UUID
     position: int
     title: str
+    caption: str | None
+    story: str | None
+    artwork: ArtworkOut | None
     current_plan_version_id: UUID | None
     current_lyrics_version_id: UUID | None
     current_audio_version_id: UUID | None

@@ -22,6 +22,7 @@ from src.core.enums import (
 )
 from src.db.models.studio import StudioDocumentVersion, StudioTrack
 from src.studio.services.artist import ArtistService
+from src.studio.services.artwork import ArtworkService
 from src.studio.services.export import ExportService
 from src.studio.services.importer import SunoImportService
 from src.studio.services.project import StudioProjectService
@@ -55,12 +56,14 @@ class StudioWorld:
     exports: ExportService = field(init=False)
     imports: SunoImportService = field(init=False)
     audio: TrackAudioService = field(init=False)
+    artwork: ArtworkService = field(init=False)
 
     def __post_init__(self) -> None:
         self.artists = ArtistService(self.session)
-        self.projects = StudioProjectService(self.session)
+        self.projects = StudioProjectService(self.session, make_holds(self.session))
         self.tracks = TrackService(self.session, make_holds(self.session))
         self.audio = TrackAudioService(self.session, make_holds(self.session))
+        self.artwork = ArtworkService(self.session, make_holds(self.session))
         self.versions = DocumentVersionService(self.session)
         self.exports = ExportService(self.session)
         self.imports = SunoImportService(self.session, versions=self.versions)

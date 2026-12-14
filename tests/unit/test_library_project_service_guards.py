@@ -35,8 +35,20 @@ def _session() -> MagicMock:
     return session
 
 
-def _service(*guards: _Guard) -> LibraryProjectService:
-    return LibraryProjectService(MagicMock(), deletion_guards=guards)  # type: ignore[arg-type]
+def _service(*guards: _Guard, hooks: tuple[object, ...] = ()) -> LibraryProjectService:
+    return LibraryProjectService(
+        MagicMock(),
+        deletion_guards=guards,
+        deletion_hooks=hooks,  # type: ignore[arg-type]
+    )  # type: ignore[arg-type]
+
+
+class _Hook:
+    def __init__(self, events: list[str]) -> None:
+        self.events = events
+
+    async def before_delete(self, *_: object, **__: object) -> None:
+        self.events.append("hook")
 
 
 def _repo(*, exists: bool = True, delete: AsyncMock | None = None) -> MagicMock:
@@ -85,6 +97,20 @@ async def test_guards_with_no_blockers_allow_the_delete() -> None:
     assert await _delete(_service(_Guard([])), repo) is True
 
 
+async def test_deletion_hooks_run_after_guards_and_before_the_delete() -> None:
+    events: list[str] = []
+
+    async def delete(*_: object, **__: object) -> bool:
+        events.append("delete")
+        return True
+
+    repo = _repo(delete=AsyncMock(side_effect=delete))
+    guard = _Guard([])
+    assert await _delete(_service(guard, hooks=(_Hook(events),)), repo) is True
+    assert guard.calls == 1
+    assert events == ["hook", "delete"]
+
+
 async def test_fk_race_after_the_guards_ran_becomes_in_use_not_a_500() -> None:
     guard = _Guard([], [ProjectDeletionBlocker("studio_tracks", 1)])  # clear first, blocked after
     repo = _repo(delete=AsyncMock(side_effect=IntegrityError("DELETE", {}, Exception("fk"))))
@@ -102,3 +128,5 @@ async def test_integrity_error_without_a_blocker_is_not_masked() -> None:
 def test_guards_are_a_required_argument() -> None:
     with pytest.raises(TypeError):
         LibraryProjectService(MagicMock())  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        LibraryProjectService(MagicMock(), deletion_guards=())  # type: ignore[call-arg]

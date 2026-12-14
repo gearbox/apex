@@ -29,6 +29,7 @@ from src.api.dependencies.auth import get_current_user_id
 from src.api.schemas.errors import ErrorEnvelope
 from src.api.schemas.pagination import CursorPage
 from src.api.schemas.studio import (
+    ArtworkPut,
     ProjectProfileOut,
     ProjectProfilePut,
     TrackCreate,
@@ -37,6 +38,7 @@ from src.api.schemas.studio import (
 )
 from src.api.security import auth_guard
 from src.api.security.studio import studio_feature_guard
+from src.studio.services.artwork import ArtworkService
 from src.studio.services.project import StudioProjectService
 from src.studio.services.track import TrackService
 
@@ -51,6 +53,17 @@ _ERRORS = {
     ),
     422: ResponseSpec(
         data_container=ErrorEnvelope, description="document_invalid or track_order_mismatch."
+    ),
+}
+
+_ARTWORK_ERRORS = {
+    404: ResponseSpec(
+        data_container=ErrorEnvelope,
+        description="not_found or asset_not_found.",
+    ),
+    422: ResponseSpec(
+        data_container=ErrorEnvelope,
+        description="document_invalid, asset_not_eligible or artwork_not_eligible.",
     ),
 }
 
@@ -112,6 +125,39 @@ class StudioProjectController(Controller):
             project_id, current_user_id, product_id, data
         )
         return Response(content=profile, status_code=HTTP_201_CREATED if created else HTTP_200_OK)
+
+    @put(
+        "/{project_id:uuid}/artwork",
+        status_code=HTTP_200_OK,
+        responses=_ARTWORK_ERRORS,
+    )
+    async def put_project_artwork(
+        self,
+        current_user_id: UUID,
+        product_id: str,
+        project_id: UUID,
+        data: ArtworkPut,
+        studio_artwork_service: ArtworkService,
+    ) -> ProjectProfileOut:
+        """Pin a caller-owned square JPEG or PNG as this project's artwork."""
+        return await studio_artwork_service.set_project(
+            project_id, current_user_id, product_id, data
+        )
+
+    @delete(
+        "/{project_id:uuid}/artwork",
+        status_code=HTTP_200_OK,
+        responses=_ARTWORK_ERRORS,
+    )
+    async def delete_project_artwork(
+        self,
+        current_user_id: UUID,
+        product_id: str,
+        project_id: UUID,
+        studio_artwork_service: ArtworkService,
+    ) -> ProjectProfileOut:
+        """Clear project artwork and return the resulting profile."""
+        return await studio_artwork_service.clear_project(project_id, current_user_id, product_id)
 
     @delete("/{project_id:uuid}", status_code=HTTP_204_NO_CONTENT, responses=_ERRORS)
     async def delete_project(

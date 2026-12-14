@@ -19,6 +19,7 @@ from src.api.schemas.library import (
     BulkSetFavorite,
     BulkSetProject,
     LibraryAssetPatch,
+    LibraryProjectCreate,
     LibraryProjectPatch,
 )
 from src.api.schemas.pagination import decode_library_cursor, encode_library_cursor
@@ -135,6 +136,31 @@ class TestTriStatePatchParsing:
         raw = msgspec.json.encode({"name": "x" * 101})
         with pytest.raises(msgspec.ValidationError):
             msgspec.json.decode(raw, type=LibraryProjectPatch)
+
+    def test_project_descriptions_accept_4000_and_reject_4001(self) -> None:
+        accepted = "d" * 4_000
+        assert (
+            msgspec.json.decode(
+                msgspec.json.encode({"name": "Project", "description": accepted}),
+                type=LibraryProjectCreate,
+            ).description
+            == accepted
+        )
+        assert (
+            msgspec.json.decode(
+                msgspec.json.encode({"description": accepted}), type=LibraryProjectPatch
+            ).description
+            == accepted
+        )
+        with pytest.raises(msgspec.ValidationError):
+            msgspec.json.decode(
+                msgspec.json.encode({"name": "Project", "description": accepted + "d"}),
+                type=LibraryProjectCreate,
+            )
+        with pytest.raises(msgspec.ValidationError):
+            msgspec.json.decode(
+                msgspec.json.encode({"description": accepted + "d"}), type=LibraryProjectPatch
+            )
 
 
 class TestProjectNameNormalization:

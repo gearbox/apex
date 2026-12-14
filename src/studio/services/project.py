@@ -24,7 +24,7 @@ from src.studio.errors import (
     StudioDocumentInvalid,
     StudioNotFound,
 )
-from src.studio.services.mappers import project_out
+from src.studio.services.read_models import build_project_outs
 from src.studio.validation import normalize_block
 
 if TYPE_CHECKING:
@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from src.api.schemas.studio import ProjectProfileOut, ProjectProfilePut
+    from src.api.services.library_holds import AssetHoldService
 
 __all__ = ["StudioProjectService"]
 
@@ -42,8 +43,9 @@ logger = structlog.get_logger(__name__)
 class StudioProjectService:
     """Enables studio on a library project, and lists / reads / disables it."""
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(self, session: AsyncSession, holds: AssetHoldService) -> None:
         self._session = session
+        self._holds = holds
         self._profiles = StudioProjectRepository(session)
         self._artists = StudioArtistRepository(session)
         self._tracks = StudioTrackRepository(session)
@@ -115,7 +117,9 @@ class StudioProjectService:
             user_id=str(user_id),
             release_kind=data.release_kind.value,
         )
-        return project_out(row), created
+        return (
+            await build_project_outs(self._session, [row], user_id=user_id, product_id=product_id)
+        )[0], created
 
     async def get_profile(
         self, library_project_id: UUID, user_id: UUID, product_id: str
@@ -125,7 +129,9 @@ class StudioProjectService:
         )
         if row is None:
             raise StudioNotFound
-        return project_out(row)
+        return (
+            await build_project_outs(self._session, [row], user_id=user_id, product_id=product_id)
+        )[0]
 
     async def list_profiles(
         self, user_id: UUID, product_id: str, *, limit: int, cursor: str | None
@@ -149,7 +155,9 @@ class StudioProjectService:
             else None
         )
         return CursorPage(
-            items=[project_out(row) for row in page],
+            items=await build_project_outs(
+                self._session, page, user_id=user_id, product_id=product_id
+            ),
             limit=limit,
             has_more=has_more,
             next_cursor=next_cursor,
@@ -169,7 +177,11 @@ class StudioProjectService:
             > 0
         ):
             raise ProjectHasTracks
-        await self._profiles.delete(library_project_id, user_id=user_id, product_id=product_id)
+        artwork_hold_id = profile.artwork_hold_id
+        async with self._session.begin_nested():
+            await self._profiles.delete(library_project_id, user_id=user_id, product_id=product_id)
+            if artwork_hold_id is not None:
+                await self._holds.release([artwork_hold_id])
         logger.info(
             "studio.project_disabled", project_id=str(library_project_id), user_id=str(user_id)
         )

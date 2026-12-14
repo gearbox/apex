@@ -46,6 +46,9 @@ def _track(*, plan: UUID | None = None, lyrics: UUID | None = None) -> SimpleNam
         library_project_id=new_id(),
         position=0,
         title="Track",
+        caption=None,
+        story=None,
+        artwork_hold_id=None,
         current_plan_version_id=plan,
         current_lyrics_version_id=lyrics,
         current_audio_version_id=None,
@@ -77,7 +80,9 @@ def _version_service(track: SimpleNamespace, rows: dict[UUID, Any]) -> DocumentV
 
 def _track_service(rows: dict[UUID, Any], track: SimpleNamespace) -> tuple[TrackService, AsyncMock]:
     """A service whose single-statement read answers from ``rows`` (a missing row reads ``None``)."""
-    service = TrackService(MagicMock(), MagicMock())
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=MagicMock(all=MagicMock(return_value=[])))
+    service = TrackService(session, MagicMock())
 
     async def get_with_current_versions(_track_id: UUID, **_: object) -> Any:
         return (

@@ -34,6 +34,7 @@ from src.api.dependencies.common import (
     get_library_project_service,
     get_product_id,
     get_studio_artist_service,
+    get_studio_artwork_service,
     get_studio_export_service,
     get_studio_project_service,
     get_studio_version_service,
@@ -47,6 +48,7 @@ from src.api.security.jwt import JWTConfig, JWTService
 from src.api.services.legal.errors import LegalAcceptanceRequiredError
 from src.api.services.library_project import LibraryProjectInUseError
 from src.api.services.token_revocation import TokenRevocationService
+from src.core.config import Settings
 from src.core.enums import StudioSectionKind as K
 from src.core.product_registry import SYNTHARA_CONFIG, VEX_CONFIG
 from src.db.models.library import LibraryProject
@@ -99,6 +101,9 @@ def _build_app(
     def dep(fn: Callable[..., Any]) -> Provide:
         return Provide(fn, sync_to_thread=False)
 
+    def provide_settings() -> Settings:
+        return Settings(_env_file=None, jwt_secret_key=SECRET)  # pyright: ignore[reportCallIssue]
+
     app = Litestar(
         route_handlers=[
             StudioArtistController,
@@ -108,9 +113,11 @@ def _build_app(
         ],
         dependencies={
             "session": Provide(provide_session),
+            "settings": dep(provide_settings),
             "product_id": dep(get_product_id),
             "studio_artist_service": dep(get_studio_artist_service),
             "studio_project_service": dep(get_studio_project_service),
+            "studio_artwork_service": dep(get_studio_artwork_service),
             "studio_track_service": dep(provide_track_service),
             "studio_version_service": dep(get_studio_version_service),
             "studio_export_service": dep(get_studio_export_service),
@@ -244,7 +251,7 @@ class TestFeatureGating:
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         requests = _every_studio_request(_build_app(session_factory))
-        assert len(requests) == 22  # 2+3+1+3+2+1+3+2+2+1+1+1 — the endpoint table in the contract
+        assert len(requests) == 26  # the route table includes four track/project artwork routes
 
     async def test_kill_switch_hides_every_method_before_auth_and_db(
         self,
@@ -318,7 +325,7 @@ class TestJourney:
         artist_id = artist.json()["id"]
 
         enabled = await _enable(client, owner, artist_id=artist_id, concept="A concept")
-        assert enabled.status_code == 201
+        assert enabled.status_code == 201, enabled.text
         assert enabled.json()["track_count"] == 0
         assert (await _enable(client, owner, artist_id=artist_id)).status_code == 200  # replace
 

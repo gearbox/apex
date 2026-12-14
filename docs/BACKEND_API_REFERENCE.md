@@ -1,5 +1,11 @@
 # Backend API Reference — Apex REST API
 
+> _Last updated: 2026-12-14 — **Studio manual release kit (migration 071).** Tracks have a
+> caption, story and pinned artwork; track artwork falls back to the studio project's artwork.
+> New routes: `PUT` / `DELETE /v1/studio/tracks/{id}/artwork` and `PUT` / `DELETE
+> /v1/studio/projects/{id}/artwork` (all return 200 with the resolved DTO). See
+> `docs/contracts/studio-contract.md` §22 for limits, errors and fallback behavior._
+
 > _Last updated: 2026-12-07 — **Studio shots and takes (migration 068).** Render the shots of a
 > storyboard as Wan video takes after a confirmed quote, pick one take per shot, and rewrite a
 > shot's prompt with a new run kind. Additive: new routes, `Run.result_text`, run kind

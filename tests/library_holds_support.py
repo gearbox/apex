@@ -55,7 +55,9 @@ from src.db.models.library import LibraryAssetHold, LibraryAudioProfile
 from src.db.models.storage import GenerationJob, GenerationOutput, UserImage
 from src.db.models.user import User
 from src.studio.errors import StudioError
+from src.studio.services.artwork import ArtworkService
 from src.studio.services.cast import CastService
+from src.studio.services.project import StudioProjectService
 from src.studio.services.timeline import TimelineService
 from src.studio.services.track import TrackService
 from src.studio.services.track_audio import TrackAudioService
@@ -116,6 +118,8 @@ async def make_upload(
     is_thumbnail: bool = False,
     parent: UserImage | None = None,
     product_id: str | None = None,
+    width: int | None = 64,
+    height: int | None = 64,
 ) -> UserImage:
     """Insert and flush an upload (or a thumbnail of ``parent``)."""
     image_id = uuid4()
@@ -128,8 +132,8 @@ async def make_upload(
         content_type=content_type,
         size_bytes=100,
         format="png",
-        width=64,
-        height=64,
+        width=width,
+        height=height,
         is_thumbnail=is_thumbnail,
         parent_image_id=parent.id if parent is not None else None,
         thumbnail_max_edge=150 if is_thumbnail else None,
@@ -237,6 +241,8 @@ async def make_output(
     is_thumbnail: bool = False,
     parent: GenerationOutput | None = None,
     output_index: int = 0,
+    width: int | None = 64,
+    height: int | None = 64,
 ) -> GenerationOutput:
     """Insert and flush an output (or a thumbnail of ``parent``) of ``job``."""
     output_id = uuid4()
@@ -250,8 +256,8 @@ async def make_output(
         size_bytes=100,
         format="png",
         output_index=output_index,
-        width=64,
-        height=64,
+        width=width,
+        height=height,
         is_thumbnail=is_thumbnail,
         parent_output_id=parent.id if parent is not None else None,
         thumbnail_max_edge=150 if is_thumbnail else None,
@@ -410,6 +416,16 @@ def provide_track_audio_service(session: AsyncSession) -> TrackAudioService:
     return TrackAudioService(session, make_holds(session))
 
 
+def provide_artwork_service(session: AsyncSession) -> ArtworkService:
+    """The per-request artwork service for the real route integration tests."""
+    return ArtworkService(session, make_holds(session))
+
+
+def provide_project_service(session: AsyncSession) -> StudioProjectService:
+    """The per-request studio project service for the real route integration tests."""
+    return StudioProjectService(session, make_holds(session))
+
+
 def provide_track_release_service(session: AsyncSession) -> TrackReleaseService:
     """The per-request release service for the real route integration tests."""
     return TrackReleaseService(session)
@@ -475,6 +491,8 @@ def build_app(
             "studio_track_service": dep(provide_track_service),
             "studio_version_service": dep(provide_version_service),
             "studio_track_audio_service": dep(provide_track_audio_service),
+            "studio_artwork_service": dep(provide_artwork_service),
+            "studio_project_service": dep(provide_project_service),
             "studio_track_release_service": dep(provide_track_release_service),
             "studio_timeline_service": dep(provide_timeline_service),
             "studio_storyboard_service": dep(get_studio_storyboard_service),

@@ -46,12 +46,9 @@ from src.api.schemas.studio import (
 )
 from src.api.services.library_holds import (
     AssetHolder,
-    AssetNotEligibleError,
-    AssetNotFoundError,
 )
-from src.api.services.library_media import build_media_object
 from src.core.enums import MediaKind
-from src.core.library_ref import AssetRef, LibraryAssetSource, format_asset_ref, parse_asset_ref
+from src.core.library_ref import AssetRef, format_asset_ref
 from src.core.uid import new_id
 from src.db.integrity import violated_constraint
 from src.db.models.studio import CAST_PERFORMER_FK
@@ -61,14 +58,12 @@ from src.db.models.studio_cast import (
     MEMBER_NAME_UNIQUE,
     REFERENCE_LABEL_UNIQUE,
 )
-from src.db.repositories.output import OutputRepository
 from src.db.repositories.studio_cast import (
     CastReferenceRow,
     StudioCastLookRepository,
     StudioCastMemberRepository,
     StudioCastReferenceRepository,
 )
-from src.db.repositories.user_image import UserImageRepository
 from src.studio.constraints import (
     MAX_CAST_LOOKS,
     MAX_CAST_MEMBERS_PER_OWNER,
@@ -76,8 +71,6 @@ from src.studio.constraints import (
     collect_text_issues,
 )
 from src.studio.errors import (
-    AssetNotEligible,
-    AssetNotFound,
     CastLabelTaken,
     CastLimitReached,
     CastLookNameTaken,
@@ -92,6 +85,8 @@ from src.studio.errors import (
     StudioDocumentInvalid,
     StudioError,
 )
+from src.studio.services.held_media import held_image_media
+from src.studio.services.holds import hold_studio_asset, parse_asset_field
 from src.studio.validation import normalize_block
 
 if TYPE_CHECKING:
@@ -658,11 +653,7 @@ class CastService:
 
     @staticmethod
     def _asset(raw: str, path: str, issues: list[DocumentIssue]) -> AssetRef | None:
-        try:
-            return parse_asset_ref(raw)
-        except ValueError:
-            issues.append(DocumentIssue(path, _INVALID_ASSET))
-            return None
+        return parse_asset_field(raw, path, issues)
 
     @staticmethod
     def _shape_issues(reference_ids: Sequence[UUID], issues: list[DocumentIssue]) -> None:
@@ -690,18 +681,14 @@ class CastService:
         self, asset: AssetRef, reference_id: UUID, *, user_id: UUID, product_id: str
     ) -> UUID:
         """Pin ``asset`` for the reference; the library's errors become the studio's."""
-        try:
-            return await self._holds.hold(
-                asset,
-                holder=AssetHolder(kind=CAST_REFERENCE_HOLDER_KIND, id=reference_id),
-                user_id=user_id,
-                product_id=product_id,
-                accept=_CAST_REFERENCE_ACCEPTS,
-            )
-        except AssetNotFoundError as exc:
-            raise AssetNotFound from exc
-        except AssetNotEligibleError as exc:
-            raise AssetNotEligible(exc.reason.value) from exc
+        return await hold_studio_asset(
+            self._holds,
+            asset,
+            holder=AssetHolder(kind=CAST_REFERENCE_HOLDER_KIND, id=reference_id),
+            user_id=user_id,
+            product_id=product_id,
+            accept=_CAST_REFERENCE_ACCEPTS,
+        )
 
     async def _add_reference(
         self,
@@ -736,36 +723,9 @@ class CastService:
         self, rows: Collection[CastReferenceRow], user_id: UUID
     ) -> dict[_MediaKey, MediaObject]:
         """``MediaObject`` per ``(source, asset_id)``, through the library's one builder."""
-        upload_ids = sorted({r.asset_id for r in rows if r.source == LibraryAssetSource.UPLOAD})
-        output_ids = sorted({r.asset_id for r in rows if r.source == LibraryAssetSource.OUTPUT})
-        images = UserImageRepository(self._session)
-        outputs = OutputRepository(self._session)
-        uploads = await images.get_many(upload_ids, user_id=user_id)
-        upload_variants = await images.batch_derivatives(upload_ids)
-        generated = await outputs.get_many(output_ids, user_id=user_id)
-        output_variants = await outputs.batch_derivatives(output_ids)
-        media: dict[_MediaKey, MediaObject] = {}
-        for row in rows:
-            asset = (uploads if row.source == LibraryAssetSource.UPLOAD else generated).get(
-                row.asset_id
-            )
-            if asset is None:
-                # A hold keeps its asset alive (NO ACTION foreign key): this cannot happen.
-                raise RuntimeError("A cast reference points at a library asset that is gone.")
-            variants = (
-                upload_variants if row.source == LibraryAssetSource.UPLOAD else output_variants
-            ).get(row.asset_id, [])
-            media[(row.source.value, row.asset_id)] = build_media_object(
-                source=row.source,
-                asset_id=asset.id,
-                width=asset.width,
-                height=asset.height,
-                content_type=asset.content_type,
-                size_bytes=asset.size_bytes,
-                duration_ms=asset.duration_ms,
-                derivatives=variants,
-            )
-        return media
+        refs = {AssetRef(source=row.source, asset_id=row.asset_id) for row in rows}
+        built = await held_image_media(self._session, refs, user_id=user_id)
+        return {(ref.source.value, ref.asset_id): media for ref, media in built.items()}
 
     async def _reference_by_id(
         self, reference_id: UUID, member_id: UUID, user_id: UUID, product_id: str

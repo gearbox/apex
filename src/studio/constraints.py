@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Final, Literal
 import msgspec
 import msgspec.inspect as mi
 
+from src.core.enums import MediaFormat
 from src.core.suno import (
     SUNO_MODEL_PATTERN as _CORE_SUNO_MODEL_PATTERN,
 )
@@ -38,6 +39,9 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
 __all__ = [
+    "ARTWORK_CONTENT_TYPES",
+    "ARTWORK_DISTRIBUTION_EDGE",
+    "ARTWORK_MIN_EDGE",
     "AUDIO_LABEL_MAX",
     "CAST_APPEARANCE_MAX",
     "CAST_DESCRIPTION_MAX",
@@ -92,6 +96,8 @@ __all__ = [
     "TAKE_PROMPT_MAX_CHARS",
     "TOO_LONG",
     "TOO_MANY",
+    "TRACK_CAPTION_MAX",
+    "TRACK_STORY_MAX",
     "collect_count_issues",
     "collect_range_issues",
     "collect_text_issues",
@@ -165,6 +171,18 @@ RELEASE_NOTE_MAX: Final = 1_000
 """Characters in a track release's private note."""
 RELEASE_URL_MAX: Final = 2_048
 """Characters in a track release URL."""
+TRACK_CAPTION_MAX: Final = 140
+"""Characters in a track's caption (SoundCloud's caption limit)."""
+TRACK_STORY_MAX: Final = 4_000
+"""Characters in a track's story (SoundCloud's description limit)."""
+ARTWORK_MIN_EDGE: Final = 800
+"""Smallest accepted artwork edge in pixels (SoundCloud's recommendation)."""
+ARTWORK_DISTRIBUTION_EDGE: Final = 3_000
+"""Edge from which artwork meets the digital-store minimum (``distribution_ready``)."""
+ARTWORK_CONTENT_TYPES: Final = frozenset(
+    {MediaFormat.JPEG.content_type, MediaFormat.PNG.content_type}
+)
+"""Content types accepted for Studio artwork."""
 AUDIO_LABEL_MAX: Final = 60
 """Characters in an audio version's label."""
 MAX_TIMELINES_PER_AUDIO: Final = 50

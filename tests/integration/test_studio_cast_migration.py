@@ -49,6 +49,7 @@ _LATER = (
     ("068_studio_shot_takes.py", "revision_068"),
     ("069_mcp_oauth.py", "revision_069"),
     ("070_studio_track_releases.py", "revision_070"),
+    ("071_studio_release_kit.py", "revision_071"),
 )
 
 

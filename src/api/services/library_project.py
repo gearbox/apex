@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from src.api.services.library_project_guards import (
         ProjectDeletionBlocker,
         ProjectDeletionGuard,
+        ProjectDeletionHook,
     )
 
 logger = structlog.get_logger(__name__)
@@ -58,7 +59,11 @@ class LibraryProjectService:
     """Business logic for /v1/library/projects."""
 
     def __init__(
-        self, session: AsyncSession, *, deletion_guards: Sequence[ProjectDeletionGuard]
+        self,
+        session: AsyncSession,
+        *,
+        deletion_guards: Sequence[ProjectDeletionGuard],
+        deletion_hooks: Sequence[ProjectDeletionHook],
     ) -> None:
         """Create the service.
 
@@ -66,9 +71,12 @@ class LibraryProjectService:
             session: Request-scoped session.
             deletion_guards: Ports that may veto a delete (required, no default — a construction
                 site must decide, so a guard can never be forgotten by omission).
+            deletion_hooks: Context cleanup ports run after guards and immediately before the
+                delete, in the caller's transaction (required, no default).
         """
         self._session = session
         self._deletion_guards = tuple(deletion_guards)
+        self._deletion_hooks = tuple(deletion_hooks)
 
     async def list_projects(
         self,
@@ -255,6 +263,13 @@ class LibraryProjectService:
         await self._raise_if_blocked(project_id, user_id, product_id, session)
         try:
             async with session.begin_nested():
+                for hook in self._deletion_hooks:
+                    await hook.before_delete(
+                        project_id,
+                        user_id=user_id,
+                        product_id=product_id,
+                        session=session,
+                    )
                 deleted = await repo.delete(project_id, user_id=user_id, product_id=product_id)
         except IntegrityError:
             # Race: a dependent row appeared after the guards ran and a NO ACTION FK refused the

@@ -32,11 +32,16 @@ STUDIO_FILES = sorted(
         SRC / "db/models/studio.py",
         SRC / "db/models/studio_cast.py",
         SRC / "db/repositories/studio.py",
+        SRC / "db/repositories/studio_artwork.py",
         SRC / "db/repositories/studio_cast.py",
         SRC / "db/repositories/studio_track_audio.py",
         SRC / "db/repositories/studio_timeline.py",
         SRC / "db/repositories/studio_suno.py",
         SRC / "db/repositories/studio_takes.py",
+        SRC / "studio/services/artwork.py",
+        SRC / "studio/services/holds.py",
+        SRC / "studio/services/held_media.py",
+        SRC / "studio/services/read_models.py",
         *SRC.glob("api/routes/studio_*.py"),
         SRC / "api/schemas/studio.py",
         SRC / "api/schemas/studio_runs.py",
@@ -162,7 +167,14 @@ def test_the_library_defines_the_port_and_studio_implements_it() -> None:
     guard_module = SRC / "api/services/library_project_guards.py"
     assert not {m for m in _imported_modules(guard_module) if "studio" in m}
     studio_guard = SRC / "studio/services/project_deletion_guard.py"
-    assert "src.api.services.library_project_guards" in _imported_modules(studio_guard)
+    imports = _imported_modules(studio_guard)
+    assert "src.api.services.library_project_guards" in imports
+    source = guard_module.read_text()
+    assert "class ProjectDeletionGuard(Protocol)" in source
+    assert "class ProjectDeletionHook(Protocol)" in source
+    implementation = studio_guard.read_text()
+    assert "class StudioProjectDeletionGuard" in implementation
+    assert "class StudioProjectArtworkRelease" in implementation
 
 
 def test_renderers_never_name_the_full_document_or_the_artist_row() -> None:
@@ -201,6 +213,11 @@ def test_the_timeline_code_never_flushes_or_commits(path: Path) -> None:
         SRC / "db/repositories/library_hold.py",
         SRC / "api/services/library_holds.py",
         SRC / "studio/services/cast.py",
+        SRC / "db/repositories/studio_artwork.py",
+        SRC / "studio/services/artwork.py",
+        SRC / "studio/services/holds.py",
+        SRC / "studio/services/held_media.py",
+        SRC / "studio/services/read_models.py",
     ],
     ids=lambda p: str(p.relative_to(SRC)),
 )
