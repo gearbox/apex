@@ -47,6 +47,8 @@ _LATER = (
     ("065_suno_generation.py", "revision_065"),
     ("066_studio_storyboards.py", "revision_066"),
     ("068_studio_shot_takes.py", "revision_068"),
+    ("069_mcp_oauth.py", "revision_069"),
+    ("070_studio_track_releases.py", "revision_070"),
 )
 
 

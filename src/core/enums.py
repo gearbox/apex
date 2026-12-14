@@ -13,8 +13,22 @@ SearchKind = Literal["artist", "project", "track", "memory", "lyrics"]
 ReleaseKindArg = Literal["single", "ep", "album"]
 """A release kind accepted by the Studio catalog tools."""
 
-TrackInclude = Literal["plan", "lyrics", "audio", "suno", "analysis"]
+TrackInclude = Literal["plan", "lyrics", "audio", "suno", "analysis", "releases"]
 """A section of a Studio track exposed by the catalog tools."""
+
+
+class StudioReleaseDestination(StrEnum):
+    """Where a Studio track was released."""
+
+    SOUNDCLOUD = "soundcloud"
+    BANDCAMP = "bandcamp"
+    YOUTUBE = "youtube"
+    TIKTOK = "tiktok"
+    SUNO = "suno"
+    SPOTIFY = "spotify"
+    APPLE_MUSIC = "apple_music"
+    OTHER = "other"
+    OFFLINE = "offline"
 
 
 class Product(StrEnum):

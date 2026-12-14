@@ -12,9 +12,21 @@ from src.api.mcp.guard import mcp_studio_guard, mcp_tool_rate_guard
 from src.api.mcp.tools import mcp_tool_handlers
 from src.api.mcp.tools.search import SearchKinds
 from src.api.mcp.tools.tracks import TrackSections
-from src.api.schemas.mcp_catalog import ArtistPage, MemoryPage, ProjectPage, TrackPage
+from src.api.schemas.mcp_catalog import (
+    ArtistPage,
+    MemoryPage,
+    ProjectPage,
+    TrackPage,
+    TrackReleasePage,
+)
 from src.core.config import Settings
-from src.core.enums import ReleaseKindArg, SearchKind, StudioReleaseKind, TrackInclude
+from src.core.enums import (
+    ReleaseKindArg,
+    SearchKind,
+    StudioReleaseDestination,
+    StudioReleaseKind,
+    TrackInclude,
+)
 
 _UUID_PATTERN = r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 
@@ -27,7 +39,7 @@ def _settings(*, studio_enabled: bool) -> Settings:
     return settings.model_copy(update={"studio_enabled": studio_enabled})
 
 
-def test_registry_has_nine_tools_when_studio_is_enabled() -> None:
+def test_registry_has_ten_tools_when_studio_is_enabled() -> None:
     handlers = mcp_tool_handlers(_settings(studio_enabled=True))
 
     assert [handler.opt["mcp_tool"] for handler in handlers] == [
@@ -39,6 +51,7 @@ def test_registry_has_nine_tools_when_studio_is_enabled() -> None:
         "get_project",
         "list_tracks",
         "get_track",
+        "list_releases",
         "search_studio",
     ]
     for handler in handlers:
@@ -54,7 +67,7 @@ def test_registry_has_nine_tools_when_studio_is_enabled() -> None:
 
 
 def test_catalog_pages_have_the_shared_page_shape() -> None:
-    for page in (ArtistPage, MemoryPage, ProjectPage, TrackPage):
+    for page in (ArtistPage, MemoryPage, ProjectPage, TrackPage, TrackReleasePage):
         assert {field.name for field in msgspec.structs.fields(page)} >= {
             "items",
             "limit",
@@ -67,6 +80,25 @@ def test_tool_choice_literals_match_core_enums() -> None:
     assert get_args(get_args(get_args(SearchKinds)[0])[0]) == get_args(SearchKind)
     assert get_args(get_args(get_args(TrackSections)[0])[0]) == get_args(TrackInclude)
     assert set(get_args(ReleaseKindArg)) == {kind.value for kind in StudioReleaseKind}
+    release_handler = next(
+        handler
+        for handler in mcp_tool_handlers(_settings(studio_enabled=True))
+        if handler.opt["mcp_tool"] == "list_releases"
+    )
+    destination_type = get_type_hints(release_handler.fn, include_extras=True)["destination"]
+    destination_union = get_args(destination_type)[0]
+    assert StudioReleaseDestination in get_args(destination_union)
+    assert {destination.value for destination in StudioReleaseDestination} == {
+        "soundcloud",
+        "bandcamp",
+        "youtube",
+        "tiktok",
+        "suno",
+        "spotify",
+        "apple_music",
+        "other",
+        "offline",
+    }
 
 
 def test_registry_only_keeps_get_account_when_studio_is_disabled() -> None:
@@ -109,9 +141,16 @@ def test_argument_bounds_use_msgspec_meta_only() -> None:
             "cursor": {"max_length": 4096},
             "limit": {"ge": 1, "le": 50},
         },
+        "list_releases": {
+            "track_id": {"pattern": _UUID_PATTERN},
+            "project_id": {"pattern": _UUID_PATTERN},
+            "artist_id": {"pattern": _UUID_PATTERN},
+            "cursor": {"max_length": 4096},
+            "limit": {"ge": 1, "le": 50},
+        },
         "get_track": {
             "track_id": {"pattern": _UUID_PATTERN},
-            "include": {"min_length": 1, "max_length": 5},
+            "include": {"min_length": 1, "max_length": 6},
         },
         "search_studio": {
             "search_query": {"min_length": 2, "max_length": 100},

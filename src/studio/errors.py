@@ -33,8 +33,10 @@ __all__ = [
     "AudioNotFromSuno",
     "AudioTooShortForStoryboard",
     "AudioVersionIsCurrent",
+    "AudioVersionIsReleased",
     "AudioVersionLimitReached",
     "AudioVersionNotFound",
+    "AudioVersionNotOnTrack",
     "CastLabelTaken",
     "CastLimitReached",
     "CastLookNameTaken",
@@ -71,6 +73,11 @@ __all__ = [
     "ProjectHasTracks",
     "QuoteChanged",
     "RealizedPlanRequired",
+    "ReleaseAlreadyExists",
+    "ReleaseInvalid",
+    "ReleaseLimitReached",
+    "ReleaseNotFound",
+    "ReleaseUrlInvalid",
     "RunInProgress",
     "RunLimitReached",
     "RunNotCancellable",
@@ -473,6 +480,58 @@ class AudioVersionIsCurrent(StudioError):
     code = "audio_version_is_current"
     status_code = 409
     message = "The audio version is the track's current audio."
+
+
+class AudioVersionIsReleased(StudioError):
+    code = "audio_version_is_released"
+    status_code = 409
+    message = "The audio version is named by a track release."
+
+
+class AudioVersionNotOnTrack(StudioError):
+    code = "audio_version_not_on_track"
+    status_code = 422
+    message = "The audio version is not on this track."
+
+
+class ReleaseNotFound(StudioError):
+    code = "release_not_found"
+    status_code = 404
+    message = "Track release not found."
+
+
+class ReleaseLimitReached(StudioError):
+    """A track holds at most ``limit`` release records."""
+
+    code = "release_limit_reached"
+    status_code = 409
+    message = "The maximum number of releases for this track has been reached."
+
+    def __init__(self, limit: int) -> None:
+        super().__init__({"limit": limit})
+
+
+class ReleaseAlreadyExists(StudioError):
+    code = "release_already_exists"
+    status_code = 409
+    message = "A release with this destination and URL already exists for the track."
+
+
+class ReleaseUrlInvalid(StudioError):
+    code = "release_url_invalid"
+    status_code = 422
+    message = "The release URL must be a valid HTTPS URL."
+
+
+class ReleaseInvalid(StudioError):
+    """A release field or combination of fields is invalid."""
+
+    code = "release_invalid"
+    status_code = 422
+    message = "The track release is invalid."
+
+    def __init__(self, field: str) -> None:
+        super().__init__({"field": field})
 
 
 class AudioNotFromSuno(StudioError):

@@ -12,6 +12,7 @@ from uuid import UUID
 import msgspec
 
 from src.core.audio_analysis import AudioAnalysisSection
+from src.core.enums import StudioReleaseDestination, TrackInclude
 from src.studio.documents import (
     LanguageTag,
     LyricLine,
@@ -214,6 +215,8 @@ class TrackItem(msgspec.Struct, kw_only=True):
     """Zero-based position within the project."""
     has_audio: bool
     """Whether the track has a current audio version."""
+    release_count: int
+    """Number of releases recorded for this track."""
     created_at: datetime
     """When the track was created."""
 
@@ -229,6 +232,62 @@ class TrackPage(msgspec.Struct, kw_only=True):
     """Whether another page is available."""
     next_cursor: str | None
     """Opaque cursor for the next list_tracks call, or null on the last page."""
+
+
+class TrackReleaseTrackRef(msgspec.Struct, kw_only=True):
+    id: UUID
+    title: str
+
+
+class TrackReleaseProjectRef(msgspec.Struct, kw_only=True):
+    id: UUID
+    name: str
+
+
+class TrackReleaseArtistRef(msgspec.Struct, kw_only=True):
+    id: UUID
+    name: str
+
+
+class TrackReleaseItem(msgspec.Struct, kw_only=True):
+    """One release record enriched with related catalog names."""
+
+    id: UUID
+    track_id: UUID
+    destination: StudioReleaseDestination
+    label: str | None
+    url: str | None
+    released_on: date | None
+    audio_version_number: int | None
+    external_id: str | None
+    note: str | None
+    created_at: datetime
+    updated_at: datetime
+    track: TrackReleaseTrackRef
+    project: TrackReleaseProjectRef
+    artist: TrackReleaseArtistRef | None
+
+
+class TrackReleaseSummary(msgspec.Struct, kw_only=True):
+    """Release fields returned inside get_track without repeating related catalog blocks."""
+
+    id: UUID
+    destination: StudioReleaseDestination
+    label: str | None
+    url: str | None
+    released_on: date | None
+    audio_version_number: int | None
+    external_id: str | None
+    note: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class TrackReleasePage(msgspec.Struct, kw_only=True):
+    items: list[TrackReleaseItem]
+    limit: int
+    has_more: bool
+    next_cursor: str | None
 
 
 class PlanVersionItem(msgspec.Struct, kw_only=True):
@@ -359,7 +418,7 @@ class TrackDetail(msgspec.Struct, kw_only=True):
     """Associated artist name, or null."""
     position: int
     """Zero-based position within the project."""
-    included: list[Literal["plan", "lyrics", "audio", "suno", "analysis"]]
+    included: list[TrackInclude]
     """Requested sections; a null section may be omitted or have no stored value."""
     plan: PlanVersionItem | None
     """Current plan when requested and available."""
@@ -371,6 +430,8 @@ class TrackDetail(msgspec.Struct, kw_only=True):
     """Rendered Suno fields and recent candidates when requested and available."""
     analysis: AnalysisSection | None
     """High-level analysis for current audio when requested and available."""
+    releases: list[TrackReleaseSummary] | None
+    """Track releases when requested; included in the default track sections."""
 
 
 class SearchHit(msgspec.Struct, kw_only=True):

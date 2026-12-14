@@ -61,6 +61,7 @@ __all__ = [
     "MAX_CAST_REFERENCES",
     "MAX_CHATS_PER_ARTIST",
     "MAX_MESSAGES_PER_CHAT",
+    "MAX_RELEASES_PER_TRACK",
     "MAX_STORYBOARDS_PER_AUDIO",
     "MAX_SUNO_SONGS_PER_TRACK",
     "MAX_TIMELINES_PER_AUDIO",
@@ -72,6 +73,9 @@ __all__ = [
     "MEMORY_THEME_MAX",
     "MEMORY_TITLE_MAX",
     "OUT_OF_RANGE",
+    "RELEASE_LABEL_MAX",
+    "RELEASE_NOTE_MAX",
+    "RELEASE_URL_MAX",
     "SECTION_LABEL_MAX",
     "STORYBOARD_MAX_BYTES",
     "STORYBOARD_MAX_SHOTS",
@@ -153,6 +157,14 @@ MAX_CAST_MEMBERS_PER_OWNER: Final = 50
 """Cast members one user holds per product (``409 cast_limit_reached``, a soft cap)."""
 MAX_AUDIO_VERSIONS_PER_TRACK: Final = 20
 """Audio versions one track holds (a hard cap, counted under the track lock; S2a-8)."""
+MAX_RELEASES_PER_TRACK: Final = 50
+"""Release records one track holds (a hard cap, counted under the track lock; M3)."""
+RELEASE_LABEL_MAX: Final = 80
+"""Characters in a track release's label."""
+RELEASE_NOTE_MAX: Final = 1_000
+"""Characters in a track release's private note."""
+RELEASE_URL_MAX: Final = 2_048
+"""Characters in a track release URL."""
 AUDIO_LABEL_MAX: Final = 60
 """Characters in an audio version's label."""
 MAX_TIMELINES_PER_AUDIO: Final = 50

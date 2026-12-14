@@ -151,7 +151,7 @@ async def test_track_detail_returns_defaults_and_handles_missing_plan(
     detail = await service.get_track(principal, with_plan)
     with pytest.raises(BadToolRequest):
         await service.get_track(principal, with_plan, include=[])
-    assert missing.included == ["plan", "lyrics", "audio"]
+    assert missing.included == ["plan", "lyrics", "audio", "releases"]
     assert missing.plan is None and missing.lyrics is None and missing.audio is None
     assert detail.plan is not None
     assert detail.plan.content.idea is None
@@ -287,7 +287,7 @@ async def test_track_detail_optional_sections_use_the_exporter_and_limit_songs(
     suno_only = await service.get_track(principal, track_id, include=["suno"])
     analysis_only = await service.get_track(principal, track_id, include=["analysis"])
 
-    assert default.included == ["plan", "lyrics", "audio"]
+    assert default.included == ["plan", "lyrics", "audio", "releases"]
     assert default.plan is not None and default.plan.content.idea == "whole private idea"
     assert default.plan.content.references == ("reference",)
     assert default.lyrics is not None and default.lyrics.sections[0].kind is not None

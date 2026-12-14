@@ -16,11 +16,14 @@ from src.api.mcp.tools._tool import (
     mcp_read_tool,
     uuid_argument,
 )
-from src.api.schemas.mcp_catalog import TrackDetail, TrackPage  # noqa: TC001 - read by Litestar at runtime
+from src.api.schemas.mcp_catalog import (  # noqa: TC001 - read by Litestar at runtime
+    TrackDetail,
+    TrackPage,
+)
 from src.api.services.mcp.catalog import StudioCatalogService  # noqa: TC001 - read by Litestar at runtime
 from src.core.enums import TrackInclude
 
-TrackSections = Annotated[list[TrackInclude], msgspec.Meta(min_length=1, max_length=5)]
+TrackSections = Annotated[list[TrackInclude], msgspec.Meta(min_length=1, max_length=6)]
 
 
 @mcp_read_tool("list_tracks")
@@ -41,18 +44,22 @@ async def list_tracks(
     has_audio: Annotated[
         bool | None, Parameter(description="Filter for tracks with or without current audio.")
     ] = None,
+    released: Annotated[
+        bool | None, Parameter(description="Filter for tracks with or without a release record.")
+    ] = None,
     cursor: Annotated[
         PageCursor | None, Parameter(description="Opaque cursor from the previous page.")
     ] = None,
     limit: Annotated[PageLimit, Parameter(description="Page size, from 1 through 50.")] = 20,
 ) -> TrackPage:
-    """List track summaries with optional project, artist, title, and current-audio filters. Use get_track for the current plan, lyrics, audio, Suno, or analysis; continue a longer list with next_cursor."""
+    """List track summaries with optional project, artist, title, current-audio, and release filters. Use get_track for track sections; continue a longer list with next_cursor."""
     return await studio_catalog_service.list_tracks(
         mcp_principal,
         project_id=None if project_id is None else uuid_argument(project_id, "project_id"),
         artist_id=None if artist_id is None else uuid_argument(artist_id, "artist_id"),
         query=title_query,
         has_audio=has_audio,
+        released=released,
         cursor=cursor,
         limit=limit,
     )
@@ -68,11 +75,11 @@ async def get_track(
     include: Annotated[
         TrackSections | None,
         Parameter(
-            description="Choose at least one section: plan, lyrics, audio, suno, or analysis. Omit for plan, lyrics, and audio."
+            description="Choose 1-6 sections: plan, lyrics, audio, suno, analysis, and releases. Omit for plan, lyrics, audio, and releases."
         ),
     ] = None,
 ) -> TrackDetail:
-    """Read one track and selected current sections; by default include plan, lyrics, and audio. Use list_tracks for summaries and filtering."""
+    """Read one track and selected current sections; by default include plan, lyrics, audio, and releases. Use list_tracks for summaries and filtering."""
     return await studio_catalog_service.get_track(
         mcp_principal, uuid_argument(track_id, "track_id"), include=include
     )

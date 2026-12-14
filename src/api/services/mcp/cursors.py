@@ -20,6 +20,7 @@ _KEY_LENGTHS = {
     "list_artist_memories": 3,
     "list_projects": 2,
     "list_tracks": 2,
+    "list_releases": 3,
 }
 
 

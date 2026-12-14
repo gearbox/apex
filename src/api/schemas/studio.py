@@ -23,6 +23,7 @@ from src.core.enums import (
     StudioIncompatibleLyricsPolicy,
     StudioMemoryOrigin,
     StudioMemoryStatus,
+    StudioReleaseDestination,
     StudioReleaseKind,
     StudioTimedLyricsFormat,
     StudioTimelineOrigin,
@@ -104,6 +105,11 @@ __all__ = [
     "TrackOrderPut",
     "TrackOut",
     "TrackPatch",
+    "TrackReleaseAudioOut",
+    "TrackReleaseCreate",
+    "TrackReleaseList",
+    "TrackReleaseOut",
+    "TrackReleasePatch",
     "VersionCreate",
     "VersionCreateOut",
     "VersionDetail",
@@ -452,6 +458,52 @@ class TrackAudioOut(msgspec.Struct, kw_only=True):
     there is no current timeline."""
     created_at: datetime
     updated_at: datetime
+
+
+class TrackReleaseCreate(msgspec.Struct, forbid_unknown_fields=True, kw_only=True):
+    """Record where a track was released; integration-owned ``external_id`` is not writable."""
+
+    destination: StudioReleaseDestination
+    label: str | None = None
+    url: str | None = None
+    released_on: date | None = None
+    audio_version_id: UUID | None = None
+    note: str | None = None
+
+
+class TrackReleasePatch(msgspec.Struct, forbid_unknown_fields=True, kw_only=True):
+    """Tri-state release update: omitted keeps a value, and null clears nullable values."""
+
+    destination: StudioReleaseDestination | msgspec.UnsetType = msgspec.UNSET
+    label: str | msgspec.UnsetType | None = msgspec.UNSET
+    url: str | msgspec.UnsetType | None = msgspec.UNSET
+    released_on: date | msgspec.UnsetType | None = msgspec.UNSET
+    audio_version_id: UUID | msgspec.UnsetType | None = msgspec.UNSET
+    note: str | msgspec.UnsetType | None = msgspec.UNSET
+
+
+class TrackReleaseAudioOut(msgspec.Struct, kw_only=True):
+    id: UUID
+    version_number: int
+    label: str | None
+
+
+class TrackReleaseOut(msgspec.Struct, kw_only=True):
+    id: UUID
+    track_id: UUID
+    destination: StudioReleaseDestination
+    label: str | None
+    url: str | None
+    released_on: date | None
+    audio: TrackReleaseAudioOut | None
+    external_id: str | None
+    note: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class TrackReleaseList(msgspec.Struct, kw_only=True):
+    items: list[TrackReleaseOut]
 
 
 # ---------------------------------------------------------------------------

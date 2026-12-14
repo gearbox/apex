@@ -60,6 +60,7 @@ from .studio import (
     StudioTakeRequest,
     StudioTrack,
     StudioTrackAudio,
+    StudioTrackRelease,
     StudioUsage,
 )
 from .studio_cast import (
@@ -136,6 +137,7 @@ __all__ = [
     "StudioTakeRequest",
     "StudioTrack",
     "StudioTrackAudio",
+    "StudioTrackRelease",
     "StudioUsage",
     "TokenAccount",
     "TokenTransaction",

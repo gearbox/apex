@@ -16,6 +16,7 @@ def mcp_tool_handlers(settings: Settings) -> tuple[HTTPRouteHandler, ...]:
     """Return account access and, when enabled, the Studio catalog tools."""
     from src.api.mcp.tools.artists import get_artist, list_artist_memories, list_artists
     from src.api.mcp.tools.projects import get_project, list_projects
+    from src.api.mcp.tools.releases import list_releases
     from src.api.mcp.tools.search import search_studio
     from src.api.mcp.tools.tracks import get_track, list_tracks
 
@@ -29,6 +30,7 @@ def mcp_tool_handlers(settings: Settings) -> tuple[HTTPRouteHandler, ...]:
             get_project,
             list_tracks,
             get_track,
+            list_releases,
             search_studio,
         )
     return handlers

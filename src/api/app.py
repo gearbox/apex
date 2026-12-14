@@ -85,6 +85,7 @@ from src.api.routes.studio_suno_generations import StudioSunoGenerationControlle
 from src.api.routes.studio_takes import StudioTakeController
 from src.api.routes.studio_timelines import StudioTimelineController
 from src.api.routes.studio_track_audio import StudioTrackAudioController
+from src.api.routes.studio_track_releases import StudioTrackReleaseController
 from src.api.routes.studio_tracks import StudioTrackController
 from src.api.routes.unified_generation import UnifiedGenerationController
 from src.api.routes.user import UserController
@@ -690,6 +691,7 @@ def create_app() -> Litestar:
             StudioStoryboardController,
             SunoAnalysisImportController,
             StudioTrackAudioController,
+            StudioTrackReleaseController,
             StudioTrackController,
             # Suno link (404 unless SUNO_LINK_ENABLED, STUDIO_ENABLED and the product has "studio")
             SunoIntegrationController,
