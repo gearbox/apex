@@ -83,6 +83,8 @@ CASES: list[tuple[Callable[[], Exception], int, str]] = [
     (lambda: e.VersionKindMismatch("plan_version_id", "plan"), 422, "version_kind_mismatch"),
     (lambda: e.AudioVersionLimitReached(20), 409, "audio_version_limit_reached"),
     (e.AudioVersionIsCurrent, 409, "audio_version_is_current"),
+    (e.AudioVersionIsReleased, 409, "audio_version_is_released"),
+    (e.AudioVersionNotOnTrack, 422, "audio_version_not_on_track"),
     (e.AudioNotFromSuno, 409, "audio_not_from_suno"),
     (e.AudioHasNoLyrics, 409, "audio_has_no_lyrics"),
     (lambda: e.VersionHasAudio(2), 409, "version_has_audio"),
@@ -120,6 +122,12 @@ CASES: list[tuple[Callable[[], Exception], int, str]] = [
     (lambda: e.SunoVocalsOnInstrumental("voice_id"), 422, "suno_vocals_on_instrumental"),
     (e.SunoSongPending, 409, "suno_song_pending"),
     (e.SunoGenerationInProgress, 409, "suno_generation_in_progress"),
+    # track releases (M3)
+    (e.ReleaseNotFound, 404, "release_not_found"),
+    (lambda: e.ReleaseLimitReached(50), 409, "release_limit_reached"),
+    (e.ReleaseAlreadyExists, 409, "release_already_exists"),
+    (e.ReleaseUrlInvalid, 422, "release_url_invalid"),
+    (lambda: e.ReleaseInvalid("url"), 422, "release_invalid"),
     # shot takes (S4b)
     (e.ShotNotFound, 404, "shot_not_found"),
     (e.TakeNotFound, 404, "take_not_found"),

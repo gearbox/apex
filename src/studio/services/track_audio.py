@@ -84,6 +84,7 @@ from src.db.repositories.studio import (
 from src.db.repositories.studio_takes import StudioShotPickRepository, StudioTakeRepository
 from src.db.repositories.studio_timeline import StudioAudioTimelineRepository
 from src.db.repositories.studio_track_audio import StudioTrackAudioRepository, TrackAudioRow
+from src.db.repositories.studio_track_release import StudioTrackReleaseRepository
 from src.db.repositories.user_image import UserImageRepository
 from src.studio.constraints import MAX_AUDIO_VERSIONS_PER_TRACK, collect_text_issues
 from src.studio.errors import (
@@ -92,6 +93,7 @@ from src.studio.errors import (
     AudioHasTimelines,
     AudioInUseByRun,
     AudioVersionIsCurrent,
+    AudioVersionIsReleased,
     AudioVersionLimitReached,
     AudioVersionNotFound,
     DocumentIssue,
@@ -276,6 +278,7 @@ class TrackAudioService:
         self._holds = holds
         self._tracks = StudioTrackRepository(session)
         self._audio = StudioTrackAudioRepository(session)
+        self._releases = StudioTrackReleaseRepository(session)
         self._versions = StudioDocumentVersionRepository(session)
         self._timelines = StudioAudioTimelineRepository(session)
 
@@ -499,6 +502,7 @@ class TrackAudioService:
         Raises:
             AudioVersionNotFound: No such audio version for the caller.
             AudioVersionIsCurrent: It is the track's current audio.
+            AudioVersionIsReleased: A release still names this audio version.
             TakesInProgress: A take of it is queued or still rendering.
         """
         row = await self._audio.get(audio_id, user_id=user_id, product_id=product_id)
@@ -516,6 +520,8 @@ class TrackAudioService:
             raise TakesInProgress
         if track.current_audio_version_id == audio_id:
             raise AudioVersionIsCurrent
+        if await self._releases.exists_for_audio(audio_id, user_id=user_id, product_id=product_id):
+            raise AudioVersionIsReleased
         # The shot picks hold their takes' files; the cascade removes the picks and runs no
         # Python, so their holds are released here, in this transaction, after the rows are gone.
         pick_hold_ids = await StudioShotPickRepository(self._session).hold_ids_of_audio(audio_id)
@@ -527,7 +533,18 @@ class TrackAudioService:
         except IntegrityError as exc:
             # The track's pointer is changed only under the track lock this request holds, so the
             # NO ACTION foreign key cannot fire here; if it does, say what it means.
-            if violated_constraint(exc, frozenset({"fk_studio_tracks_current_audio_version"})):
+            constraint = violated_constraint(
+                exc,
+                frozenset(
+                    {
+                        "fk_studio_tracks_current_audio_version",
+                        "fk_studio_track_releases_audio_version",
+                    }
+                ),
+            )
+            if constraint == "fk_studio_track_releases_audio_version":
+                raise AudioVersionIsReleased from exc
+            if constraint == "fk_studio_tracks_current_audio_version":
                 raise AudioVersionIsCurrent from exc
             raise
         logger.info(

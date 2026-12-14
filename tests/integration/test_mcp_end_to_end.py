@@ -12,7 +12,7 @@ import importlib
 import json
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
@@ -33,17 +33,23 @@ from structlog.testing import capture_logs
 from src.api.dependencies.common import dependencies
 from src.api.dependencies.mcp import McpTokenVerifier
 from src.api.middleware import rate_limit
-from src.api.schemas.studio import ArtistCreate, MemoryCreate, ProjectProfilePut
+from src.api.schemas.studio import (
+    ArtistCreate,
+    MemoryCreate,
+    ProjectProfilePut,
+    TrackReleaseCreate,
+)
 from src.api.security.jwt import JWTConfig, JWTService
 from src.api.security.mcp import MCP_VERIFIER_STATE_KEY
 from src.api.services.mcp.catalog import StudioCatalogService
 from src.api.services.token_revocation import TokenRevocationService
 from src.core.config import Settings
-from src.core.enums import Product, StudioReleaseKind
+from src.core.enums import Product, StudioReleaseDestination, StudioReleaseKind
 from src.core.product_registry import PRODUCT_REGISTRY, SYNTHARA_CONFIG, VEX_CONFIG
 from src.db.models.user import User
 from src.db.repositories.user import UserRepository
 from src.studio.services.memory import MemoryService
+from src.studio.services.track_release import TrackReleaseService
 from tests.integration.pg_locks import wait_for_row_lock_waiter
 from tests.legal_support import make_legal_registry
 from tests.mcp_support import ISSUER, RESOURCE, FakeStoreRedis, no_revocation
@@ -384,6 +390,7 @@ async def test_the_catalog_is_listed(
         "get_project",
         "list_tracks",
         "get_track",
+        "list_releases",
         "search_studio",
     }
     for tool in tools_by_name.values():
@@ -447,11 +454,12 @@ async def test_the_catalog_is_listed(
         "audio",
         "suno",
         "analysis",
+        "releases",
     ]
     include_array_schema = next(
         branch for branch in track_schema["include"]["anyOf"] if branch.get("type") == "array"
     )
-    assert (include_array_schema["minLength"], include_array_schema["maxLength"]) == (1, 5)
+    assert (include_array_schema["minLength"], include_array_schema["maxLength"]) == (1, 6)
 
 
 async def test_without_studio_only_get_account_is_listed(
@@ -526,6 +534,36 @@ async def test_a_client_reads_the_whole_catalog(
         MemoryCreate(title="CatalogNeedle memory", body="a quiet night"),
     )
     assert memory.status == "active"
+    releases = TrackReleaseService(db_session)
+    await releases.create(
+        track_id,
+        synthara_user.id,
+        synthara_user.product_id,
+        TrackReleaseCreate(
+            destination=StudioReleaseDestination.SPOTIFY,
+            url="https://example.com/catalog-spotify",
+            released_on=date(2026, 12, 1),
+        ),
+    )
+    await releases.create(
+        track_id,
+        synthara_user.id,
+        synthara_user.product_id,
+        TrackReleaseCreate(
+            destination=StudioReleaseDestination.BANDCAMP,
+            url="https://example.com/catalog-bandcamp",
+            released_on=date(2025, 6, 1),
+        ),
+    )
+    await releases.create(
+        track_id,
+        synthara_user.id,
+        synthara_user.product_id,
+        TrackReleaseCreate(
+            destination=StudioReleaseDestination.OFFLINE,
+            label="Local archive",
+        ),
+    )
     await db_session.commit()
 
     apex = build_apex(studio_enabled=True)
@@ -555,6 +593,44 @@ async def test_a_client_reads_the_whole_catalog(
         projects = await client.call_tool("list_projects", {"artist_id": str(first_artist.id)})
         project = await client.call_tool("get_project", {"project_id": str(library_project.id)})
         tracks = await client.call_tool("list_tracks", {"project_id": str(library_project.id)})
+        release_page = await client.call_tool(
+            "list_releases", {"track_id": str(track_id), "limit": 2}
+        )
+        release_next = await client.call_tool(
+            "list_releases",
+            {
+                "track_id": str(track_id),
+                "limit": 2,
+                "cursor": release_page.structured_content["next_cursor"],
+            },
+        )
+        release_by_project = await client.call_tool(
+            "list_releases", {"project_id": str(library_project.id)}
+        )
+        release_by_artist = await client.call_tool(
+            "list_releases", {"artist_id": str(first_artist.id)}
+        )
+        release_by_destination = await client.call_tool(
+            "list_releases", {"destination": "bandcamp"}
+        )
+        release_combined = await client.call_tool(
+            "list_releases",
+            {
+                "track_id": str(track_id),
+                "project_id": str(library_project.id),
+                "artist_id": str(first_artist.id),
+                "destination": "spotify",
+            },
+        )
+        release_foreign = await client.call_tool("list_releases", {"track_id": str(uuid4())})
+        release_bad_cursor = await client.call_tool(
+            "list_releases",
+            {
+                "track_id": str(track_id),
+                "cursor": release_page.structured_content["next_cursor"],
+                "destination": "spotify",
+            },
+        )
         track = await client.call_tool(
             "get_track", {"track_id": str(track_id), "include": ["plan", "lyrics"]}
         )
@@ -580,6 +656,13 @@ async def test_a_client_reads_the_whole_catalog(
         "projects": projects,
         "project": project,
         "tracks": tracks,
+        "release_page": release_page,
+        "release_next": release_next,
+        "release_by_project": release_by_project,
+        "release_by_artist": release_by_artist,
+        "release_by_destination": release_by_destination,
+        "release_combined": release_combined,
+        "release_foreign": release_foreign,
         "track": track,
         "track_default": track_default,
         "track_lyrics": track_lyrics,
@@ -602,9 +685,27 @@ async def test_a_client_reads_the_whole_catalog(
     assert projects.structured_content["items"][0]["name"] == library_project.name
     assert project.structured_content["tracks"][0]["id"] == str(track_id)
     assert tracks.structured_content["items"][0]["id"] == str(track_id)
+    assert tracks.structured_content["items"][0]["release_count"] == 3
+    assert [item["released_on"] for item in release_page.structured_content["items"]] == [
+        "2026-12-01",
+        "2025-06-01",
+    ]
+    assert release_page.structured_content["has_more"] is True
+    assert release_next.structured_content["items"][0]["released_on"] is None
+    assert len(release_by_project.structured_content["items"]) == 3
+    assert len(release_by_artist.structured_content["items"]) == 3
+    assert release_by_destination.structured_content["items"][0]["destination"] == "bandcamp"
+    assert len(release_combined.structured_content["items"]) == 1
+    assert release_foreign.structured_content["items"] == []
+    _assert_tool_error_envelope(release_bad_cursor, "invalid_cursor")
     assert track.structured_content["plan"]["content"]["idea"] == "private plan idea"
     assert track.structured_content["included"] == ["plan", "lyrics"]
-    assert track_default.structured_content["included"] == ["plan", "lyrics", "audio"]
+    assert track_default.structured_content["included"] == [
+        "plan",
+        "lyrics",
+        "audio",
+        "releases",
+    ]
     assert track_lyrics.structured_content["included"] == ["lyrics"]
     assert track_lyrics.structured_content["lyrics"] is not None
     assert track_lyrics.structured_content["plan"] is None
@@ -723,7 +824,12 @@ async def test_list_arguments_reach_the_tool(
         "memory",
         "lyrics",
     }
-    assert default_sections.structured_content["included"] == ["plan", "lyrics", "audio"]
+    assert default_sections.structured_content["included"] == [
+        "plan",
+        "lyrics",
+        "audio",
+        "releases",
+    ]
     assert lyrics_only.structured_content["included"] == ["lyrics"]
     assert duplicate_sections.structured_content["included"] == ["lyrics"]
     assert [hit["kind"] for hit in duplicate_kinds.structured_content["hits"]] == ["artist"]
@@ -739,6 +845,14 @@ async def test_list_arguments_reach_the_tool(
         ("list_artists", {"cursor": "x" * 4097}, "/arguments/cursor"),
         ("get_artist", {"artist_id": "not-a-uuid"}, "/arguments/artist_id"),
         ("get_artist", {}, "/arguments/artist_id"),
+        (
+            "get_track",
+            {
+                "track_id": "00000000-0000-4000-8000-000000000001",
+                "include": ["plan", "lyrics", "audio", "releases", "suno", "analysis", "plan"],
+            },
+            "/arguments/include",
+        ),
         ("list_projects", {"release_kind": "compilation"}, "/arguments/release_kind"),
         ("list_artists", {"nope": 1}, "/arguments"),
     ],

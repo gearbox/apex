@@ -250,6 +250,8 @@ All paths are under `/v1/studio`; all need a bearer token and answer `404` when 
 | PUT | `/tracks/{id}/current` | 200 `Track` | body `{plan_version_id?, lyrics_version_id?, audio_version_id?}` — see §5 and §15 |
 | GET / POST | `/tracks/{id}/audio` | 200 page of `TrackAudio` / **201** `TrackAudio` | the track's audio versions, newest first / attach an uploaded audio file — see §15 |
 | GET / PATCH / DELETE | `/audio/{id}` | 200 / 200 / 204 | see §15; deleting an audio version deletes its timelines (§16) |
+| GET / POST | `/tracks/{id}/releases` | 200 `TrackReleaseList` / **201** `TrackRelease` | list or record the track's release destinations — see §20 |
+| GET / PATCH / DELETE | `/releases/{id}` | 200 / 200 / 204 | read, edit, or delete a track release — see §20 |
 | GET / POST | `/audio/{id}/timelines` | 200 page of `TimelineSummary` / **201** created / **200** replay (`Timeline`) | see §16 |
 | GET / DELETE | `/timelines/{id}` | 200 `Timeline` / 204 | see §16 |
 | PUT | `/audio/{id}/current-timeline` | 200 `TrackAudio` | body `{timeline_id}` (`null` clears), §16 |
@@ -2264,3 +2266,42 @@ Delivery is lossy: refetch `GET …/shots` on connect and when in doubt. What ha
 - An edited shot's old takes stay visible as **stale** — offer them, marked, rather than hiding paid work; "Render missing" re-renders only the shots whose picture changed.
 - A `queued` take with a growing wait is throttled, not stuck: show it as waiting. A `failed` take never charged the user.
 - The "AI" button submits a `shot_prompt` run (§11), shows `result_text` for the user to accept, and sends it as the take's prompt with `prompt_source: "ai"`.
+
+## 20. Track releases (M3)
+
+A release records where one track was published, with an optional link to the exact audio version that went out. Releases belong to tracks, not projects or albums. They never trigger an integration. At most 50 release records may be stored per track.
+
+### Endpoints and order
+
+| Method | Path | Result |
+|---|---|---|
+| `POST` | `/v1/studio/tracks/{track_id}/releases` | **201** `TrackReleaseOut` |
+| `GET` | `/v1/studio/tracks/{track_id}/releases` | `200` `{items: TrackReleaseOut[]}` (up to 50) |
+| `GET` | `/v1/studio/releases/{id}` | `200` `TrackReleaseOut` |
+| `PATCH` | `/v1/studio/releases/{id}` | `200` `TrackReleaseOut` |
+| `DELETE` | `/v1/studio/releases/{id}` | `204` |
+
+REST lists and MCP catalog results use `released_on DESC NULLS LAST, created_at DESC, id DESC`. Track and release ids are owner and product scoped; a missing or foreign release is `404 release_not_found`, while a missing or foreign track is `404 not_found`.
+
+`TrackReleaseOut` contains `id`, `track_id`, `destination`, `label`, `url`, `released_on`, `audio`, `external_id`, `note`, `created_at`, and `updated_at`. The nested `audio` is `{id, version_number, label}` or `null`. `external_id` is read-only and reserved for future integrations.
+
+`destination` is one of `soundcloud`, `bandcamp`, `youtube`, `tiktok`, `suno`, `spotify`, `apple_music`, `other`, or `offline`. `label` is trimmed and must be 1–80 characters when present; it is required for `other` and `offline`. `url` is trimmed, at most 2,048 characters, and must be an HTTPS URL with a host, no userinfo, and no fragment. Its path and query are stored as supplied; no destination-specific host rules apply. `offline` requires `url: null`; every other destination requires a URL. `note` is at most 1,000 characters. `released_on` may be null, or from 1950-01-01 through 366 days from today.
+
+`PATCH` is tri-state: an omitted field is unchanged, and `null` clears nullable fields. Rules are checked against the merged release, so switching to `offline` while a URL is stored requires `url: null` in the same patch. `external_id` is rejected in create and patch bodies as an unknown field.
+
+### Audio versions
+
+An optional `audio_version_id` must belong to this same track (`422 audio_version_not_on_track`, including an unknown or foreign audio id). Deleting an audio version named by a release returns `409 audio_version_is_released`. Clear the release's `audio_version_id` with `PATCH {"audio_version_id": null}` or delete the release before deleting that audio version. Deleting a track, project, or account removes its releases with the track cascade.
+
+### Release errors
+
+| Status | `error` | When |
+|---|---|---|
+| `404` | `not_found` | The track is unknown or belongs to another user or product. |
+| `404` | `release_not_found` | The release is unknown or belongs to another user or product. |
+| `409` | `release_limit_reached` | The track already has 50 releases; `detail.limit` is 50. |
+| `409` | `release_already_exists` | The same track, destination, and non-null URL already exist. |
+| `409` | `audio_version_is_released` | Deleting an audio version still named by a release. |
+| `422` | `release_url_invalid` | The URL is not a valid HTTPS URL or exceeds 2,048 characters. |
+| `422` | `release_invalid` | A field or merged field combination is invalid; `detail.field` identifies the field. |
+| `422` | `audio_version_not_on_track` | The selected audio version does not belong to this track. |

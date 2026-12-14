@@ -59,6 +59,7 @@ from src.studio.services.cast import CastService
 from src.studio.services.timeline import TimelineService
 from src.studio.services.track import TrackService
 from src.studio.services.track_audio import TrackAudioService
+from src.studio.services.track_release import TrackReleaseService
 from src.studio.services.version import DocumentVersionService
 from tests.legal_support import TEST_LEGAL_DIGEST, TEST_LEGAL_REGISTRY
 
@@ -409,6 +410,11 @@ def provide_track_audio_service(session: AsyncSession) -> TrackAudioService:
     return TrackAudioService(session, make_holds(session))
 
 
+def provide_track_release_service(session: AsyncSession) -> TrackReleaseService:
+    """The per-request release service for the real route integration tests."""
+    return TrackReleaseService(session)
+
+
 def provide_timeline_service(session: AsyncSession) -> TimelineService:
     """``get_studio_timeline_service`` (a plain function: Litestar resolves its hints)."""
     return TimelineService(session)
@@ -469,6 +475,7 @@ def build_app(
             "studio_track_service": dep(provide_track_service),
             "studio_version_service": dep(provide_version_service),
             "studio_track_audio_service": dep(provide_track_audio_service),
+            "studio_track_release_service": dep(provide_track_release_service),
             "studio_timeline_service": dep(provide_timeline_service),
             "studio_storyboard_service": dep(get_studio_storyboard_service),
             "suno_analysis_import_service": dep(get_suno_analysis_import_service),

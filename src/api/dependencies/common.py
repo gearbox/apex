@@ -157,6 +157,7 @@ from src.studio.services.suno_generation_events import SunoGenerationEvents
 from src.studio.services.timeline import TimelineService
 from src.studio.services.track import TrackService
 from src.studio.services.track_audio import TrackAudioService
+from src.studio.services.track_release import TrackReleaseService
 from src.studio.services.version import DocumentVersionService
 from src.workers.aisha_job_poller import AishaJobPoller, AishaPollerConfig
 from src.workers.content_retention import ContentRetentionWorker
@@ -875,6 +876,11 @@ def get_studio_track_audio_service(session: AsyncSession, settings: Settings) ->
     return TrackAudioService(
         session, AssetHoldService(session, retention_days=settings.retention_days)
     )
+
+
+def get_studio_track_release_service(session: AsyncSession) -> TrackReleaseService:
+    """Provide the track release service per request."""
+    return TrackReleaseService(session)
 
 
 def get_studio_storyboard_service(session: AsyncSession) -> StoryboardService:
@@ -2561,6 +2567,7 @@ dependencies = {
     "studio_artist_service": Provide(get_studio_artist_service, sync_to_thread=False),
     "studio_cast_service": Provide(get_studio_cast_service, sync_to_thread=False),
     "studio_track_audio_service": Provide(get_studio_track_audio_service, sync_to_thread=False),
+    "studio_track_release_service": Provide(get_studio_track_release_service, sync_to_thread=False),
     "studio_storyboard_service": Provide(get_studio_storyboard_service, sync_to_thread=False),
     "studio_take_service": Provide(get_studio_take_service, sync_to_thread=False),
     "suno_analysis_import_service": Provide(get_suno_analysis_import_service, sync_to_thread=False),

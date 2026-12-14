@@ -72,6 +72,7 @@ from src.core.enums import (
     StudioDocumentOrigin,
     StudioMemoryOrigin,
     StudioMemoryStatus,
+    StudioReleaseDestination,
     StudioReleaseKind,
     StudioRunKind,
     StudioRunStage,
@@ -96,6 +97,9 @@ from src.studio.constraints import (
     MEMORY_IMAGE_MAX,
     MEMORY_THEME_MAX,
     MEMORY_TITLE_MAX,
+    RELEASE_LABEL_MAX,
+    RELEASE_NOTE_MAX,
+    RELEASE_URL_MAX,
     SUNO_CLIP_TITLE_MAX,
 )
 
@@ -133,6 +137,7 @@ __all__ = [
     "StudioTakeRequest",
     "StudioTrack",
     "StudioTrackAudio",
+    "StudioTrackRelease",
     "StudioUsage",
 ]
 
@@ -632,6 +637,89 @@ class StudioTrackAudio(Base):
 
     def __repr__(self) -> str:
         return f"<StudioTrackAudio {self.id} track={self.track_id} v{self.version_number}>"
+
+
+class StudioTrackRelease(Base):
+    """A destination where a track was released, optionally naming the published audio.
+
+    The owner FK cascades with the track, so release records disappear with their track. The
+    composite audio FK requires a linked version to belong to that same track. It is NO ACTION,
+    checked at statement end: deleting a track can cascade away both releases and audio without
+    making cascade row order observable, while deleting only a referenced audio version is
+    refused.
+    """
+
+    __tablename__ = "studio_track_releases"
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=new_id)
+    user_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    product_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    track_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    destination: Mapped[str] = mapped_column(String(16), nullable=False)
+    label: Mapped[str | None] = mapped_column(String(RELEASE_LABEL_MAX), nullable=True)
+    url: Mapped[str | None] = mapped_column(String(RELEASE_URL_MAX), nullable=True)
+    released_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    audio_version_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
+    external_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    note: Mapped[str | None] = mapped_column(String(RELEASE_NOTE_MAX), nullable=True)
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = _updated_at()
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["track_id", "user_id", "product_id"],
+            ["studio_tracks.id", "studio_tracks.user_id", "studio_tracks.product_id"],
+            name="fk_studio_track_releases_track_owner",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["audio_version_id", "track_id"],
+            ["studio_track_audio.id", "studio_track_audio.track_id"],
+            name="fk_studio_track_releases_audio_version",
+            ondelete="NO ACTION",
+        ),
+        CheckConstraint(
+            _in_list("destination", StudioReleaseDestination),
+            name="ck_studio_track_releases_destination",
+        ),
+        CheckConstraint(
+            "destination <> 'offline' OR url IS NULL",
+            name="ck_studio_track_releases_offline_url",
+        ),
+        CheckConstraint(
+            "destination = 'offline' OR url IS NOT NULL",
+            name="ck_studio_track_releases_online_url",
+        ),
+        CheckConstraint(
+            "destination NOT IN ('other', 'offline') OR label IS NOT NULL",
+            name="ck_studio_track_releases_label_required",
+        ),
+        Index(
+            "uq_studio_track_releases_url",
+            "track_id",
+            "destination",
+            "url",
+            unique=True,
+            postgresql_where=text("url IS NOT NULL"),
+        ),
+        Index("ix_studio_track_releases_track_id", "track_id"),
+        Index(
+            "ix_studio_track_releases_owner_order",
+            "user_id",
+            "product_id",
+            released_on.desc().nulls_last(),
+            created_at.desc(),
+            id.desc(),
+        ),
+    )
+
+    def __repr__(self) -> str:
+        return f"<StudioTrackRelease {self.id} track={self.track_id} {self.destination}>"
 
 
 class StudioAudioTimeline(Base):

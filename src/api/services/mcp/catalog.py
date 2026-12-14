@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypedDict
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -34,6 +34,12 @@ from src.api.schemas.mcp_catalog import (
     TrackDetail,
     TrackItem,
     TrackPage,
+    TrackReleaseArtistRef,
+    TrackReleaseItem,
+    TrackReleasePage,
+    TrackReleaseProjectRef,
+    TrackReleaseSummary,
+    TrackReleaseTrackRef,
 )
 from src.api.services.mcp.cursors import decode as decode_cursor
 from src.api.services.mcp.cursors import encode as encode_cursor
@@ -45,6 +51,7 @@ from src.core.enums import (
     SearchKind,
     StudioDocumentKind,
     StudioMemoryStatus,
+    StudioReleaseDestination,
     StudioReleaseKind,
     TrackInclude,
 )
@@ -64,6 +71,7 @@ if TYPE_CHECKING:
         StudioArtistMemory,
         StudioDocumentVersion,
         StudioTrack,
+        StudioTrackRelease,
     )
     from src.db.repositories.studio import (
         StudioArtistMemoryRepository,
@@ -74,6 +82,10 @@ if TYPE_CHECKING:
     from src.db.repositories.studio_search import StudioSearchRepository
     from src.db.repositories.studio_suno import StudioSunoRepository
     from src.db.repositories.studio_track_audio import StudioTrackAudioRepository
+    from src.db.repositories.studio_track_release import (
+        ReleaseCatalogRow,
+        StudioTrackReleaseRepository,
+    )
     from src.db.repositories.user import UserRepository
 
 DEFAULT_PAGE_SIZE = 20
@@ -82,7 +94,38 @@ MAX_PROJECT_TRACKS = 100
 MAX_SUNO_SONGS = 20
 
 SEARCH_KINDS: tuple[SearchKind, ...] = ("artist", "project", "track", "memory", "lyrics")
-DEFAULT_TRACK_INCLUDES: tuple[TrackInclude, ...] = ("plan", "lyrics", "audio")
+DEFAULT_TRACK_INCLUDES: tuple[TrackInclude, ...] = ("plan", "lyrics", "audio", "releases")
+
+
+class _ReleaseSummaryFields(TypedDict):
+    id: UUID
+    destination: StudioReleaseDestination
+    label: str | None
+    url: str | None
+    released_on: date | None
+    audio_version_number: int | None
+    external_id: str | None
+    note: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+def _release_summary_fields(
+    release: StudioTrackRelease, audio_version_number: int | None
+) -> _ReleaseSummaryFields:
+    """Map the shared release fields returned by both catalog release views."""
+    return {
+        "id": release.id,
+        "destination": StudioReleaseDestination(release.destination),
+        "label": release.label,
+        "url": release.url,
+        "released_on": release.released_on,
+        "audio_version_number": audio_version_number,
+        "external_id": release.external_id,
+        "note": release.note,
+        "created_at": release.created_at,
+        "updated_at": release.updated_at,
+    }
 
 
 def _page_size(limit: int | None) -> int:
@@ -138,6 +181,7 @@ class StudioCatalogService:
         projects: StudioProjectRepository,
         tracks: StudioTrackRepository,
         track_audio: StudioTrackAudioRepository,
+        releases: StudioTrackReleaseRepository,
         suno: StudioSunoRepository,
         search: StudioSearchRepository,
     ) -> None:
@@ -147,6 +191,7 @@ class StudioCatalogService:
         self._projects = projects
         self._tracks = tracks
         self._track_audio = track_audio
+        self._releases = releases
         self._suno = suno
         self._search = search
 
@@ -435,10 +480,11 @@ class StudioCatalogService:
         artist_id: UUID | None = None,
         query: str | None = None,
         has_audio: bool | None = None,
+        released: bool | None = None,
         cursor: str | None = None,
         limit: int | None = None,
     ) -> TrackPage:
-        """List tracks newest first with optional project, artist, title, and audio filters."""
+        """List tracks newest first with optional project, artist, title, audio, and release filters."""
         page_size = _page_size(limit)
         normalized_query = _query_filter(query, parameter="query")
         filters = {
@@ -446,6 +492,7 @@ class StudioCatalogService:
             "artist_id": None if artist_id is None else str(artist_id),
             "query": normalized_query,
             "has_audio": has_audio,
+            "released": released,
         }
         cursor_keys = decode_cursor("list_tracks", filters, cursor) if cursor else None
         cursor_ts = _datetime_key(cursor_keys[0]) if cursor_keys is not None else None
@@ -458,11 +505,17 @@ class StudioCatalogService:
             artist_id=artist_id,
             query=normalized_query,
             has_audio=has_audio,
+            released=released,
             cursor_ts=cursor_ts,
             cursor_id=cursor_id,
         )
         has_more = len(rows) > page_size
         page_rows = rows[:page_size]
+        release_counts = await self._releases.count_by_track(
+            [track.id for track, *_ in page_rows],
+            user_id=principal.user_id,
+            product_id=principal.product_id,
+        )
         next_cursor = None
         if has_more and page_rows:
             last = page_rows[-1][0]
@@ -480,6 +533,7 @@ class StudioCatalogService:
                     artist_name=artist_name,
                     position=track.position,
                     has_audio=track.current_audio_version_id is not None,
+                    release_count=release_counts.get(track.id, 0),
                     created_at=track.created_at,
                 )
                 for track, project_name, artist_name, related_artist_id in page_rows
@@ -487,6 +541,85 @@ class StudioCatalogService:
             limit=page_size,
             has_more=has_more,
             next_cursor=next_cursor,
+        )
+
+    async def list_releases(
+        self,
+        principal: McpPrincipal,
+        *,
+        track_id: UUID | None = None,
+        project_id: UUID | None = None,
+        artist_id: UUID | None = None,
+        destination: StudioReleaseDestination | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> TrackReleasePage:
+        """List releases in released-date order with optional owner-scoped catalog filters."""
+        page_size = _page_size(limit)
+        filters: dict[str, object] = {
+            "track_id": None if track_id is None else str(track_id),
+            "project_id": None if project_id is None else str(project_id),
+            "artist_id": None if artist_id is None else str(artist_id),
+            "destination": None if destination is None else destination.value,
+        }
+        cursor_keys = decode_cursor("list_releases", filters, cursor) if cursor else None
+        cursor_released_on: date | None = None
+        cursor_is_undated = False
+        cursor_created_at: datetime | None = None
+        cursor_id: UUID | None = None
+        if cursor_keys is not None:
+            cursor_is_undated = cursor_keys[0] == ""
+            if not cursor_is_undated:
+                cursor_released_on = _date_key(cursor_keys[0])
+            cursor_created_at = _datetime_key(cursor_keys[1])
+            cursor_id = _uuid_key(cursor_keys[2])
+
+        rows = await self._releases.list_page_for_owner(
+            user_id=principal.user_id,
+            product_id=principal.product_id,
+            limit=page_size + 1,
+            track_id=track_id,
+            project_id=project_id,
+            artist_id=artist_id,
+            destination=destination,
+            cursor_released_on=cursor_released_on,
+            cursor_created_at=cursor_created_at,
+            cursor_id=cursor_id,
+        )
+        has_more = len(rows) > page_size
+        page_rows = rows[:page_size]
+        next_cursor = None
+        if has_more and page_rows:
+            last = page_rows[-1].release
+            next_cursor = encode_cursor(
+                "list_releases",
+                filters,
+                [
+                    "" if last.released_on is None else last.released_on.isoformat(),
+                    last.created_at.isoformat(),
+                    str(last.id),
+                ],
+            )
+        return TrackReleasePage(
+            items=[self._release_item(row) for row in page_rows],
+            limit=page_size,
+            has_more=has_more,
+            next_cursor=next_cursor,
+        )
+
+    @staticmethod
+    def _release_item(row: ReleaseCatalogRow) -> TrackReleaseItem:
+        release = row.release
+        return TrackReleaseItem(
+            **_release_summary_fields(release, row.audio_version_number),
+            track_id=release.track_id,
+            track=TrackReleaseTrackRef(id=release.track_id, title=row.track_title),
+            project=TrackReleaseProjectRef(id=row.project_id, name=row.project_name),
+            artist=(
+                None
+                if row.artist_id is None or row.artist_name is None
+                else TrackReleaseArtistRef(id=row.artist_id, name=row.artist_name)
+            ),
         )
 
     async def get_track(
@@ -618,6 +751,20 @@ class StudioCatalogService:
                     partial=analysis.partial,
                 )
 
+        release_items = None
+        if "releases" in included:
+            release_rows = await self._releases.list_for_track(
+                track_id, user_id=principal.user_id, product_id=principal.product_id
+            )
+            release_items = [
+                TrackReleaseSummary(
+                    **_release_summary_fields(
+                        release, None if audio is None else audio.version_number
+                    )
+                )
+                for release, audio in release_rows
+            ]
+
         return TrackDetail(
             id=track.id,
             title=track.title,
@@ -632,6 +779,7 @@ class StudioCatalogService:
             audio=audio_item,
             suno=suno_item,
             analysis=analysis_item,
+            releases=release_items,
         )
 
     @staticmethod

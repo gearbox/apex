@@ -59,6 +59,7 @@ from src.db.models.studio import (
     StudioRun,
     StudioTrack,
     StudioTrackAudio,
+    StudioTrackRelease,
     StudioUsage,
 )
 from src.db.repositories.keyset import newest_first_page
@@ -983,6 +984,7 @@ class StudioTrackRepository:
         artist_id: UUID | None = None,
         query: str | None = None,
         has_audio: bool | None = None,
+        released: bool | None = None,
         cursor_ts: datetime | None = None,
         cursor_id: UUID | None = None,
     ) -> Sequence[tuple[StudioTrack, str, str | None, UUID | None]]:
@@ -1029,6 +1031,17 @@ class StudioTrackRepository:
                 if has_audio
                 else StudioTrack.current_audio_version_id.is_(None)
             )
+        if released is not None:
+            has_release = (
+                select(StudioTrackRelease.id)
+                .where(
+                    StudioTrackRelease.track_id == StudioTrack.id,
+                    StudioTrackRelease.user_id == user_id,
+                    StudioTrackRelease.product_id == product_id,
+                )
+                .exists()
+            )
+            statement = statement.where(has_release if released else ~has_release)
         result = await self._session.execute(
             newest_first_page(
                 statement,

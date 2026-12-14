@@ -36,6 +36,7 @@ from src.db.repositories.studio import (
 from src.db.repositories.studio_search import StudioSearchRepository
 from src.db.repositories.studio_suno import StudioSunoRepository
 from src.db.repositories.studio_track_audio import StudioTrackAudioRepository
+from src.db.repositories.studio_track_release import StudioTrackReleaseRepository
 from src.db.repositories.user import UserRepository
 from src.oauth_server import AuthorizationServer, ServerPolicy
 
@@ -213,6 +214,7 @@ async def get_studio_catalog_service(session: AsyncSession) -> StudioCatalogServ
         projects=StudioProjectRepository(session),
         tracks=StudioTrackRepository(session),
         track_audio=StudioTrackAudioRepository(session),
+        releases=StudioTrackReleaseRepository(session),
         suno=StudioSunoRepository(session),
         search=StudioSearchRepository(session),
     )
