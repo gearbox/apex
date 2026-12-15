@@ -2383,4 +2383,8 @@ in a separate transaction. If it fails the artwork rules, the response is `422
 artwork_not_eligible`; the image stays in the library and `detail.asset` identifies it so the
 client can offer to crop it. Other artwork errors retain their existing statuses: `404
 audio_version_not_found` or `asset_not_found`, `409 audio_not_from_suno`, `422 asset_not_eligible`,
-and `429 suno_import_limit`.
+and `429 suno_import_limit`. Downloaded-cover refusals use the storage upload errors: `413
+file_too_large` when the image exceeds the megapixel budget, `400 validation_error` when it is not a
+decodable image, and `503 service_unavailable` when media processing is unavailable. Suno and
+storage failures retain the declared `502 upstream_error` or `503 suno_unavailable` /
+`service_unavailable` responses.

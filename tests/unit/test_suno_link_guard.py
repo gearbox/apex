@@ -37,6 +37,7 @@ SUNO_REQUESTS = [
     ("GET", "/v1/integrations/suno/songs/song-123"),
     ("POST", f"/v1/studio/tracks/{_ID}/imports/suno-song"),
     ("POST", f"/v1/studio/audio/{_ID}/timelines/imports/suno"),
+    ("POST", f"/v1/studio/audio/{_ID}/artwork/imports/suno"),
 ]
 _CONTROLLERS = [SunoIntegrationController, SunoImportController]
 SUNO_IDS = [f"{method}-{path.split('?')[0]}" for method, path in SUNO_REQUESTS]
@@ -134,6 +135,7 @@ def test_the_route_table_is_exactly_the_documented_endpoints() -> None:
             ("GET", "/v1/integrations/suno/songs/{song_id:str}"),
             ("POST", "/v1/studio/tracks/{track_id:uuid}/imports/suno-song"),
             ("POST", "/v1/studio/audio/{audio_id:uuid}/timelines/imports/suno"),
+            ("POST", "/v1/studio/audio/{audio_id:uuid}/artwork/imports/suno"),
         ]
     )
 

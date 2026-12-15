@@ -173,9 +173,7 @@ COVER_IMPORT_RESPONSES: Final = {
     ),
     422: ResponseSpec(
         data_container=ErrorEnvelope,
-        description=(
-            "suno_cover_unavailable, artwork_not_eligible, asset_not_eligible or validation_error."
-        ),
+        description="suno_cover_unavailable, artwork_not_eligible or asset_not_eligible.",
     ),
     429: IMPORT_RESPONSES[429],
     502: ResponseSpec(data_container=ErrorEnvelope, description="upstream_error."),

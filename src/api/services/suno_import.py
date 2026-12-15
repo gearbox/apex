@@ -157,6 +157,7 @@ __all__ = [
     "SunoTimelineImport",
     "abandon_upload",
     "aligned_pieces",
+    "check_import_quota",
     "end_read_transaction",
     "suno_song_id_of",
 ]
@@ -176,17 +177,22 @@ async def end_read_transaction(session: AsyncSession) -> None:
     await session.commit()
 
 
+def check_import_quota(recent: int, limit: int) -> None:
+    """Raise the typed quota refusal when the shared Suno import budget is exhausted."""
+    if recent >= limit:
+        raise SunoImportLimit
+
+
 async def abandon_upload(
     session: AsyncSession,
     uploads: UserContentService,
-    uploaded_keys: str | Sequence[str] | None,
+    uploaded_keys: Sequence[str],
 ) -> None:
     """Roll back a failed upload transaction, then discard every stored object it created."""
     try:
         await session.rollback()
     finally:
-        keys = (uploaded_keys,) if isinstance(uploaded_keys, str) else uploaded_keys or ()
-        for key in keys:
+        for key in uploaded_keys:
             await uploads.discard_object(key)
 
 
@@ -304,8 +310,8 @@ class SunoTimelineImport:
 class _Asset:
     ref: str
     reused: bool
-    uploaded_key: str | Sequence[str] | None = field(default=None, repr=False)
-    """The stored objects this request created; ``None`` for a reused asset."""
+    uploaded_keys: tuple[str, ...] = field(default=(), repr=False)
+    """The stored objects this request created; empty for a reused asset."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -408,16 +414,16 @@ class SunoSongImportService:
             return
 
         gathered = await self._gather(track_id, user_id, product_id, command)
-        key = gathered.asset.uploaded_key
+        keys = gathered.asset.uploaded_keys
         try:
             result = await self._write(gathered, user_id, product_id)
         except BaseException:
-            await self._abandon(key)
+            await self._abandon(keys)
             raise
         if result is None:
             # Another request imported this song into the track meanwhile: nothing of this one
             # is kept, and the answer is that request's version.
-            await self._abandon(key)
+            await self._abandon(keys)
             state = await self._import_state(track_id, user_id, product_id, command.song_id)
             replay = await self._replay(state, track_id, user_id, product_id)
             if replay is None:  # deleted again in between: the client sends the request again
@@ -427,7 +433,7 @@ class SunoSongImportService:
         try:
             yield SunoSongImport(result, created=True)
         except Exception:
-            await self._abandon(key)
+            await self._abandon(keys)
             raise
         logger.info(
             "suno_import.completed",
@@ -459,8 +465,7 @@ class SunoSongImportService:
         recent = await self._usage.count_last_hour(
             user_id=user_id, product_id=product_id, kinds=StudioUsageKind.suno_imports()
         )
-        if recent >= self._settings.suno_imports_per_user_per_hour:
-            raise SunoImportLimit
+        check_import_quota(recent, self._settings.suno_imports_per_user_per_hour)
         if state.audio_count >= MAX_AUDIO_VERSIONS_PER_TRACK:
             raise AudioVersionLimitReached(MAX_AUDIO_VERSIONS_PER_TRACK)
         return None
@@ -634,7 +639,7 @@ class SunoSongImportService:
         return _Asset(
             ref=format_asset_ref(LibraryAssetSource.UPLOAD, uploaded.id),
             reused=False,
-            uploaded_key=uploaded.storage_keys or (uploaded.storage_key,),
+            uploaded_keys=uploaded.storage_keys,
         )
 
     async def _download(
@@ -757,8 +762,7 @@ class SunoSongImportService:
         recent = await self._usage.count_last_hour(
             user_id=user_id, product_id=product_id, kinds=kinds
         )
-        if recent >= self._settings.suno_imports_per_user_per_hour:
-            raise SunoImportLimit
+        check_import_quota(recent, self._settings.suno_imports_per_user_per_hour)
         await self._usage.record(
             user_id=user_id, product_id=product_id, kind=StudioUsageKind.SUNO_IMPORT
         )
@@ -891,9 +895,9 @@ class SunoSongImportService:
             origin=StudioTimelineOrigin.ALIGNER,
         )
 
-    async def _abandon(self, uploaded_key: str | Sequence[str] | None) -> None:
+    async def _abandon(self, uploaded_keys: Sequence[str]) -> None:
         """Undo a failed import: roll back, then delete what this request stored."""
-        await abandon_upload(self._session, self._uploads, uploaded_key)
+        await abandon_upload(self._session, self._uploads, uploaded_keys)
 
     # ----------------------------------------------------------------------------------------
     # The timing of an imported song, later

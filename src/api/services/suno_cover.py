@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 from src.api.services.suno_import import (
     abandon_upload,
+    check_import_quota,
     end_read_transaction,
     suno_song_id_of,
 )
@@ -20,7 +21,7 @@ from src.core.enums import ExternalProvider, StudioUsageKind
 from src.core.library_ref import AssetRef, LibraryAssetSource
 from src.db.repositories.studio import StudioUsageRepository
 from src.db.repositories.studio_track_audio import StudioTrackAudioRepository
-from src.integrations.suno.errors import SunoCoverUnavailable, SunoImportLimit
+from src.integrations.suno.errors import SunoCoverUnavailable
 from src.studio.errors import AudioVersionNotFound
 
 if TYPE_CHECKING:
@@ -36,12 +37,6 @@ if TYPE_CHECKING:
     from src.integrations.suno.port import SunoClientPort, SunoDownloadFetcherPort
 
 __all__ = ["SunoCover", "SunoCoverImportService"]
-
-
-def _check_import_quota(recent: int, limit: int) -> None:
-    """Raise the typed quota refusal when the shared Suno import budget is exhausted."""
-    if recent >= limit:
-        raise SunoImportLimit
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,8 +94,7 @@ class SunoCoverImportService:
         recent = await self._usage.count_last_hour(
             user_id=user_id, product_id=product_id, kinds=kinds
         )
-        if recent >= self._settings.suno_imports_per_user_per_hour:
-            raise SunoImportLimit
+        check_import_quota(recent, self._settings.suno_imports_per_user_per_hour)
 
         await end_read_transaction(self._session)
         song = await self._accounts.call_with_token(
@@ -124,7 +118,7 @@ class SunoCoverImportService:
             recent = await self._usage.count_last_hour(
                 user_id=user_id, product_id=product_id, kinds=kinds
             )
-            _check_import_quota(recent, self._settings.suno_imports_per_user_per_hour)
+            check_import_quota(recent, self._settings.suno_imports_per_user_per_hour)
             await self._usage.record(
                 user_id=user_id,
                 product_id=product_id,
@@ -144,7 +138,7 @@ class SunoCoverImportService:
             await abandon_upload(
                 self._session,
                 self._uploads,
-                None if uploaded is None else uploaded.storage_keys or (uploaded.storage_key,),
+                () if uploaded is None else uploaded.storage_keys,
             )
             raise
 
@@ -154,6 +148,6 @@ class SunoCoverImportService:
             await abandon_upload(
                 self._session,
                 self._uploads,
-                uploaded.storage_keys or (uploaded.storage_key,),
+                uploaded.storage_keys,
             )
             raise
