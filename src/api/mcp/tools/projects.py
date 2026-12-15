@@ -48,7 +48,7 @@ async def get_project(
         UUIDString, Parameter(description="The UUID of the project returned by list_projects.")
     ],
 ) -> ProjectDetail:
-    """Read one project's description, release concept, artist, and tracks in position order. Use list_projects when you only need project summaries or want to filter by artist."""
+    """Read one project's description, release concept, artist, artwork facts, and tracks in position order. Use list_projects when you only need project summaries or want to filter by artist."""
     return await studio_catalog_service.get_project(
         mcp_principal, uuid_argument(project_id, "project_id")
     )

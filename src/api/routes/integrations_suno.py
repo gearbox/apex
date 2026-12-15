@@ -10,6 +10,7 @@ Endpoints:
   GET    /v1/integrations/suno/voices      — a page of the caller's Suno voices (generation)
   POST   /v1/studio/tracks/{id}/imports/suno-song        — import a song into a track
   POST   /v1/studio/audio/{id}/timelines/imports/suno    — fetch an imported song's timing later
+  POST   /v1/studio/audio/{id}/artwork/imports/suno      — import an imported song's cover
 
 Everything answers 404 unless ``SUNO_LINK_ENABLED`` and ``STUDIO_ENABLED`` are on and the product
 has the ``studio`` feature; ``/account``, ``/voices`` and ``authorize {generate: true}`` also need
@@ -27,9 +28,10 @@ app-level handler. Canonical contract: docs/contracts/studio-contract.md §17.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Annotated, Final
+from typing import TYPE_CHECKING, Annotated, Any, Final
 from uuid import UUID
 
+import structlog
 from litestar import Controller, Response, delete, get, post
 from litestar.di import Provide
 from litestar.exceptions import NotFoundException
@@ -47,13 +49,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.dependencies.auth import get_current_user_id
 from src.api.responses import error_response
-from src.api.routes.suno_import_response import IMPORT_RESPONSES, answer_song_import
+from src.api.routes.suno_import_response import (
+    IMPORT_RESPONSES,
+    answer_song_import,
+    user_content_failure,
+)
 from src.api.schemas.errors import ErrorEnvelope
 from src.api.schemas.integrations import (
     SunoAccountOut,
     SunoAuthorizeOut,
     SunoAuthorizeRequest,
     SunoConnectionOut,
+    SunoCoverImportRequest,
     SunoSongDetailOut,
     SunoSongImportOut,
     SunoSongImportRequest,
@@ -63,6 +70,7 @@ from src.api.schemas.integrations import (
     SunoVoiceCollection,
     SunoVoicePageOut,
 )
+from src.api.schemas.studio import TrackOut
 from src.api.security import auth_guard
 from src.api.security.oauth_tx_cookie import (
     OAUTH_TX_COOKIE,
@@ -73,18 +81,24 @@ from src.api.security.studio import studio_feature_guard, suno_generation_guard,
 from src.api.services.external_accounts import ExternalAccountService
 from src.api.services.oauth.pkce import generate_opaque_token
 from src.api.services.suno_account import SunoAccountService
+from src.api.services.suno_cover import SunoCoverImportService
 from src.api.services.suno_import import SunoSongImportService
 from src.api.services.suno_library import SunoLibraryService
 from src.api.services.suno_link import SUNO_LINK_COOKIE_PATH, SunoLinkService
+from src.api.services.user_content import UserContentError
 from src.core.config import Settings
 from src.core.enums import ExternalProvider
 from src.core.product import ProductConfig
 from src.core.suno_scopes import SUNO_SPEND_SCOPE
+from src.studio.errors import ArtworkNotEligible
+from src.studio.services.artwork import ArtworkService
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
 __all__ = ["SunoAccountController", "SunoImportController", "SunoIntegrationController"]
+
+logger = structlog.get_logger(__name__)
 
 _NO_STORE: Final = {"Cache-Control": "no-store"}
 # The redirect carries the flow's outcome in its fragment.
@@ -142,6 +156,32 @@ _TIMING_RESPONSES = {
         data_container=ErrorEnvelope,
         description="suno_timing_unavailable or suno_timing_unmatched.",
     ),
+}
+
+COVER_IMPORT_RESPONSES: Final = {
+    200: ResponseSpec(data_container=TrackOut, description="The cover is set as track artwork."),
+    403: IMPORT_RESPONSES[403],
+    404: ResponseSpec(
+        data_container=ErrorEnvelope,
+        description="not_found, audio_version_not_found, asset_not_found or suno_song_not_found.",
+    ),
+    409: ResponseSpec(
+        data_container=ErrorEnvelope,
+        description=(
+            f"audio_not_from_suno; Suno connection errors: {IMPORT_RESPONSES[409].description}"
+        ),
+    ),
+    422: ResponseSpec(
+        data_container=ErrorEnvelope,
+        description=(
+            "suno_cover_unavailable, artwork_not_eligible, asset_not_eligible or validation_error."
+        ),
+    ),
+    429: IMPORT_RESPONSES[429],
+    502: ResponseSpec(data_container=ErrorEnvelope, description="upstream_error."),
+    503: IMPORT_RESPONSES[503],
+    413: ResponseSpec(data_container=ErrorEnvelope, description="file_too_large."),
+    400: ResponseSpec(data_container=ErrorEnvelope, description="validation_error."),
 }
 
 
@@ -408,3 +448,72 @@ class SunoImportController(Controller):
             content=result.out,
             status_code=HTTP_201_CREATED if result.created else HTTP_200_OK,
         )
+
+    @post(
+        "/audio/{audio_id:uuid}/artwork/imports/suno",
+        status_code=HTTP_200_OK,
+        responses=COVER_IMPORT_RESPONSES,
+    )
+    async def import_cover(
+        self,
+        current_user_id: UUID,
+        product_id: str,
+        audio_id: UUID,
+        data: SunoCoverImportRequest,
+        session: AsyncSession,
+        suno_cover_import_service: SunoCoverImportService,
+        studio_artwork_service: ArtworkService,
+    ) -> TrackOut | Response[Any]:
+        """Use the source Suno song's cover as track artwork.
+
+        ``422 artwork_not_eligible`` keeps the imported image in the library (``detail.asset``)
+        so the client can offer to crop it; ``422 suno_cover_unavailable`` means the song has no
+        cover image.
+        """
+        del data  # the audio version names both its source song and its track
+        try:
+            async with suno_cover_import_service.importing(
+                audio_id, current_user_id, product_id
+            ) as cover:
+                await session.commit()  # transaction 1: quota row and upload
+        except UserContentError as exc:
+            await session.rollback()
+            logger.warning("suno_cover_import.upload_refused", error=type(exc).__name__)
+            return user_content_failure(exc)
+
+        try:
+            out = await studio_artwork_service.set_track_ref(
+                cover.track_id,
+                user_id=current_user_id,
+                product_id=product_id,
+                ref=cover.ref,
+            )
+        except ArtworkNotEligible as exc:
+            detail = exc.detail or {}
+            logger.info(
+                "suno_cover_import.refused",
+                track_id=str(cover.track_id),
+                audio_id=str(audio_id),
+                upload_id=str(cover.ref.asset_id),
+                width=detail.get("width"),
+                height=detail.get("height"),
+                reason=detail.get("reason"),
+            )
+            raise
+        await session.commit()  # transaction 2: artwork pointer and asset hold
+
+        if out.artwork is None:
+            raise RuntimeError("setting artwork returned a track without resolved artwork")
+        width = out.artwork.asset.original.width
+        height = out.artwork.asset.original.height
+        if width is None or height is None:
+            raise RuntimeError("accepted track artwork has unknown dimensions")
+        logger.info(
+            "suno_cover_import.completed",
+            track_id=str(cover.track_id),
+            audio_id=str(audio_id),
+            upload_id=str(cover.ref.asset_id),
+            width=width,
+            height=height,
+        )
+        return out

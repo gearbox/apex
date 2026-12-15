@@ -13,7 +13,7 @@ SearchKind = Literal["artist", "project", "track", "memory", "lyrics"]
 ReleaseKindArg = Literal["single", "ep", "album"]
 """A release kind accepted by the Studio catalog tools."""
 
-TrackInclude = Literal["plan", "lyrics", "audio", "suno", "analysis", "releases"]
+TrackInclude = Literal["plan", "lyrics", "audio", "suno", "analysis", "releases", "release_kit"]
 """A section of a Studio track exposed by the catalog tools."""
 
 
@@ -1369,8 +1369,8 @@ class StudioUsageKind(StrEnum):
     """What one row of the studio's usage ledger accounts for (hourly limits, S1-P2c R2).
 
     One member per kind of accepted job that is limited per hour: the priced LLM jobs, the Suno
-    song imports (SL-8) and the Suno generations (SG-9). The CHECK on ``studio_usage.kind`` is
-    generated from this enum.
+    song and cover imports (SL-8, S5b) and the Suno generations (SG-9). Cover imports count toward
+    the Suno import limit. The CHECK on ``studio_usage.kind`` is generated from this enum.
     """
 
     CHAT_MESSAGE = "chat_message"
@@ -1378,11 +1378,12 @@ class StudioUsageKind(StrEnum):
     RUN = "run"
     SUNO_IMPORT = "suno_import"
     SUNO_GENERATION = "suno_generation"
+    SUNO_COVER_IMPORT = "suno_cover_import"
 
     @classmethod
     def suno_imports(cls) -> tuple[StudioUsageKind, ...]:
         """The kinds that count towards ``SUNO_IMPORTS_PER_USER_PER_HOUR``."""
-        return (cls.SUNO_IMPORT,)
+        return (cls.SUNO_IMPORT, cls.SUNO_COVER_IMPORT)
 
     @classmethod
     def suno_generations(cls) -> tuple[StudioUsageKind, ...]:

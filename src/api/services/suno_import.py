@@ -1,6 +1,6 @@
 """Importing a song of the user's Suno library into a studio track (SL-4, SL-5, SL-6).
 
-**The one module that joins the Suno adapter and the studio.** It reads the song, brings its audio
+**One of five modules that join the Suno adapter and the studio.** It reads the song, brings its audio
 in through the ordinary upload path (a library asset like any other), turns its lyrics and style
 into plan and lyrics versions through the studio's own Suno text importer, and its word timing into
 an ``aligner`` timeline that is never made current.
@@ -133,7 +133,7 @@ if TYPE_CHECKING:
     from src.api.services.user_content import UserContentService
     from src.core.config import Settings
     from src.db.models.studio import StudioDocumentVersion, StudioTrack
-    from src.db.repositories.studio_track_audio import TrackImportState
+    from src.db.repositories.studio_track_audio import TrackAudioRow, TrackImportState
     from src.integrations.suno.port import (
         SunoClientPort,
         SunoDownloadFetcherPort,
@@ -155,10 +155,40 @@ __all__ = [
     "SunoSongImport",
     "SunoSongImportService",
     "SunoTimelineImport",
+    "abandon_upload",
     "aligned_pieces",
+    "end_read_transaction",
+    "suno_song_id_of",
 ]
 
 logger = structlog.get_logger(__name__)
+
+
+def suno_song_id_of(row: TrackAudioRow) -> str:
+    """Return the Suno song id named by an audio version, or refuse a non-Suno version."""
+    if row.origin != StudioTrackAudioOrigin.SUNO.value or row.external_ref is None:
+        raise AudioNotFromSuno
+    return row.external_ref
+
+
+async def end_read_transaction(session: AsyncSession) -> None:
+    """End a read-only request transaction before a network call; nothing has been written."""
+    await session.commit()
+
+
+async def abandon_upload(
+    session: AsyncSession,
+    uploads: UserContentService,
+    uploaded_keys: str | Sequence[str] | None,
+) -> None:
+    """Roll back a failed upload transaction, then discard every stored object it created."""
+    try:
+        await session.rollback()
+    finally:
+        keys = (uploaded_keys,) if isinstance(uploaded_keys, str) else uploaded_keys or ()
+        for key in keys:
+            await uploads.discard_object(key)
+
 
 _CONTENT_TYPES: Final = {"mp3": "audio/mpeg", "wav": "audio/wav"}
 _TITLE_MAX: Final = 200
@@ -274,8 +304,8 @@ class SunoTimelineImport:
 class _Asset:
     ref: str
     reused: bool
-    uploaded_key: str | None = field(default=None, repr=False)
-    """The stored object this request created; ``None`` for a reused asset."""
+    uploaded_key: str | Sequence[str] | None = field(default=None, repr=False)
+    """The stored objects this request created; ``None`` for a reused asset."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -604,7 +634,7 @@ class SunoSongImportService:
         return _Asset(
             ref=format_asset_ref(LibraryAssetSource.UPLOAD, uploaded.id),
             reused=False,
-            uploaded_key=uploaded.storage_key,
+            uploaded_key=uploaded.storage_keys or (uploaded.storage_key,),
         )
 
     async def _download(
@@ -646,9 +676,8 @@ class SunoSongImportService:
         return data, fmt
 
     async def _end_read(self) -> None:
-        """End the read-only transaction before a network call. **Nothing has been written yet**:
-        this only returns the pooled connection while Suno is being waited for."""
-        await self._session.commit()
+        """End the read-only transaction before the next network call."""
+        await end_read_transaction(self._session)
 
     # -- the transaction --------------------------------------------------------------------
 
@@ -862,13 +891,9 @@ class SunoSongImportService:
             origin=StudioTimelineOrigin.ALIGNER,
         )
 
-    async def _abandon(self, uploaded_key: str | None) -> None:
+    async def _abandon(self, uploaded_key: str | Sequence[str] | None) -> None:
         """Undo a failed import: roll back, then delete what this request stored."""
-        try:
-            await self._session.rollback()
-        finally:
-            if uploaded_key is not None:
-                await self._uploads.discard_object(uploaded_key)
+        await abandon_upload(self._session, self._uploads, uploaded_key)
 
     # ----------------------------------------------------------------------------------------
     # The timing of an imported song, later
@@ -895,11 +920,9 @@ class SunoSongImportService:
         row = await self._audio.get(audio_id, user_id=user_id, product_id=product_id)
         if row is None:
             raise AudioVersionNotFound
-        if row.origin != StudioTrackAudioOrigin.SUNO.value or row.external_ref is None:
-            raise AudioNotFromSuno
+        song_id = suno_song_id_of(row)
         if row.lyrics_version_id is None:
             raise AudioHasNoLyrics
-        song_id = row.external_ref
 
         await self._end_read()
         alignment = await self._accounts.call_with_token(

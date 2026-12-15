@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Annotated, get_args, get_origin, get_type_hints
 
 import msgspec
+import pytest
 from litestar.params import ParameterKwarg
 from litestar_mcp.mcp.executor import require_internal_dispatch
 
@@ -150,7 +151,7 @@ def test_argument_bounds_use_msgspec_meta_only() -> None:
         },
         "get_track": {
             "track_id": {"pattern": _UUID_PATTERN},
-            "include": {"min_length": 1, "max_length": 6},
+            "include": {"min_length": 1, "max_length": 7},
         },
         "search_studio": {
             "search_query": {"min_length": 2, "max_length": 100},
@@ -176,3 +177,12 @@ def test_argument_bounds_use_msgspec_meta_only() -> None:
                     assert not any(getattr(item, bound, None) is not None for bound in bounds), (
                         f"{tool_name}.{name} must not declare bounds in Parameter"
                     )
+
+
+def test_track_sections_accept_seven_and_reject_empty_or_eight() -> None:
+    seven = ["plan", "lyrics", "audio", "suno", "analysis", "releases", "release_kit"]
+    assert msgspec.convert(seven, type=TrackSections) == seven
+
+    for invalid in ([], [*seven, "plan"]):
+        with pytest.raises(msgspec.ValidationError):
+            msgspec.convert(invalid, type=TrackSections)

@@ -101,6 +101,7 @@ from src.api.services.studio_takes.events import StudioTakeEvents
 from src.api.services.studio_takes.request import StudioTakeService
 from src.api.services.studio_takes.submitter import StudioTakeSubmitter
 from src.api.services.suno_analysis import SunoAnalysisImportService
+from src.api.services.suno_cover import SunoCoverImportService
 from src.api.services.suno_generation.keep import SunoSongKeepService
 from src.api.services.suno_generation.processor import SunoGenerationProcessor
 from src.api.services.suno_generation.queries import SunoGenerationQueries
@@ -979,6 +980,21 @@ def get_suno_song_import_service(
         importer=get_suno_import_service(session),
         audio=get_studio_track_audio_service(session, settings),
         timelines=get_studio_timeline_service(session),
+        settings=settings,
+    )
+
+
+def get_suno_cover_import_service(
+    session: AsyncSession, user_content: UserContentService, settings: Settings
+) -> SunoCoverImportService:
+    """Provide the request-scoped Suno cover importer behind the Suno link guard."""
+    stack = suno_wiring.get_suno_stack()
+    return SunoCoverImportService(
+        session,
+        accounts=stack.accounts,
+        suno=stack.client,
+        fetcher=stack.fetcher,
+        uploads=user_content,
         settings=settings,
     )
 
@@ -2621,6 +2637,7 @@ dependencies = {
     "suno_song_keep_service": Provide(get_suno_song_keep_service, sync_to_thread=False),
     "suno_library_service": Provide(suno_wiring.get_suno_library_service, sync_to_thread=False),
     "suno_song_import_service": Provide(get_suno_song_import_service, sync_to_thread=False),
+    "suno_cover_import_service": Provide(get_suno_cover_import_service, sync_to_thread=False),
     # Studio artist chat: reachable only behind STUDIO_CHAT_ENABLED (the supervisor exists then)
     "studio_chat_service": Provide(get_studio_chat_service, sync_to_thread=False),
     "studio_memory_draft_service": Provide(get_studio_memory_draft_service, sync_to_thread=False),

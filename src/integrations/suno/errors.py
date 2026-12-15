@@ -22,6 +22,7 @@ from src.core.external_providers import (
 __all__ = [
     "InvalidSunoCursor",
     "SunoAccessNotEnabled",
+    "SunoCoverUnavailable",
     "SunoDownloadNotAllowed",
     "SunoDownloadRequiresCredit",
     "SunoError",
@@ -205,10 +206,18 @@ class SunoProcessing(SunoError):
 class SunoImportLimit(SunoError):
     code = "suno_import_limit"
     status_code = 429
-    message = "Too many songs were imported recently; try again later."
+    message = "Too many Suno imports were made recently; try again later."
 
     def __init__(self) -> None:
         super().__init__(retry_after=IMPORT_LIMIT_RETRY_AFTER_S)
+
+
+class SunoCoverUnavailable(SunoError):
+    """The Suno song has no cover image (RK-24)."""
+
+    code = "suno_cover_unavailable"
+    status_code = 422
+    message = "The Suno song has no cover image."
 
 
 class SunoTimingProcessing(SunoError):

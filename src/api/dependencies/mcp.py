@@ -208,6 +208,7 @@ async def get_studio_catalog_service(session: AsyncSession) -> StudioCatalogServ
     """Provide the MCP read side after making the request transaction read-only."""
     await session.execute(text("SET TRANSACTION READ ONLY"))
     return StudioCatalogService(
+        session=session,
         users=UserRepository(session),
         artists=StudioArtistRepository(session),
         memories=StudioArtistMemoryRepository(session),

@@ -2366,3 +2366,21 @@ changes the artwork pointer. A held artwork cannot be deleted from the library:
 
 There is no server-side crop, resize or export. The client crops and exports a JPEG no larger than
 2 MB before upload; the server stores and serves the original library image.
+
+### Use Suno's cover
+
+For an audio version imported from Suno, the client can fetch that song's cover into the user's
+library and set it as the track's artwork. Each request fetches and stores a new upload; there is no
+de-duplication. Cover imports count toward `SUNO_IMPORTS_PER_USER_PER_HOUR` alongside song imports.
+
+| Method | Path | Body | Result |
+|---|---|---|---|
+| `POST` | `/v1/studio/audio/{audio_id}/artwork/imports/suno` | `{}` | `200 TrackOut` |
+
+The audio version must be owned by the caller and have come from Suno. If the song has no cover,
+the route returns `422 suno_cover_unavailable`. A fetched image is stored before artwork validation
+in a separate transaction. If it fails the artwork rules, the response is `422
+artwork_not_eligible`; the image stays in the library and `detail.asset` identifies it so the
+client can offer to crop it. Other artwork errors retain their existing statuses: `404
+audio_version_not_found` or `asset_not_found`, `409 audio_not_from_suno`, `422 asset_not_eligible`,
+and `429 suno_import_limit`.

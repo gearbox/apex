@@ -1633,8 +1633,8 @@ class StudioUsage(Base):
 
     ``STUDIO_RUNS_PER_USER_PER_HOUR`` and ``STUDIO_CHAT_JOBS_PER_USER_PER_HOUR`` exist to cap
     provider spend whatever the price is (a price of 0 bills nothing), and
-    ``SUNO_IMPORTS_PER_USER_PER_HOUR`` / ``SUNO_GENERATIONS_PER_USER_PER_HOUR`` cap Suno song
-    imports (SL-8) and generations (SG-9). Counting the surviving
+    ``SUNO_IMPORTS_PER_USER_PER_HOUR`` / ``SUNO_GENERATIONS_PER_USER_PER_HOUR`` cap Suno song and
+    cover imports (SL-8, S5b) and generations (SG-9). Counting the surviving
     ``studio_runs`` / chat rows made the cap resettable: send → complete → delete the chat (or the
     track) → repeat. This table is **append-only and has no foreign key to anything a studio
     delete reaches** (no chat, message, draft, track or run): the one FK is to ``users``, so

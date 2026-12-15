@@ -10,7 +10,7 @@ import pytest
 
 from src.api.dependencies.mcp import get_studio_catalog_service
 from src.api.mcp.principal import McpPrincipal
-from src.api.schemas.studio import ArtistCreate
+from src.api.schemas.studio import ArtistCreate, ArtworkPut, TrackPatch
 from src.api.services.mcp.errors import BadToolRequest, InvalidToolCursor
 from src.core.enums import AudioAnalysisSource, StudioReleaseKind, SunoSongStatus, SunoVoiceSource
 from src.db.models.library import LibraryAudioAnalysis
@@ -18,7 +18,7 @@ from src.db.repositories.studio_suno import StudioSunoRepository
 from src.studio.errors import StudioNotFound
 from src.studio.services.export import ExportService
 from src.studio.services.track_audio import AudioSource
-from tests.library_holds_support import make_audio_upload
+from tests.library_holds_support import make_audio_upload, make_upload
 from tests.studio_support import make_lyrics, make_plan
 from tests.track_audio_support import attach_body
 
@@ -151,11 +151,70 @@ async def test_track_detail_returns_defaults_and_handles_missing_plan(
     detail = await service.get_track(principal, with_plan)
     with pytest.raises(BadToolRequest):
         await service.get_track(principal, with_plan, include=[])
-    assert missing.included == ["plan", "lyrics", "audio", "releases"]
+    assert missing.included == ["plan", "lyrics", "audio", "releases", "release_kit"]
     assert missing.plan is None and missing.lyrics is None and missing.audio is None
     assert detail.plan is not None
     assert detail.plan.content.idea is None
     assert detail.suno is None and detail.analysis is None
+    plan_only = await service.get_track(principal, with_plan, include=["plan"])
+    assert plan_only.included == ["plan"]
+    assert plan_only.release_kit is None
+
+
+async def test_release_kit_and_project_artwork_are_facts_only(
+    studio: StudioWorld, db_session: AsyncSession
+) -> None:
+    world = studio
+    await world.enable()
+    track_id = await world.new_track("Release kit facts")
+    await world.tracks.patch(
+        track_id,
+        world.user_id,
+        world.product_id,
+        TrackPatch(caption="A small caption", story="Line one\nLine two"),
+    )
+    album_art = await make_upload(db_session, world.user, width=3200, height=3200)
+    await world.artwork.set_project(
+        world.project_id,
+        world.user_id,
+        world.product_id,
+        ArtworkPut(asset=f"upload:{album_art.id}"),
+    )
+    await db_session.commit()
+
+    service = await get_studio_catalog_service(db_session)
+    principal = _principal(world)
+    track = await service.get_track(principal, track_id)
+    project = await service.get_project(principal, world.project_id)
+    assert track.release_kit is not None
+    assert (track.release_kit.caption, track.release_kit.story) == (
+        "A small caption",
+        "Line one\nLine two",
+    )
+    assert track.release_kit.artwork is not None
+    assert track.release_kit.artwork.source == "project"
+    assert track.release_kit.artwork.distribution_ready is True
+    assert project.artwork is not None and project.artwork.source == "project"
+    await db_session.commit()
+
+    track_art = await make_upload(db_session, world.user, width=1000, height=1000)
+    await world.artwork.set_track(
+        track_id,
+        world.user_id,
+        world.product_id,
+        ArtworkPut(asset=f"upload:{track_art.id}"),
+    )
+    await db_session.commit()
+    track_with_art = await service.get_track(principal, track_id)
+    assert track_with_art.release_kit is not None
+    assert track_with_art.release_kit.artwork is not None
+    assert track_with_art.release_kit.artwork.source == "track"
+
+    payloads = " ".join(
+        msgspec.json.encode(value).decode("utf-8") for value in (track, track_with_art, project)
+    )
+    for forbidden in ("http", "/v1/", "upload:", "output:", album_art.storage_key):
+        assert forbidden not in payloads
 
 
 async def test_lyrics_lines_appear_once(studio: StudioWorld, db_session: AsyncSession) -> None:
@@ -287,7 +346,7 @@ async def test_track_detail_optional_sections_use_the_exporter_and_limit_songs(
     suno_only = await service.get_track(principal, track_id, include=["suno"])
     analysis_only = await service.get_track(principal, track_id, include=["analysis"])
 
-    assert default.included == ["plan", "lyrics", "audio", "releases"]
+    assert default.included == ["plan", "lyrics", "audio", "releases", "release_kit"]
     assert default.plan is not None and default.plan.content.idea == "whole private idea"
     assert default.plan.content.references == ("reference",)
     assert default.lyrics is not None and default.lyrics.sections[0].kind is not None

@@ -17,6 +17,7 @@ __all__ = [
     "SunoAuthorizeOut",
     "SunoAuthorizeRequest",
     "SunoConnectionOut",
+    "SunoCoverImportRequest",
     "SunoDocumentsMode",
     "SunoSongDetailOut",
     "SunoSongImportOut",
@@ -196,6 +197,10 @@ class SunoSongImportOut(msgspec.Struct, kw_only=True):
 
 class SunoTimelineImportRequest(msgspec.Struct, forbid_unknown_fields=True):
     """No fields: the audio version names the song."""
+
+
+class SunoCoverImportRequest(msgspec.Struct, forbid_unknown_fields=True):
+    """No fields: the audio version names the song and the track."""
 
 
 class SunoTimelineImportOut(msgspec.Struct, kw_only=True):

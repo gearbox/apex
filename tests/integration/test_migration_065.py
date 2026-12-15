@@ -144,8 +144,10 @@ async def _assert_upgraded(url: str) -> None:
         assert f"'{source.value}'" in generations["ck_studio_suno_generations_voice_source"][1]
     for song_status in SunoSongStatus:
         assert f"'{song_status.value}'" in songs["ck_studio_suno_songs_status"][1]
+    # 065 is frozen at its own release; cover imports are added by 072.
     for kind in StudioUsageKind:
-        assert f"'{kind.value}'" in ledger["ck_studio_usage_kind"][1]
+        if kind is not StudioUsageKind.SUNO_COVER_IMPORT:
+            assert f"'{kind.value}'" in ledger["ck_studio_usage_kind"][1]
     assert "ck_studio_artists_suno_voice_id" in artists
 
     owner = generations["fk_studio_suno_generations_track_owner"][1]

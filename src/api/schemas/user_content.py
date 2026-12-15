@@ -11,6 +11,8 @@ class UploadedImage(msgspec.Struct, kw_only=True):
 
     id: UUID
     storage_key: str
+    storage_keys: tuple[str, ...] = ()
+    """Every stored object created for this upload, including thumbnail derivatives."""
     filename: str
     content_type: str
     size_bytes: int
