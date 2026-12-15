@@ -59,6 +59,34 @@ class ArtworkService:
         self._profiles = StudioProjectRepository(session)
         self._artwork = StudioArtworkRepository(session)
 
+    def _track_owner(self, track_id: UUID, *, user_id: UUID, product_id: str) -> _ArtworkOwner:
+        return _ArtworkOwner(
+            TRACK_ARTWORK_HOLDER_KIND,
+            track_id,
+            lambda hold_id: self._tracks.set_artwork_hold(
+                track_id, hold_id, user_id=user_id, product_id=product_id
+            ),
+        )
+
+    def _project_owner(self, project_id: UUID, *, user_id: UUID, product_id: str) -> _ArtworkOwner:
+        return _ArtworkOwner(
+            PROJECT_ARTWORK_HOLDER_KIND,
+            project_id,
+            lambda hold_id: self._profiles.set_artwork_hold(
+                project_id, hold_id, user_id=user_id, product_id=product_id
+            ),
+        )
+
+    async def _project_out(
+        self, project_id: UUID, *, user_id: UUID, product_id: str
+    ) -> ProjectProfileOut:
+        row = await self._profiles.get_row(project_id, user_id=user_id, product_id=product_id)
+        if row is None:
+            raise StudioNotFound
+        return (
+            await build_project_outs(self._session, [row], user_id=user_id, product_id=product_id)
+        )[0]
+
     async def set_track(
         self, track_id: UUID, user_id: UUID, product_id: str, data: ArtworkPut
     ) -> TrackOut:
@@ -80,13 +108,7 @@ class ArtworkService:
                 self._session, track, user_id=user_id, product_id=product_id
             )
 
-        owner = _ArtworkOwner(
-            TRACK_ARTWORK_HOLDER_KIND,
-            track_id,
-            lambda hold_id: self._tracks.set_artwork_hold(
-                track_id, hold_id, user_id=user_id, product_id=product_id
-            ),
-        )
+        owner = self._track_owner(track_id, user_id=user_id, product_id=product_id)
         image = await self._replace(owner, old, ref, user_id=user_id, product_id=product_id)
         logger.info(
             "studio.artwork_track_set",
@@ -104,13 +126,7 @@ class ArtworkService:
             raise StudioNotFound
         old = track.artwork_hold_id
         if old is not None:
-            owner = _ArtworkOwner(
-                TRACK_ARTWORK_HOLDER_KIND,
-                track_id,
-                lambda hold_id: self._tracks.set_artwork_hold(
-                    track_id, hold_id, user_id=user_id, product_id=product_id
-                ),
-            )
+            owner = self._track_owner(track_id, user_id=user_id, product_id=product_id)
             await self._clear(owner, old)
             logger.info(
                 "studio.artwork_track_cleared", track_id=str(track_id), user_id=str(user_id)
@@ -129,22 +145,9 @@ class ArtworkService:
             raise StudioNotFound
         old = profile.artwork_hold_id
         if old is not None and (await self._holds.hold_refs([old])).get(old) == ref:
-            row = await self._profiles.get_row(project_id, user_id=user_id, product_id=product_id)
-            if row is None:
-                raise StudioNotFound
-            return (
-                await build_project_outs(
-                    self._session, [row], user_id=user_id, product_id=product_id
-                )
-            )[0]
+            return await self._project_out(project_id, user_id=user_id, product_id=product_id)
 
-        owner = _ArtworkOwner(
-            PROJECT_ARTWORK_HOLDER_KIND,
-            project_id,
-            lambda hold_id: self._profiles.set_artwork_hold(
-                project_id, hold_id, user_id=user_id, product_id=product_id
-            ),
-        )
+        owner = self._project_owner(project_id, user_id=user_id, product_id=product_id)
         image = await self._replace(owner, old, ref, user_id=user_id, product_id=product_id)
         logger.info(
             "studio.artwork_project_set",
@@ -154,12 +157,7 @@ class ArtworkService:
             distribution_ready=is_distribution_ready(image),
             replaced=old is not None,
         )
-        row = await self._profiles.get_row(project_id, user_id=user_id, product_id=product_id)
-        if row is None:
-            raise StudioNotFound
-        return (
-            await build_project_outs(self._session, [row], user_id=user_id, product_id=product_id)
-        )[0]
+        return await self._project_out(project_id, user_id=user_id, product_id=product_id)
 
     async def clear_project(
         self, project_id: UUID, user_id: UUID, product_id: str
@@ -169,23 +167,12 @@ class ArtworkService:
             raise StudioNotFound
         old = profile.artwork_hold_id
         if old is not None:
-            owner = _ArtworkOwner(
-                PROJECT_ARTWORK_HOLDER_KIND,
-                project_id,
-                lambda hold_id: self._profiles.set_artwork_hold(
-                    project_id, hold_id, user_id=user_id, product_id=product_id
-                ),
-            )
+            owner = self._project_owner(project_id, user_id=user_id, product_id=product_id)
             await self._clear(owner, old)
             logger.info(
                 "studio.artwork_project_cleared", project_id=str(project_id), user_id=str(user_id)
             )
-        row = await self._profiles.get_row(project_id, user_id=user_id, product_id=product_id)
-        if row is None:
-            raise StudioNotFound
-        return (
-            await build_project_outs(self._session, [row], user_id=user_id, product_id=product_id)
-        )[0]
+        return await self._project_out(project_id, user_id=user_id, product_id=product_id)
 
     async def _replace(
         self,

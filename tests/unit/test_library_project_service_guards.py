@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -9,7 +10,16 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 
 from src.api.services.library_project import LibraryProjectInUseError, LibraryProjectService
-from src.api.services.library_project_guards import ProjectDeletionBlocker
+from src.api.services.library_project_guards import (
+    ProjectDeletionBlocker,
+    ProjectDeletionGuard,
+    ProjectDeletionHook,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 pytestmark = pytest.mark.unit
 
@@ -35,12 +45,14 @@ def _session() -> MagicMock:
     return session
 
 
-def _service(*guards: _Guard, hooks: tuple[object, ...] = ()) -> LibraryProjectService:
+def _service(
+    *guards: ProjectDeletionGuard, hooks: Sequence[ProjectDeletionHook] = ()
+) -> LibraryProjectService:
     return LibraryProjectService(
-        MagicMock(),
+        cast("AsyncSession", MagicMock()),
         deletion_guards=guards,
-        deletion_hooks=hooks,  # type: ignore[arg-type]
-    )  # type: ignore[arg-type]
+        deletion_hooks=hooks,
+    )
 
 
 class _Hook:

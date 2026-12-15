@@ -995,14 +995,14 @@ async def test_profileless_library_delete_serializes_profile_and_artwork_creatio
             class PausingHook:
                 async def before_delete(
                     self,
-                    target_project_id: UUID,
+                    project_id: UUID,
                     *,
                     user_id: UUID,
                     product_id: str,
                     session: AsyncSession,
                 ) -> None:
                     await release.before_delete(
-                        target_project_id,
+                        project_id,
                         user_id=user_id,
                         product_id=product_id,
                         session=session,
