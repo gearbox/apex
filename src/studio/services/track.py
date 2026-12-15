@@ -51,20 +51,15 @@ logger = structlog.get_logger(__name__)
 MAX_TRACKS_PER_PROJECT: Final = 64
 
 
-def _normalize_title(raw: str, request_type: type[TrackCreate] | type[TrackPatch]) -> str:
-    """NFC / trim / collapse ``raw``; refuse an empty result or one past the wire limit (RD6).
+def _normalize_title(raw: str, issues: list[DocumentIssue]) -> str:
+    """NFC / trim / collapse ``raw`` and append an issue if it becomes empty.
 
-    The limit is read from ``request_type`` (the Struct that declares ``title``), never repeated
-    here: NFC can expand a title past ``varchar(200)`` after the wire check passed.
+    Length (RD6) is checked by the caller's ``collect_text_issues`` over the request Struct,
+    never twice.
     """
     title = normalize_text(raw)
-    issues: list[DocumentIssue] = []
     if not title:
         issues.append(DocumentIssue("title", "empty_after_normalization"))
-    else:
-        collect_text_issues(request_type(title=title), issues)
-    if issues:
-        raise StudioDocumentInvalid(tuple(issues))
     return title
 
 
@@ -83,7 +78,11 @@ class TrackService:
     async def create(
         self, library_project_id: UUID, user_id: UUID, product_id: str, title: str
     ) -> TrackOut:
-        normalized = _normalize_title(title, TrackCreate)
+        issues: list[DocumentIssue] = []
+        normalized = _normalize_title(title, issues)
+        collect_text_issues(TrackCreate(title=normalized), issues)
+        if issues:
+            raise StudioDocumentInvalid(tuple(issues))
         # The profile lock serializes position allocation and the cap against concurrent creates,
         # reorders and project deletion.
         profile = await self._profiles.lock(
@@ -209,7 +208,7 @@ class TrackService:
         changes: dict[str, object] = {}
         issues: list[DocumentIssue] = []
         if data.title is not msgspec.UNSET:
-            changes["title"] = _normalize_title(data.title, TrackPatch)
+            changes["title"] = _normalize_title(data.title, issues)
         if data.caption is not msgspec.UNSET:
             caption = None if data.caption is None else normalize_text(data.caption) or None
             changes["caption"] = caption
@@ -273,19 +272,17 @@ class TrackService:
         # Taken under the track lock, which every attach needs too: no hold can appear after this.
         # The shot picks hold their takes' files; the cascade removes the picks and runs no
         # Python, so their holds are released here, with the audio versions' own.
-        hold_ids = [
-            *await self._audio.hold_ids_of_track(track_id),
-            *await StudioShotPickRepository(self._session).hold_ids_of_track(track_id),
-        ]
-        artwork_holds = int(track.artwork_hold_id is not None)
-        if track.artwork_hold_id is not None:
-            hold_ids.append(track.artwork_hold_id)
+        audio_hold_ids = await self._audio.hold_ids_of_track(track_id)
+        pick_hold_ids = await StudioShotPickRepository(self._session).hold_ids_of_track(track_id)
+        artwork_hold_ids = [track.artwork_hold_id] if track.artwork_hold_id is not None else []
+        hold_ids = [*audio_hold_ids, *pick_hold_ids, *artwork_hold_ids]
         await self._tracks.delete(track_id, user_id=user_id, product_id=product_id)
         await self._holds.release(hold_ids)
         logger.info(
             "studio.track_deleted",
             track_id=str(track_id),
             project_id=str(track.library_project_id),
-            audio_version_count=len(hold_ids),
-            artwork_holds=artwork_holds,
+            audio_version_count=len(audio_hold_ids),
+            pick_holds=len(pick_hold_ids),
+            artwork_holds=len(artwork_hold_ids),
         )

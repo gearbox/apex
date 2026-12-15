@@ -828,14 +828,21 @@ def get_library_service(session: AsyncSession) -> LibraryService:
     return LibraryService(session=session)
 
 
-def get_library_project_service(session: AsyncSession, settings: Settings) -> LibraryProjectService:
-    """Provide LibraryProjectService with Studio's project-delete ports wired in."""
-    holds = AssetHoldService(session, retention_days=settings.retention_days)
+def build_library_project_service(
+    session: AsyncSession, *, retention_days: int
+) -> LibraryProjectService:
+    """Wire Studio's library-project deletion guard and artwork-release hook once."""
+    holds = AssetHoldService(session, retention_days=retention_days)
     return LibraryProjectService(
         session=session,
         deletion_guards=(StudioProjectDeletionGuard(),),
         deletion_hooks=(StudioProjectArtworkRelease(holds),),
     )
+
+
+def get_library_project_service(session: AsyncSession, settings: Settings) -> LibraryProjectService:
+    """Provide LibraryProjectService with Studio's project-delete ports wired in."""
+    return build_library_project_service(session, retention_days=settings.retention_days)
 
 
 def get_library_tag_service(session: AsyncSession) -> LibraryTagService:

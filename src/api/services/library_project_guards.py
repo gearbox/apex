@@ -45,6 +45,8 @@ class ProjectDeletionHook(Protocol):
     """Performs context cleanup after guards and before deletion, in the caller's transaction.
 
     A hook may write through ``session`` but must not commit. The project row is still present.
+    The caller holds ``FOR UPDATE`` on the library project row, so no context can attach a new
+    dependent row while the hook runs.
     """
 
     async def before_delete(

@@ -35,6 +35,7 @@ from src.api.app import (
     studio_error_handler,
 )
 from src.api.dependencies.common import (
+    build_library_project_service,
     get_library_service,
     get_product_config,
     get_product_id,
@@ -46,6 +47,7 @@ from src.api.security.jwt import JWTConfig, JWTService
 from src.api.services.content_proxy import ContentProxyService
 from src.api.services.legal.errors import LegalAcceptanceRequiredError
 from src.api.services.library_holds import AssetHeldError, AssetHoldService
+from src.api.services.library_project import LibraryProjectService  # noqa: TC001 - Litestar resolves this return hint at runtime
 from src.api.services.token_revocation import TokenRevocationService
 from src.api.services.unified_jobs import JobInProgressError
 from src.core.enums import GenerationType, JobStatus, MediaKind
@@ -426,6 +428,11 @@ def provide_project_service(session: AsyncSession) -> StudioProjectService:
     return StudioProjectService(session, make_holds(session))
 
 
+def provide_library_project_service(session: AsyncSession) -> LibraryProjectService:
+    """Use production project-delete wiring with the support module's retention setting."""
+    return build_library_project_service(session, retention_days=RETENTION_DAYS)
+
+
 def provide_track_release_service(session: AsyncSession) -> TrackReleaseService:
     """The per-request release service for the real route integration tests."""
     return TrackReleaseService(session)
@@ -485,6 +492,7 @@ def build_app(
             "product_config": dep(get_product_config),
             "content_proxy": dep(provide_content_proxy),
             "library_service": dep(get_library_service),
+            "library_project_service": dep(provide_library_project_service),
             "unified_job_service": dep(_unused_job_service),
             "studio_artist_service": dep(get_studio_artist_service),
             "studio_cast_service": dep(provide_cast_service),

@@ -25,6 +25,7 @@ from litestar.params import Parameter
 from litestar.status_codes import HTTP_200_OK, HTTP_201_CREATED, HTTP_204_NO_CONTENT
 
 from src.api.dependencies.auth import get_current_user_id
+from src.api.routes.studio_artwork_responses import ARTWORK_ERRORS
 from src.api.schemas.errors import ErrorEnvelope
 from src.api.schemas.pagination import CursorPage
 from src.api.schemas.studio import (
@@ -74,17 +75,6 @@ _ERRORS = {
     ),
 }
 
-_ARTWORK_ERRORS = {
-    404: ResponseSpec(
-        data_container=ErrorEnvelope,
-        description="not_found or asset_not_found.",
-    ),
-    422: ResponseSpec(
-        data_container=ErrorEnvelope,
-        description="document_invalid, asset_not_eligible or artwork_not_eligible.",
-    ),
-}
-
 
 class StudioTrackController(Controller):
     """Tracks, their document versions and exports."""
@@ -119,7 +109,7 @@ class StudioTrackController(Controller):
         """Rename a track and edit its caption and story."""
         return await studio_track_service.patch(track_id, current_user_id, product_id, data)
 
-    @put("/tracks/{track_id:uuid}/artwork", status_code=HTTP_200_OK, responses=_ARTWORK_ERRORS)
+    @put("/tracks/{track_id:uuid}/artwork", status_code=HTTP_200_OK, responses=ARTWORK_ERRORS)
     async def put_track_artwork(
         self,
         current_user_id: UUID,
@@ -134,7 +124,7 @@ class StudioTrackController(Controller):
     @delete(
         "/tracks/{track_id:uuid}/artwork",
         status_code=HTTP_200_OK,
-        responses=_ARTWORK_ERRORS,
+        responses=ARTWORK_ERRORS,
     )
     async def delete_track_artwork(
         self,

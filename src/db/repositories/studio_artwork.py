@@ -37,8 +37,14 @@ class StudioArtworkRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def images_of_holds(self, hold_ids: Collection[UUID]) -> dict[UUID, HeldImage]:
-        """Two selects (holds joined to uploads and outputs); unknown ids are absent."""
+    async def images_of_holds(
+        self,
+        hold_ids: Collection[UUID],
+        *,
+        user_id: UUID,
+        product_id: str,
+    ) -> dict[UUID, HeldImage]:
+        """Read owner-scoped hold images; unknown and foreign ids are absent."""
         if not hold_ids:
             return {}
         uploads = await self._session.execute(
@@ -50,7 +56,11 @@ class StudioArtworkRepository:
                 UserImage.content_type,
             )
             .join(UserImage, UserImage.id == LibraryAssetHold.upload_id)
-            .where(LibraryAssetHold.id.in_(list(hold_ids)))
+            .where(
+                LibraryAssetHold.id.in_(list(hold_ids)),
+                LibraryAssetHold.user_id == user_id,
+                LibraryAssetHold.product_id == product_id,
+            )
         )
         outputs = await self._session.execute(
             select(
@@ -61,7 +71,11 @@ class StudioArtworkRepository:
                 GenerationOutput.content_type,
             )
             .join(GenerationOutput, GenerationOutput.id == LibraryAssetHold.output_id)
-            .where(LibraryAssetHold.id.in_(list(hold_ids)))
+            .where(
+                LibraryAssetHold.id.in_(list(hold_ids)),
+                LibraryAssetHold.user_id == user_id,
+                LibraryAssetHold.product_id == product_id,
+            )
         )
         found: dict[UUID, HeldImage] = {}
         for hold_id, asset_id, width, height, content_type in uploads.all():

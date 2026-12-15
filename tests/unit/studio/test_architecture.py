@@ -215,6 +215,7 @@ def test_the_timeline_code_never_flushes_or_commits(path: Path) -> None:
         SRC / "studio/services/cast.py",
         SRC / "db/repositories/studio_artwork.py",
         SRC / "studio/services/artwork.py",
+        SRC / "studio/services/artwork_reader.py",
         SRC / "studio/services/holds.py",
         SRC / "studio/services/held_media.py",
         SRC / "studio/services/read_models.py",
@@ -224,6 +225,26 @@ def test_the_timeline_code_never_flushes_or_commits(path: Path) -> None:
 def test_the_cast_and_hold_code_never_flushes_or_commits(path: Path) -> None:
     """The request transaction is the caller's: holds and cast rows commit (or not) together."""
     assert not re.search(r"session\.(commit|flush|rollback)\(", path.read_text()), path
+
+
+def test_artwork_and_read_model_imports_stay_at_module_scope() -> None:
+    paths = [
+        *sorted((SRC / "studio/services").glob("artwork*.py")),
+        SRC / "studio/services/read_models.py",
+    ]
+    for path in paths:
+        tree = ast.parse(path.read_text())
+        for function in (
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        ):
+            imports = [
+                node
+                for node in ast.walk(function)
+                if isinstance(node, (ast.Import, ast.ImportFrom))
+            ]
+            assert not imports, f"{path.relative_to(ROOT)} has an import inside {function.name}"
 
 
 # -- S1-P3: the library owns the holds, any context may use them (D12) ---------------------------
@@ -275,7 +296,11 @@ def test_versions_are_numbered_from_counters_not_max() -> None:
 
 
 def test_every_studio_controller_runs_the_feature_guard_first() -> None:
-    controllers = sorted(SRC.glob("api/routes/studio_*.py"))
+    controllers = sorted(
+        path
+        for path in SRC.glob("api/routes/studio_*.py")
+        if path.name != "studio_artwork_responses.py"
+    )
     assert len(controllers) == 13  # 13: track releases (M3)
     for path in controllers:
         text = path.read_text()

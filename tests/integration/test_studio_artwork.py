@@ -31,7 +31,9 @@ from src.core.enums import ArtworkIneligibleReason, AssetDeleteOutcome, JobStatu
 from src.core.uid import new_id
 from src.db.models.library import LibraryAssetHold, LibraryProject
 from src.db.models.storage import UserImage
-from src.db.models.studio import StudioProjectProfile, StudioTrack
+from src.db.models.studio import PROJECT_ARTWORK_HOLDER_KIND, StudioProjectProfile, StudioTrack
+from src.db.repositories.studio import StudioProjectRepository
+from src.db.repositories.studio_artwork import StudioArtworkRepository
 from src.studio.errors import (
     ArtworkNotEligible,
     AssetNotEligible,
@@ -42,6 +44,7 @@ from src.studio.errors import (
 from src.studio.services.artwork import ArtworkService
 from src.studio.services.project import StudioProjectService
 from src.studio.services.project_deletion_guard import StudioProjectArtworkRelease
+from src.studio.services.read_models import build_project_outs
 from src.studio.services.track import TrackService
 from tests.artwork_support import assert_artwork_reconciled
 from tests.library_holds_support import (
@@ -156,6 +159,45 @@ class TestArtworkRules:
         )
         assert out.artwork is not None
         assert out.artwork.distribution_ready is True
+
+    async def test_artwork_hold_reads_are_scoped_to_user_and_product(
+        self, enabled_studio: StudioWorld, hold_world: HoldWorld
+    ) -> None:
+        world = enabled_studio
+        image = await make_upload(world.session, world.user, width=1000, height=1000)
+        await world.artwork.set_project(
+            world.project_id,
+            world.user_id,
+            world.product_id,
+            ArtworkPut(asset=f"upload:{image.id}"),
+        )
+        profile = await world.session.get(StudioProjectProfile, world.project_id)
+        assert profile is not None and profile.artwork_hold_id is not None
+        hold_id = profile.artwork_hold_id
+        repository = StudioArtworkRepository(world.session)
+
+        stranger = await hold_world.user(product_id=world.product_id)
+        assert (
+            await repository.images_of_holds(
+                [hold_id], user_id=stranger.id, product_id=world.product_id
+            )
+            == {}
+        )
+        assert (
+            await repository.images_of_holds(
+                [hold_id], user_id=world.user_id, product_id="other-product"
+            )
+            == {}
+        )
+
+        row = await StudioProjectRepository(world.session).get_row(
+            world.project_id, user_id=world.user_id, product_id=world.product_id
+        )
+        assert row is not None
+        outputs = await build_project_outs(
+            world.session, [row], user_id=stranger.id, product_id=world.product_id
+        )
+        assert outputs[0].artwork is None
 
     async def test_library_ownership_derivative_media_kind_and_job_errors_come_first(
         self, enabled_studio: StudioWorld, make_user
@@ -397,6 +439,12 @@ class TestArtworkLifecycle:
         )
         profile = await world.session.get(StudioProjectProfile, world.project_id)
         assert profile is not None and profile.artwork_hold_id is not None
+        project_hold = profile.artwork_hold_id
+        project_art_before_library_delete = (
+            await world.session.execute(
+                select(UserImage.expires_at).where(UserImage.id == project_art.id)
+            )
+        ).scalar_one()
         deletion = LibraryProjectService(
             world.session,
             deletion_guards=(),
@@ -409,7 +457,35 @@ class TestArtworkLifecycle:
         assert await deletion.delete(
             world.project_id, world.user_id, world.product_id, session=world.session
         )
-        assert await world.session.get(LibraryAssetHold, profile.artwork_hold_id) is None
+        assert await world.session.get(LibraryAssetHold, project_hold) is None
+        project_art_rearmed = (
+            await world.session.execute(
+                select(UserImage.expires_at).where(UserImage.id == project_art.id)
+            )
+        ).scalar_one()
+        assert project_art_rearmed >= project_art_before_library_delete
+
+        async def delete_image(image_id: UUID, *, session: AsyncSession, **_kwargs: object) -> bool:
+            image = await session.get(UserImage, image_id)
+            if image is None:
+                return False
+            await session.delete(image)
+            await session.flush()
+            return True
+
+        proxy = cast(
+            "ContentProxyService",
+            SimpleNamespace(delete_content=AsyncMock(side_effect=delete_image)),
+        )
+        outcome = await LibraryService(world.session).delete_asset(
+            f"upload:{project_art.id}",
+            world.user_id,
+            world.product_id,
+            session=world.session,
+            content_proxy=proxy,
+        )
+        assert outcome is AssetDeleteOutcome.DELETED
+        assert await world.session.get(UserImage, project_art.id) is None
 
     async def test_library_asset_delete_reports_held_artwork(
         self, enabled_studio: StudioWorld
@@ -814,8 +890,9 @@ async def test_artwork_put_racing_library_asset_delete_is_typed(hold_world: Hold
         await assert_artwork_reconciled(session)
 
 
+@pytest.mark.parametrize("profileless", [False, True], ids=["profile-enabled", "profileless"])
 async def test_project_artwork_put_racing_library_project_delete_is_typed(
-    hold_world: HoldWorld,
+    hold_world: HoldWorld, profileless: bool
 ) -> None:
     user = await hold_world.user()
     project_id = new_id()
@@ -829,14 +906,15 @@ async def test_project_artwork_put_racing_library_project_delete_is_typed(
             )
         )
         await session.flush()
-        await StudioProjectService(
-            session, AssetHoldService(session, retention_days=RETENTION_DAYS)
-        ).upsert_profile(
-            project_id,
-            user.id,
-            user.product_id,
-            ProjectProfilePut(release_kind=StudioReleaseKind.ALBUM),
-        )
+        if not profileless:
+            await StudioProjectService(
+                session, AssetHoldService(session, retention_days=RETENTION_DAYS)
+            ).upsert_profile(
+                project_id,
+                user.id,
+                user.product_id,
+                ProjectProfilePut(release_kind=StudioReleaseKind.ALBUM),
+            )
         await session.commit()
     image = await hold_world.upload(user, width=1000, height=1000)
     barrier = asyncio.Barrier(2)
@@ -848,6 +926,15 @@ async def test_project_artwork_put_racing_library_project_delete_is_typed(
                 session, AssetHoldService(session, retention_days=RETENTION_DAYS)
             )
             try:
+                if profileless:
+                    await StudioProjectService(
+                        session, AssetHoldService(session, retention_days=RETENTION_DAYS)
+                    ).upsert_profile(
+                        project_id,
+                        user.id,
+                        user.product_id,
+                        ProjectProfilePut(release_kind=StudioReleaseKind.ALBUM),
+                    )
                 await service.set_project(
                     project_id,
                     user.id,
@@ -876,6 +963,111 @@ async def test_project_artwork_put_racing_library_project_delete_is_typed(
     async with hold_world.factory() as session:
         assert await session.get(LibraryProject, project_id) is None
         assert await session.get(StudioProjectProfile, project_id) is None
+        await assert_artwork_reconciled(session)
+
+
+async def test_profileless_library_delete_serializes_profile_and_artwork_creation(
+    hold_world: HoldWorld,
+) -> None:
+    user = await hold_world.user()
+    project_id = new_id()
+    async with hold_world.factory() as session:
+        session.add(
+            LibraryProject(
+                id=project_id,
+                product_id=user.product_id,
+                user_id=user.id,
+                name=f"Profileless delete race {uuid4().hex[:8]}",
+            )
+        )
+        await session.commit()
+    image = await hold_world.upload(user, width=1000, height=1000)
+    hook_reached = asyncio.Event()
+    release_delete = asyncio.Event()
+    creator_started = asyncio.Event()
+
+    async def delete_project() -> bool:
+        async with hold_world.factory() as session:
+            release = StudioProjectArtworkRelease(
+                AssetHoldService(session, retention_days=RETENTION_DAYS)
+            )
+
+            class PausingHook:
+                async def before_delete(
+                    self,
+                    target_project_id: UUID,
+                    *,
+                    user_id: UUID,
+                    product_id: str,
+                    session: AsyncSession,
+                ) -> None:
+                    await release.before_delete(
+                        target_project_id,
+                        user_id=user_id,
+                        product_id=product_id,
+                        session=session,
+                    )
+                    hook_reached.set()
+                    await release_delete.wait()
+
+            service = LibraryProjectService(
+                session, deletion_guards=(), deletion_hooks=(PausingHook(),)
+            )
+            deleted = await service.delete(project_id, user.id, user.product_id, session=session)
+            await session.commit()
+            return deleted
+
+    async def create_profile_and_artwork() -> None:
+        async with hold_world.factory() as session:
+            creator_started.set()
+            await StudioProjectService(
+                session, AssetHoldService(session, retention_days=RETENTION_DAYS)
+            ).upsert_profile(
+                project_id,
+                user.id,
+                user.product_id,
+                ProjectProfilePut(release_kind=StudioReleaseKind.ALBUM),
+            )
+            await ArtworkService(
+                session, AssetHoldService(session, retention_days=RETENTION_DAYS)
+            ).set_project(
+                project_id,
+                user.id,
+                user.product_id,
+                ArtworkPut(asset=f"upload:{image.id}"),
+            )
+            await session.commit()
+
+    delete_task = asyncio.create_task(delete_project())
+    creator_task: asyncio.Task[None] | None = None
+    done: set[asyncio.Task[None]] = set()
+    try:
+        await asyncio.wait_for(hook_reached.wait(), timeout=5)
+        creator_task = asyncio.create_task(create_profile_and_artwork())
+        await asyncio.wait_for(creator_started.wait(), timeout=5)
+        done, _ = await asyncio.wait({creator_task}, timeout=1)
+    finally:
+        release_delete.set()
+        await asyncio.gather(delete_task, return_exceptions=True)
+        if creator_task is not None:
+            await asyncio.gather(creator_task, return_exceptions=True)
+
+    assert await delete_task is True
+    assert creator_task is not None
+    with pytest.raises(StudioNotFound):
+        await creator_task
+    assert not done
+
+    async with hold_world.factory() as session:
+        assert await session.get(LibraryProject, project_id) is None
+        assert await session.get(StudioProjectProfile, project_id) is None
+        orphan = await session.execute(
+            select(LibraryAssetHold.id).where(
+                LibraryAssetHold.holder_kind == PROJECT_ARTWORK_HOLDER_KIND,
+                LibraryAssetHold.holder_id == project_id,
+            )
+        )
+        assert orphan.scalar_one_or_none() is None
         await assert_artwork_reconciled(session)
 
 

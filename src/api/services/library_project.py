@@ -257,7 +257,9 @@ class LibraryProjectService:
                 one appeared between the guard check and the delete (the FK backstop fired).
         """
         repo = LibraryProjectRepository(session)
-        if await repo.get(project_id, user_id=user_id, product_id=product_id) is None:
+        # The library project row serializes deletes against dependent inserts (e.g. a Studio
+        # profile's FK check). Take it before guards and hooks so their view cannot go stale.
+        if await repo.lock(project_id, user_id=user_id, product_id=product_id) is None:
             return False
 
         await self._raise_if_blocked(project_id, user_id, product_id, session)

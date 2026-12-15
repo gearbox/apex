@@ -26,6 +26,7 @@ from litestar.status_codes import (
 )
 
 from src.api.dependencies.auth import get_current_user_id
+from src.api.routes.studio_artwork_responses import ARTWORK_ERRORS
 from src.api.schemas.errors import ErrorEnvelope
 from src.api.schemas.pagination import CursorPage
 from src.api.schemas.studio import (
@@ -53,17 +54,6 @@ _ERRORS = {
     ),
     422: ResponseSpec(
         data_container=ErrorEnvelope, description="document_invalid or track_order_mismatch."
-    ),
-}
-
-_ARTWORK_ERRORS = {
-    404: ResponseSpec(
-        data_container=ErrorEnvelope,
-        description="not_found or asset_not_found.",
-    ),
-    422: ResponseSpec(
-        data_container=ErrorEnvelope,
-        description="document_invalid, asset_not_eligible or artwork_not_eligible.",
     ),
 }
 
@@ -129,7 +119,7 @@ class StudioProjectController(Controller):
     @put(
         "/{project_id:uuid}/artwork",
         status_code=HTTP_200_OK,
-        responses=_ARTWORK_ERRORS,
+        responses=ARTWORK_ERRORS,
     )
     async def put_project_artwork(
         self,
@@ -147,7 +137,7 @@ class StudioProjectController(Controller):
     @delete(
         "/{project_id:uuid}/artwork",
         status_code=HTTP_200_OK,
-        responses=_ARTWORK_ERRORS,
+        responses=ARTWORK_ERRORS,
     )
     async def delete_project_artwork(
         self,

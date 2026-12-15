@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 from src.api.schemas.studio import ArtworkOut, ProjectProfileOut, TrackOut
 from src.core.enums import StudioReleaseKind
-from src.studio.services.artwork import ArtworkFacts, ArtworkReader
+from src.studio.services.artwork_reader import ArtworkFacts, ArtworkReader
 from src.studio.services.held_media import held_image_media
 
 if TYPE_CHECKING:
@@ -91,11 +91,12 @@ async def build_project_outs(
     product_id: str,
 ) -> list[ProjectProfileOut]:
     """Build profile DTOs with project artwork and library descriptions in batches."""
-    _ = product_id  # Kept beside user_id to make owner scope explicit at every builder call.
     if not rows:
         return []
     profiles = [row.profile for row in rows]
-    facts = await ArtworkReader(session).for_projects(profiles)
+    facts = await ArtworkReader(session).for_projects(
+        profiles, user_id=user_id, product_id=product_id
+    )
     refs = {fact.image.ref for fact in facts.values() if fact is not None}
     media = await held_image_media(session, refs, user_id=user_id)
     artworks = _artwork_outs(facts, media)
