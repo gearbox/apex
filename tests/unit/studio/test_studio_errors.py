@@ -11,6 +11,7 @@ from litestar.testing import TestClient
 from structlog.testing import capture_logs
 
 from src.api.app import global_exception_handler, studio_error_handler
+from src.core.enums import ArtworkIneligibleReason
 from src.studio import errors as e
 
 if TYPE_CHECKING:
@@ -70,6 +71,17 @@ CASES: list[tuple[Callable[[], Exception], int, str]] = [
     (e.CastLookNotFound, 404, "cast_look_not_found"),
     (e.AssetNotFound, 404, "asset_not_found"),
     (lambda: e.AssetNotEligible("derivative"), 422, "asset_not_eligible"),
+    (
+        lambda: e.ArtworkNotEligible(
+            ArtworkIneligibleReason.NOT_SQUARE,
+            asset="upload:00000000-0000-0000-0000-000000000001",
+            width=1000,
+            height=999,
+            content_type="image/png",
+        ),
+        422,
+        "artwork_not_eligible",
+    ),
     (e.InvalidAssetRef, 400, "invalid_asset_ref"),
     (e.InvalidReferenceOrder, 422, "invalid_order"),
     (e.CastNameTaken, 409, "cast_name_taken"),
@@ -204,6 +216,22 @@ def test_detail_carries_issues_and_counts() -> None:
     with _client(lambda: e.StudioDocumentInvalid(_ISSUES)) as client:
         detail = client.get("/boom").json()["detail"]
     assert detail == {"issues": [{"path": "sections[0].label", "code": "reserved_characters"}]}
+    with _client(
+        lambda: e.ArtworkNotEligible(
+            ArtworkIneligibleReason.NOT_SQUARE,
+            asset="upload:00000000-0000-0000-0000-000000000001",
+            width=1000,
+            height=999,
+            content_type="image/png",
+        )
+    ) as client:
+        assert client.get("/boom").json()["detail"] == {
+            "reason": "not_square",
+            "asset": "upload:00000000-0000-0000-0000-000000000001",
+            "width": 1000,
+            "height": 999,
+            "content_type": "image/png",
+        }
     with _client(lambda: e.ArtistInUse(3)) as client:
         assert client.get("/boom").json()["detail"] == {"project_count": 3}
     with _client(lambda: e.VersionHasChildren(2)) as client:

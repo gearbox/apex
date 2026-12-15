@@ -101,10 +101,13 @@ from src.studio.constraints import (
     RELEASE_NOTE_MAX,
     RELEASE_URL_MAX,
     SUNO_CLIP_TITLE_MAX,
+    TRACK_CAPTION_MAX,
 )
 
 __all__ = [
     "CAST_PERFORMER_FK",
+    "PROJECT_ARTWORK_HOLDER_KIND",
+    "PROJECT_ARTWORK_HOLD_FK",
     "RUN_ONE_ACTIVE_PER_TRACK",
     "RUN_ONE_ACTIVE_SHOT_PROMPT",
     "RUN_USER_IDEMPOTENCY",
@@ -117,6 +120,8 @@ __all__ = [
     "SUNO_SONG_EXTERNAL_REF",
     "TAKE_REQUEST_USER_IDEMPOTENCY",
     "TIMELINE_PARENT_FK",
+    "TRACK_ARTWORK_HOLDER_KIND",
+    "TRACK_ARTWORK_HOLD_FK",
     "TRACK_AUDIO_CURRENT_STORYBOARD_FK",
     "TRACK_AUDIO_CURRENT_TIMELINE_FK",
     "TRACK_AUDIO_HOLDER_KIND",
@@ -160,6 +165,12 @@ TIMELINE_PARENT_FK = "fk_studio_audio_timelines_parent"
 STORYBOARD_PARENT_FK = "fk_studio_storyboards_parent"
 STORYBOARD_TIMELINE_FK = "fk_studio_storyboards_timeline"
 TRACK_AUDIO_CURRENT_STORYBOARD_FK = "fk_studio_track_audio_current_storyboard"
+TRACK_ARTWORK_HOLDER_KIND = "studio.track_artwork"
+"""``holder_kind`` of the hold behind a track's artwork (``holder_id`` = the track)."""
+PROJECT_ARTWORK_HOLDER_KIND = "studio.project_artwork"
+"""``holder_kind`` of the hold behind a project's artwork (``holder_id`` = library project)."""
+TRACK_ARTWORK_HOLD_FK = "fk_studio_tracks_artwork_hold"
+PROJECT_ARTWORK_HOLD_FK = "fk_studio_project_profiles_artwork_hold"
 RUN_ONE_ACTIVE_PER_TRACK = "uq_studio_runs_one_active_per_track"
 """Partial unique index: at most one queued/running run per track. The authority for 409."""
 RUN_ONE_ACTIVE_SHOT_PROMPT = "uq_studio_runs_one_active_shot_prompt"
@@ -396,11 +407,17 @@ class StudioProjectProfile(Base):
     )
     release_kind: Mapped[str] = mapped_column(String(10), nullable=False)
     concept: Mapped[str | None] = mapped_column(Text, nullable=True)
+    artwork_hold_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("library_asset_holds.id", name=PROJECT_ARTWORK_HOLD_FK, ondelete="NO ACTION"),
+        nullable=True,
+    )
 
     created_at: Mapped[datetime] = _created_at()
     updated_at: Mapped[datetime] = _updated_at()
 
     __table_args__ = (
+        UniqueConstraint("artwork_hold_id", name="uq_studio_project_profiles_artwork_hold"),
         CheckConstraint(
             _in_list("release_kind", StudioReleaseKind),
             name="ck_studio_project_profiles_release_kind",
@@ -439,6 +456,14 @@ class StudioTrack(Base):
     )
     position: Mapped[int] = mapped_column(Integer, nullable=False)
     title: Mapped[str] = mapped_column(String(200), nullable=False)
+    caption: Mapped[str | None] = mapped_column(String(TRACK_CAPTION_MAX), nullable=True)
+    story: Mapped[str | None] = mapped_column(Text, nullable=True)
+    """The service enforces ``TRACK_STORY_MAX`` after normalization."""
+    artwork_hold_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("library_asset_holds.id", name=TRACK_ARTWORK_HOLD_FK, ondelete="NO ACTION"),
+        nullable=True,
+    )
 
     next_plan_version_number: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default=text("1")
@@ -465,6 +490,7 @@ class StudioTrack(Base):
     updated_at: Mapped[datetime] = _updated_at()
 
     __table_args__ = (
+        UniqueConstraint("artwork_hold_id", name="uq_studio_tracks_artwork_hold"),
         # The target of the audio versions' composite owner FK (S2a).
         UniqueConstraint("id", "user_id", "product_id", name="uq_studio_tracks_id_owner"),
         UniqueConstraint(

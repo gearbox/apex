@@ -169,7 +169,7 @@ class StudioChatRepository:
         )
         return result.scalars().all()
 
-    async def update_title(
+    async def update_chat_title(
         self, chat_id: UUID, *, user_id: UUID, product_id: str, title: str
     ) -> StudioArtistChat | None:
         result = await self._session.execute(

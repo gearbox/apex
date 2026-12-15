@@ -25,9 +25,11 @@ from litestar.params import Parameter
 from litestar.status_codes import HTTP_200_OK, HTTP_201_CREATED, HTTP_204_NO_CONTENT
 
 from src.api.dependencies.auth import get_current_user_id
+from src.api.routes.studio_artwork_responses import ARTWORK_ERRORS
 from src.api.schemas.errors import ErrorEnvelope
 from src.api.schemas.pagination import CursorPage
 from src.api.schemas.studio import (
+    ArtworkPut,
     CurrentPut,
     LyricsVersionDetail,
     PlanVersionDetail,
@@ -44,6 +46,7 @@ from src.api.schemas.studio import (
 from src.api.security import auth_guard
 from src.api.security.studio import studio_feature_guard
 from src.core.enums import StudioDocumentKind, StudioDocumentOrigin
+from src.studio.services.artwork import ArtworkService
 from src.studio.services.export import ExportService
 from src.studio.services.importer import SunoImportService
 from src.studio.services.track import TrackService
@@ -103,8 +106,35 @@ class StudioTrackController(Controller):
         data: TrackPatch,
         studio_track_service: TrackService,
     ) -> TrackOut:
-        """Rename a track."""
+        """Rename a track and edit its caption and story."""
         return await studio_track_service.patch(track_id, current_user_id, product_id, data)
+
+    @put("/tracks/{track_id:uuid}/artwork", status_code=HTTP_200_OK, responses=ARTWORK_ERRORS)
+    async def put_track_artwork(
+        self,
+        current_user_id: UUID,
+        product_id: str,
+        track_id: UUID,
+        data: ArtworkPut,
+        studio_artwork_service: ArtworkService,
+    ) -> TrackOut:
+        """Pin a caller-owned square JPEG or PNG as this track's artwork."""
+        return await studio_artwork_service.set_track(track_id, current_user_id, product_id, data)
+
+    @delete(
+        "/tracks/{track_id:uuid}/artwork",
+        status_code=HTTP_200_OK,
+        responses=ARTWORK_ERRORS,
+    )
+    async def delete_track_artwork(
+        self,
+        current_user_id: UUID,
+        product_id: str,
+        track_id: UUID,
+        studio_artwork_service: ArtworkService,
+    ) -> TrackOut:
+        """Clear track artwork and return the resulting state, including any album fallback."""
+        return await studio_artwork_service.clear_track(track_id, current_user_id, product_id)
 
     @delete("/tracks/{track_id:uuid}", status_code=HTTP_204_NO_CONTENT, responses=_ERRORS)
     async def delete_track(

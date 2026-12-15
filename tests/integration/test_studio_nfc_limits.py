@@ -50,6 +50,10 @@ def _issues(exc: pytest.ExceptionInfo[StudioDocumentInvalid]) -> set[tuple[str, 
     return {(i.path, i.code) for i in exc.value.issues}
 
 
+def _issue_list(exc: pytest.ExceptionInfo[StudioDocumentInvalid]) -> list[tuple[str, str]]:
+    return [(i.path, i.code) for i in exc.value.issues]
+
+
 async def _artist_count(w: StudioWorld) -> int:
     return (
         await w.session.execute(
@@ -261,7 +265,39 @@ class TestTrackTitle:
         w = enabled_studio
         with pytest.raises(StudioDocumentInvalid) as exc:
             await w.tracks.create(w.project_id, w.user_id, w.product_id, "  \n ")
-        assert _issues(exc) == {("title", "empty_after_normalization")}
+        assert _issue_list(exc) == [("title", "empty_after_normalization")]
+
+    async def test_patch_collects_blank_title_and_nul_issues_together(
+        self, enabled_studio: StudioWorld
+    ) -> None:
+        w = enabled_studio
+        track = await w.new_track("Original")
+        with pytest.raises(StudioDocumentInvalid) as exc:
+            await w.tracks.patch(
+                track,
+                w.user_id,
+                w.product_id,
+                TrackPatch(title="   ", caption="caption\u0000text", story="story\u0000text"),
+            )
+        assert _issues(exc) == {
+            ("title", "empty_after_normalization"),
+            ("caption", "invalid_character"),
+            ("story", "invalid_character"),
+        }
+        assert len(exc.value.issues) == 3
+        assert await _track_titles(w) == ["Original"]
+
+    async def test_patch_collects_title_and_caption_lengths_once_each(
+        self, enabled_studio: StudioWorld
+    ) -> None:
+        w = enabled_studio
+        track = await w.new_track("Original")
+        with pytest.raises(StudioDocumentInvalid) as exc:
+            await w.tracks.patch(
+                track, w.user_id, w.product_id, TrackPatch(title=QA * 101, caption="c" * 141)
+            )
+        assert _issue_list(exc) == [("title", TOO_LONG), ("caption", TOO_LONG)]
+        assert await _track_titles(w) == ["Original"]
 
 
 # ---------------------------------------------------------------------------

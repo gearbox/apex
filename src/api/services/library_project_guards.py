@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
-__all__ = ["ProjectDeletionBlocker", "ProjectDeletionGuard"]
+__all__ = ["ProjectDeletionBlocker", "ProjectDeletionGuard", "ProjectDeletionHook"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,3 +39,16 @@ class ProjectDeletionGuard(Protocol):
     async def blockers(
         self, project_id: UUID, *, user_id: UUID, product_id: str, session: AsyncSession
     ) -> Sequence[ProjectDeletionBlocker]: ...
+
+
+class ProjectDeletionHook(Protocol):
+    """Performs context cleanup after guards and before deletion, in the caller's transaction.
+
+    A hook may write through ``session`` but must not commit. The project row is still present.
+    The caller holds ``FOR UPDATE`` on the library project row, so no context can attach a new
+    dependent row while the hook runs.
+    """
+
+    async def before_delete(
+        self, project_id: UUID, *, user_id: UUID, product_id: str, session: AsyncSession
+    ) -> None: ...

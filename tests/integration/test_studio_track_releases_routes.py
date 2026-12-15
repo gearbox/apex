@@ -8,13 +8,11 @@ from uuid import UUID
 
 import pytest
 import pytest_asyncio
-from litestar.di import Provide
 from litestar.testing import AsyncTestClient
 from sqlalchemy import delete, event, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from src.api.app import library_project_in_use_handler
-from src.api.dependencies.common import get_library_project_service
 from src.api.routes.library_project import LibraryProjectController
 from src.api.routes.studio_track_audio import StudioTrackAudioController
 from src.api.routes.studio_track_releases import StudioTrackReleaseController
@@ -63,9 +61,6 @@ async def client(
             StudioTrackController,
             LibraryProjectController,
         ],
-        extra_dependencies={
-            "library_project_service": Provide(get_library_project_service, sync_to_thread=False)
-        },
         extra_exception_handlers={
             LibraryProjectInUseError: library_project_in_use_handler,
         },

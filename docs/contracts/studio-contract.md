@@ -2267,7 +2267,7 @@ Delivery is lossy: refetch `GET …/shots` on connect and when in doubt. What ha
 - A `queued` take with a growing wait is throttled, not stuck: show it as waiting. A `failed` take never charged the user.
 - The "AI" button submits a `shot_prompt` run (§11), shows `result_text` for the user to accept, and sends it as the take's prompt with `prompt_source: "ai"`.
 
-## 20. Track releases (M3)
+## 21. Track releases (M3)
 
 A release records where one track was published, with an optional link to the exact audio version that went out. Releases belong to tracks, not projects or albums. They never trigger an integration. At most 50 release records may be stored per track.
 
@@ -2305,3 +2305,64 @@ An optional `audio_version_id` must belong to this same track (`422 audio_versio
 | `422` | `release_url_invalid` | The URL is not a valid HTTPS URL or exceeds 2,048 characters. |
 | `422` | `release_invalid` | A field or merged field combination is invalid; `detail.field` identifies the field. |
 | `422` | `audio_version_not_on_track` | The selected audio version does not belong to this track. |
+
+## 22. Release kit (S5a)
+
+The release kit keeps two promotion texts and optional square artwork next to a track's audio. It
+is a manual, free feature: there are no AI drafts, generated artwork or release snapshots.
+
+### Text fields
+
+`TrackOut` and `TrackDetail` include nullable `caption` and `story`. `ProjectProfileOut` includes
+the library project's nullable `description`.
+
+| Field | Normalization | Limit | Clearing |
+|---|---|---:|---|
+| `caption` | NFC, trim and collapse whitespace to one line | 140 characters | `null` or blank |
+| `story` | NFC, CRLF/CR to LF, trim; preserve line breaks and inner whitespace | 4,000 characters | `null` or blank |
+| project `description` | Stored as sent | 4,000 characters | `null` |
+
+`PATCH /v1/studio/tracks/{track_id}` is tri-state for `title`, `caption` and `story`: omitted
+fields stay unchanged, `null` clears nullable fields. Caption and story length is checked again
+after normalization, so an NFC expansion past the limit is `422 document_invalid` with
+`too_long_after_normalization`; a string containing U+0000 is `invalid_character`. Library
+project create and patch reject descriptions over 4,000 characters with request validation.
+
+### Artwork
+
+`TrackOut`, `TrackDetail` and `ProjectProfileOut` include `artwork`, either `null` or
+`{source, asset, distribution_ready}`. `asset` is the library `MediaObject`, including its
+thumbnail variants. `source` is `track` when the track has artwork and `project` when it uses the
+album's artwork. Track artwork takes precedence; clearing it immediately resolves the album
+fallback. A project profile's artwork always has source `project`.
+
+Artwork accepts a caller-owned library image whose content type is JPEG or PNG, stored dimensions
+are known and exactly square, and each edge is at least 800 pixels. `distribution_ready` is false
+below 3,000 pixels and true at or above that edge.
+
+| `artwork_not_eligible` reason | Meaning |
+|---|---|
+| `format_not_accepted` | The image is not JPEG or PNG. |
+| `dimensions_unknown` | Width or height is missing. |
+| `not_square` | Width and height differ. |
+| `too_small` | The square edge is below 800 pixels. |
+
+The library checks ownership, derivative status, media kind and generation-job availability first.
+Those retain their existing errors: `404 asset_not_found` or `422 asset_not_eligible` with the
+library reason. Artwork-specific failures are `422 artwork_not_eligible` with `detail` containing
+`reason`, `width`, `height`, `content_type` and the typed `asset` ref.
+
+| Method | Path | Result |
+|---|---|---|
+| `PUT` | `/v1/studio/tracks/{track_id}/artwork` | `200 TrackOut` |
+| `DELETE` | `/v1/studio/tracks/{track_id}/artwork` | `200 TrackOut`, idempotent; returns the project fallback if present |
+| `PUT` | `/v1/studio/projects/{project_id}/artwork` | `200 ProjectProfileOut` |
+| `DELETE` | `/v1/studio/projects/{project_id}/artwork` | `200 ProjectProfileOut`, idempotent |
+
+The Studio profile `PUT /v1/studio/projects/{project_id}` only replaces profile fields; it never
+changes the artwork pointer. A held artwork cannot be deleted from the library:
+`DELETE /v1/library/assets/{asset_ref}` returns `409 asset_held` with its holder kind, either
+`studio.track_artwork` or `studio.project_artwork`.
+
+There is no server-side crop, resize or export. The client crops and exports a JPEG no larger than
+2 MB before upload; the server stores and serves the original library image.

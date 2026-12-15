@@ -98,7 +98,7 @@ def content_proxy() -> ContentProxyService:
 
 @pytest_asyncio.fixture
 async def project_service(db_session: AsyncSession) -> LibraryProjectService:
-    return LibraryProjectService(session=db_session, deletion_guards=())
+    return LibraryProjectService(session=db_session, deletion_guards=(), deletion_hooks=())
 
 
 @pytest_asyncio.fixture

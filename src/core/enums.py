@@ -31,6 +31,22 @@ class StudioReleaseDestination(StrEnum):
     OFFLINE = "offline"
 
 
+class StudioArtworkSource(StrEnum):
+    """Where a track's resolved artwork comes from."""
+
+    TRACK = "track"
+    PROJECT = "project"
+
+
+class ArtworkIneligibleReason(StrEnum):
+    """Why a held image does not meet Studio artwork requirements."""
+
+    FORMAT_NOT_ACCEPTED = "format_not_accepted"
+    DIMENSIONS_UNKNOWN = "dimensions_unknown"
+    NOT_SQUARE = "not_square"
+    TOO_SMALL = "too_small"
+
+
 class Product(StrEnum):
     """Product identifiers."""
 

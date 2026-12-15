@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Final
 from uuid import UUID
 
 import annotated_types
@@ -185,19 +185,27 @@ _ProjectName = Annotated[
     annotated_types.MaxLen(100),
 ]
 
+LIBRARY_PROJECT_DESCRIPTION_MAX: Final = 4_000
+"""Maximum description characters accepted on library project writes."""
+_ProjectDescription = Annotated[
+    str,
+    msgspec.Meta(max_length=LIBRARY_PROJECT_DESCRIPTION_MAX),
+    annotated_types.MaxLen(LIBRARY_PROJECT_DESCRIPTION_MAX),
+]
+
 
 class LibraryProjectCreate(msgspec.Struct, forbid_unknown_fields=True, kw_only=True):
     """Request to create a new project."""
 
     name: _ProjectName
-    description: str | None = None
+    description: _ProjectDescription | None = None
 
 
 class LibraryProjectPatch(msgspec.Struct, forbid_unknown_fields=True, kw_only=True):
     """Request to rename/redescribe a project. Both fields are tri-state."""
 
     name: _ProjectName | msgspec.UnsetType = msgspec.UNSET
-    description: str | msgspec.UnsetType | None = msgspec.UNSET
+    description: _ProjectDescription | msgspec.UnsetType | None = msgspec.UNSET
 
 
 # ---------------------------------------------------------------------------

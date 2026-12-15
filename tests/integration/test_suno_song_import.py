@@ -298,7 +298,7 @@ class _Harness:
             )
             session.add(project)
             await session.flush()
-            await StudioProjectService(session).upsert_profile(
+            await StudioProjectService(session, make_holds(session)).upsert_profile(
                 project.id,
                 user.id,
                 _PRODUCT,

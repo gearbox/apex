@@ -62,6 +62,7 @@ def _run_next(connection: Connection, action: str) -> None:
         (_NEXT.with_name("068_studio_shot_takes.py"), "revision_068"),
         (_NEXT.with_name("069_mcp_oauth.py"), "revision_069"),
         (_NEXT.with_name("070_studio_track_releases.py"), "revision_070"),
+        (_NEXT.with_name("071_studio_release_kit.py"), "revision_071"),
     ]
     if action == "downgrade":
         later.reverse()

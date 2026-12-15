@@ -75,6 +75,25 @@ class LibraryProjectRepository:
         )
         return result.scalar_one_or_none()
 
+    async def lock(
+        self,
+        project_id: UUID,
+        *,
+        user_id: UUID,
+        product_id: str,
+    ) -> LibraryProject | None:
+        """Fetch and lock an owned project row for a serialized mutation."""
+        result = await self._session.execute(
+            select(LibraryProject)
+            .where(
+                LibraryProject.id == project_id,
+                LibraryProject.user_id == user_id,
+                LibraryProject.product_id == product_id,
+            )
+            .with_for_update()
+        )
+        return result.scalar_one_or_none()
+
     async def list_by_user(
         self,
         user_id: UUID,

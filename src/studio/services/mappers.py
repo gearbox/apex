@@ -10,8 +10,6 @@ from src.api.schemas.studio import (
     LyricsVersionDetail,
     MemoryOut,
     PlanVersionDetail,
-    ProjectProfileOut,
-    TrackOut,
     VersionSummary,
 )
 from src.api.schemas.studio_runs import RunOut, RunWarningOut
@@ -20,7 +18,6 @@ from src.core.enums import (
     StudioDocumentOrigin,
     StudioMemoryOrigin,
     StudioMemoryStatus,
-    StudioReleaseKind,
     StudioRunKind,
     StudioRunStage,
     StudioRunStatus,
@@ -36,7 +33,6 @@ if TYPE_CHECKING:
         StudioRun,
         StudioTrack,
     )
-    from src.db.repositories.studio import ProjectListRow
 
 __all__ = [
     "DANGLING_CURRENT_POINTER",
@@ -50,11 +46,9 @@ __all__ = [
     "memory_out",
     "memory_snapshot",
     "plan_version_detail",
-    "project_out",
     "require_current_row",
     "require_current_rows",
     "run_out",
-    "track_out",
     "version_detail",
     "version_summary",
 ]
@@ -135,34 +129,6 @@ def memory_ids_used(row: StudioRun) -> list[UUID]:
     if snapshot is None:
         return []
     return [UUID(str(memory["id"])) for memory in snapshot.get("memories", [])]
-
-
-def project_out(row: ProjectListRow) -> ProjectProfileOut:
-    profile = row.profile
-    return ProjectProfileOut(
-        library_project_id=profile.library_project_id,
-        name=row.name,
-        release_kind=StudioReleaseKind(profile.release_kind),
-        artist_id=profile.artist_id,
-        concept=profile.concept,
-        track_count=row.track_count,
-        created_at=profile.created_at,
-        updated_at=profile.updated_at,
-    )
-
-
-def track_out(track: StudioTrack) -> TrackOut:
-    return TrackOut(
-        id=track.id,
-        library_project_id=track.library_project_id,
-        position=track.position,
-        title=track.title,
-        current_plan_version_id=track.current_plan_version_id,
-        current_lyrics_version_id=track.current_lyrics_version_id,
-        current_audio_version_id=track.current_audio_version_id,
-        created_at=track.created_at,
-        updated_at=track.updated_at,
-    )
 
 
 def is_current(version: StudioDocumentVersion, track: StudioTrack) -> bool:

@@ -93,7 +93,9 @@ async def committed_track(world: HoldWorld, user: User, title: str = "Track") ->
         )
         session.add(project)
         await session.flush()
-        await StudioProjectService(session).upsert_profile(
+        await StudioProjectService(
+            session, AssetHoldService(session, retention_days=RETENTION_DAYS)
+        ).upsert_profile(
             project.id,
             user.id,
             user.product_id,

@@ -239,7 +239,7 @@ class ChatService:
         collect_text_issues(msgspec.structs.replace(data, title=title), issues)
         if issues:
             raise StudioDocumentInvalid(tuple(issues))
-        chat = await self._chats.update_title(
+        chat = await self._chats.update_chat_title(
             chat_id, user_id=user_id, product_id=product_id, title=title
         )
         if chat is None:

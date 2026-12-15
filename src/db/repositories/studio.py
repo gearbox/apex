@@ -574,10 +574,11 @@ def _after_in_diary_order(
 
 @dataclass(frozen=True, slots=True)
 class ProjectListRow:
-    """A profile with its library project's name and its track count."""
+    """A profile with its library project's name, description and track count."""
 
     profile: StudioProjectProfile
     name: str
+    description: str | None
     track_count: int
 
 
@@ -662,6 +663,46 @@ class StudioProjectRepository:
         )
         return result.scalar_one_or_none()
 
+    async def set_artwork_hold(
+        self,
+        library_project_id: UUID,
+        hold_id: UUID | None,
+        *,
+        user_id: UUID,
+        product_id: str,
+    ) -> StudioProjectProfile | None:
+        """Set the profile's artwork pointer; callers take the profile lock first."""
+        result = await self._session.execute(
+            update(StudioProjectProfile)
+            .where(
+                StudioProjectProfile.library_project_id == library_project_id,
+                StudioProjectProfile.user_id == user_id,
+                StudioProjectProfile.product_id == product_id,
+            )
+            .values(artwork_hold_id=hold_id)
+            .returning(StudioProjectProfile)
+            .execution_options(**_FRESH, synchronize_session=False)
+        )
+        return result.scalar_one_or_none()
+
+    async def artwork_hold_ids(
+        self, project_ids: Collection[UUID], *, user_id: UUID, product_id: str
+    ) -> dict[UUID, UUID | None]:
+        """Read the artwork hold pointers for project ids in one owner-scoped query."""
+        if not project_ids:
+            return {}
+        result = await self._session.execute(
+            select(
+                StudioProjectProfile.library_project_id,
+                StudioProjectProfile.artwork_hold_id,
+            ).where(
+                StudioProjectProfile.library_project_id.in_(list(project_ids)),
+                StudioProjectProfile.user_id == user_id,
+                StudioProjectProfile.product_id == product_id,
+            )
+        )
+        return dict(result.all())
+
     def _track_count(self) -> ScalarSelect[int]:
         return (
             select(func.count())
@@ -678,7 +719,7 @@ class StudioProjectRepository:
     @overload
     def _project_query(
         self, *, user_id: UUID, product_id: str, catalog: Literal[False] = False
-    ) -> Select[*tuple[StudioProjectProfile, str, int]]: ...
+    ) -> Select[*tuple[StudioProjectProfile, str, str | None, int]]: ...
 
     @overload
     def _project_query(
@@ -718,7 +759,7 @@ class StudioProjectRepository:
                     StudioArtist.product_id == product_id,
                 ),
             )
-        return query.add_columns(self._track_count())
+        return query.add_columns(LibraryProject.description, self._track_count())
 
     async def get_row(
         self, library_project_id: UUID, *, user_id: UUID, product_id: str
@@ -729,7 +770,7 @@ class StudioProjectRepository:
             .execution_options(**_FRESH)
         )
         row = result.one_or_none()
-        return None if row is None else ProjectListRow(row[0], row[1], row[2])
+        return None if row is None else ProjectListRow(row[0], row[1], row[2], row[3])
 
     async def get_catalog_row(
         self, library_project_id: UUID, *, user_id: UUID, product_id: str
@@ -763,7 +804,7 @@ class StudioProjectRepository:
                 limit,
             )
         )
-        return [ProjectListRow(row[0], row[1], row[2]) for row in result.all()]
+        return [ProjectListRow(row[0], row[1], row[2], row[3]) for row in result.all()]
 
     async def list_catalog_page(
         self,
@@ -792,7 +833,7 @@ class StudioProjectRepository:
                 limit,
             )
         )
-        return [(ProjectListRow(row[0], row[1], row[3]), row[4]) for row in result.all()]
+        return [(ProjectListRow(row[0], row[1], row[2], row[3]), row[4]) for row in result.all()]
 
     async def count_by_artist(
         self,
@@ -1120,13 +1161,43 @@ class StudioTrackRepository:
             .execution_options(synchronize_session=False)
         )
 
-    async def update_title(
-        self, track_id: UUID, *, user_id: UUID, product_id: str, title: str
+    async def update_fields(
+        self,
+        track_id: UUID,
+        *,
+        user_id: UUID,
+        product_id: str,
+        changes: Mapping[str, object],
     ) -> StudioTrack | None:
+        """Update only the supplied mutable track fields, preserving concurrent PATCHes."""
+        allowed = {"title", "caption", "story"}
+        if not changes:
+            raise ValueError("track update_fields requires at least one field")
+        unexpected = set(changes) - allowed
+        if unexpected:
+            raise ValueError(f"unsupported track fields: {sorted(unexpected)}")
         result = await self._session.execute(
             update(StudioTrack)
             .where(*self._owned(track_id, user_id, product_id))
-            .values(title=title)
+            .values(dict(changes))
+            .returning(StudioTrack)
+            .execution_options(**_FRESH, synchronize_session=False)
+        )
+        return result.scalar_one_or_none()
+
+    async def set_artwork_hold(
+        self,
+        track_id: UUID,
+        hold_id: UUID | None,
+        *,
+        user_id: UUID,
+        product_id: str,
+    ) -> StudioTrack | None:
+        """Set the track's artwork pointer; callers take the track lock first."""
+        result = await self._session.execute(
+            update(StudioTrack)
+            .where(*self._owned(track_id, user_id, product_id))
+            .values(artwork_hold_id=hold_id)
             .returning(StudioTrack)
             .execution_options(**_FRESH, synchronize_session=False)
         )
