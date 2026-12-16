@@ -41,6 +41,7 @@ from src.db.repositories.user import UserRepository
 from src.db.repositories.user_image import UserImageRepository
 from tests.library_holds_support import HoldWorld
 from tests.studio_chat_support import ChatWorld, make_chat_settings
+from tests.studio_final_cut_support import CutWorld
 from tests.studio_runs_support import RunWorld, make_settings
 from tests.studio_takes_support import TakeWorld
 from tests.studio_world import StudioWorld
@@ -753,6 +754,16 @@ async def make_chat_world(
 async def chat_world(make_chat_world: Callable[..., ChatWorld]) -> ChatWorld:
     """A committed artist-chat world with the default settings (price 1 per message and draft)."""
     return make_chat_world()
+
+
+@pytest_asyncio.fixture
+async def cut_world(hold_world: HoldWorld, db_engine: AsyncEngine) -> AsyncGenerator[CutWorld]:
+    """A take world with stored clips and the final-cut services over it (S4c)."""
+    world = await CutWorld.create(hold_world, db_engine)
+    try:
+        yield world
+    finally:
+        await world.cleanup()
 
 
 @pytest_asyncio.fixture

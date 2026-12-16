@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from uuid import UUID
 
 import msgspec
 import pytest
@@ -11,8 +12,9 @@ from litestar.testing import TestClient
 from structlog.testing import capture_logs
 
 from src.api.app import global_exception_handler, studio_error_handler
-from src.core.enums import ArtworkIneligibleReason
+from src.core.enums import ArtworkIneligibleReason, StudioFinalCutShotReason
 from src.studio import errors as e
+from src.studio.final_cut import ShotProblem
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -152,6 +154,17 @@ CASES: list[tuple[Callable[[], Exception], int, str]] = [
     (e.TakeIsPicked, 409, "take_is_picked"),
     (e.TakeInProgress, 409, "take_in_progress"),
     (e.TakesInProgress, 409, "takes_in_progress"),
+    (e.StoryboardIncomplete, 409, "storyboard_incomplete"),
+    (
+        lambda: e.FinalCutNotReady([ShotProblem(UUID(int=1), StudioFinalCutShotReason.NO_PICK)]),
+        409,
+        "final_cut_not_ready",
+    ),
+    (lambda: e.FinalCutTooLarge(10, 5), 422, "final_cut_too_large"),
+    (e.FinalCutQueueFull, 429, "final_cut_queue_full"),
+    (lambda: e.FinalCutLimit(20), 409, "final_cut_limit"),
+    (e.FinalCutInProgress, 409, "final_cut_in_progress"),
+    (e.FinalCutNotFound, 404, "final_cut_not_found"),
 ]
 
 

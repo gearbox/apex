@@ -1,5 +1,13 @@
 # Backend API Reference — Apex REST API
 
+> _Last updated: 2026-12-16 — **Studio final cut (migration 073).** A storyboard's picked takes and
+> its song are assembled into one music video for a flat price. New routes: the final-cut quote,
+> queue, list, read and delete (below), the `studio.final_cut.updated` event, and the errors
+> `storyboard_incomplete`, `final_cut_not_ready`, `final_cut_too_large`, `final_cut_queue_full`,
+> `final_cut_limit`, `final_cut_in_progress` and `final_cut_not_found`. Library items and detail
+> gain `origin`. Deleting an audio version or a track with a cut in flight is `409
+> final_cut_in_progress`. See Studio contract §23. **Frontend must re-run `gen:api`.**_
+
 > _Last updated: 2026-12-15 — **Studio Suno cover import (migration 072).**
 > `POST /v1/studio/audio/{id}/artwork/imports/suno` returns `200 TrackOut` and shares
 > `SUNO_IMPORTS_PER_USER_PER_HOUR` with song imports. MCP `get_track` now includes `release_kit`;
@@ -770,6 +778,22 @@ A take is queued by the request and sent by the `studio_take_submitter` worker, 
 `STUDIO_TAKES_IN_FLIGHT_PER_USER` (3) per user at a time; after `submitted` its state is the job's
 own status. Event `studio.take.updated` announces `queued → submitted | failed`. Deleting an audio
 version or a track with a queued or rendering take is `409 takes_in_progress`.
+
+### Studio Final Cut
+
+See [Studio contract §23](contracts/studio-contract.md#23-final-cut-s4c) for readiness, sizes,
+price and refunds, de-duplication and deletion rules. The routes require Studio and authentication.
+
+| Method | Path | Result |
+|---|---|---|
+| GET | `/v1/studio/storyboards/{id}/final-cut/quote?resolution=` | `{ready, problems, price_tokens, default_resolution, resolution, width, height, duration_ms, estimated_max_bytes, existing_cut_id}`; read-only |
+| POST | `/v1/studio/storyboards/{id}/final-cuts` | `Idempotency-Key` required. `{resolution?, expected_tokens}` → `202` `FinalCutOut` queued (`200` replay or the same cut again, nothing charged). `409 storyboard_incomplete` / `final_cut_not_ready` / `quote_changed` / `final_cut_limit`, `402`, `422 final_cut_too_large`, `429 final_cut_queue_full` |
+| GET | `/v1/studio/audio/{id}/final-cuts` | `{final_cuts}`, newest first |
+| GET | `/v1/studio/final-cuts/{id}` | one cut, with `video` once `completed` |
+| DELETE | `/v1/studio/final-cuts/{id}` | `204`; the video stays in the library; `409 final_cut_in_progress` |
+
+Cuts are assembled by the `studio_final_cut_assembler` worker, one at a time. Event
+`studio.final_cut.updated` announces every status change.
 
 ## 3. User Profile
 
@@ -2000,6 +2024,7 @@ interface LibraryAssetItem {
   created_at: string;
   expires_at: string;             // retention-cleanup deletion timestamp, as stored (hide the countdown while held; filter/sort use the effective expiry)
   held: boolean;                  // another part of the product holds it: not swept, not deletable (409 asset_held)
+  origin: "upload" | "studio_final_cut" | null;  // upload-only: who made it ("studio_final_cut": a Studio music video); null for outputs
   display_title: string | null;
   original_filename: string | null;  // upload-only
   is_favorite: boolean;
@@ -3068,6 +3093,7 @@ data: <JSON-encoded inner payload>
 | `studio.chat.message.updated` | An artist chat message changed status (`pending` → `complete` \| `failed`; apply only when `revision` is greater). Contract §13 | `StudioChatMessageUpdatedPayload` |
 | `studio.memory_draft.updated` | A memory draft of a chat message changed status (ids only). Contract §13 | `StudioMemoryDraftUpdatedPayload` |
 | `studio.suno_generation.updated` | A Suno generation or one of its songs changed (ids and statuses only; apply only when `revision` is greater, then refetch). Contract §18 | `SunoGenerationUpdatedPayload` |
+| `studio.final_cut.updated` | A studio final cut changed status (ids, status and code only; lossy, refetch the cut). Contract §23 | `StudioFinalCutUpdatedPayload` |
 | `system.notification` | Broadcast system message (maintenance, outage) | `SystemNotificationPayload` |
 
 ### Event Payload Schemas
@@ -3149,7 +3175,7 @@ interface SystemNotificationPayload {
 
 | Channel | Subscribers | Events |
 |---------|-------------|--------|
-| `user:{user_id}` | Per-user | `job.status_changed`, `job.progress`, `gpu_session.status_changed`, `gpu_session.deployment_status_changed`, `gpu_session.operation_updated`, `gpu_session.credit_warning`, `balance.updated`, `studio.run.updated`, `studio.chat.delta`, `studio.chat.message.updated`, `studio.memory_draft.updated`, `studio.suno_generation.updated` |
+| `user:{user_id}` | Per-user | `job.status_changed`, `job.progress`, `gpu_session.status_changed`, `gpu_session.deployment_status_changed`, `gpu_session.operation_updated`, `gpu_session.credit_warning`, `balance.updated`, `studio.run.updated`, `studio.chat.delta`, `studio.chat.message.updated`, `studio.memory_draft.updated`, `studio.suno_generation.updated`, `studio.final_cut.updated` |
 | `system:broadcast` | All connected clients | `system.notification` |
 
 Each SSE connection subscribes to both the per-user channel and `system:broadcast`.

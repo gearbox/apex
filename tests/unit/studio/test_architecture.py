@@ -301,7 +301,7 @@ def test_every_studio_controller_runs_the_feature_guard_first() -> None:
         for path in SRC.glob("api/routes/studio_*.py")
         if path.name != "studio_artwork_responses.py"
     )
-    assert len(controllers) == 13  # 13: track releases (M3)
+    assert len(controllers) == 14  # 14: final cuts
     for path in controllers:
         text = path.read_text()
         if path.name == "studio_runs.py":  # the run switch sits between the feature guard and auth

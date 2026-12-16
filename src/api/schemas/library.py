@@ -12,7 +12,13 @@ import msgspec
 
 from src.api.schemas.media import MediaObject
 from src.api.services.library_capabilities import LibraryAction
-from src.core.enums import GenerationType, LibraryBadge, LibraryGroupSourceType, MediaKind
+from src.core.enums import (
+    GenerationType,
+    LibraryBadge,
+    LibraryGroupSourceType,
+    MediaKind,
+    UploadOrigin,
+)
 from src.core.library_limits import MAX_TAGS_PER_ASSET
 from src.core.library_ref import LibraryAssetSource
 
@@ -59,6 +65,9 @@ class LibraryAssetItem(msgspec.Struct, kw_only=True):
 
     duration_ms: int | None = None
     """Upload-only: video duration for uploaded videos."""
+
+    origin: UploadOrigin | None = None
+    """Upload-only: who made the upload (``studio_final_cut`` is a studio music video)."""
 
     job_id: UUID | None = None
     """Output-only: the generation job this output belongs to."""

@@ -144,6 +144,17 @@ class TestR2ValidationRules:
         result = r2_service._validate_upload(max_data, "image/png")
         assert result == MediaFormat.PNG
 
+    def test_a_server_made_file_has_its_own_budget(self, r2_service: R2StorageService) -> None:
+        """A studio final cut is larger than any upload a client may send; ``max_bytes`` says so,
+        and the default limit is unchanged without it."""
+        data = b"x" * (21 * 1024 * 1024)
+        allowed = r2_service._validate_upload(data, "video/mp4", max_bytes=len(data))
+        assert allowed == MediaFormat.MP4
+        with pytest.raises(StorageValidationError, match="exceeds maximum"):
+            r2_service._validate_upload(data, "video/mp4")
+        with pytest.raises(StorageValidationError, match="exceeds maximum"):
+            r2_service._validate_upload(data, "video/mp4", max_bytes=len(data) - 1)
+
 
 class TestStorageKeyParsing:
     """Tests for storage key parsing."""

@@ -13,12 +13,14 @@ from src.db.repositories.studio import (
     StudioRunRepository,
     StudioTrackRepository,
 )
+from src.db.repositories.studio_final_cuts import StudioFinalCutRepository
 from src.db.repositories.studio_suno import StudioSunoRepository
 from src.db.repositories.studio_takes import StudioShotPickRepository, StudioTakeRepository
 from src.db.repositories.studio_track_audio import StudioTrackAudioRepository
 from src.studio.constraints import collect_text_issues
 from src.studio.errors import (
     DocumentIssue,
+    FinalCutInProgress,
     RunInProgress,
     StudioDocumentInvalid,
     StudioNotFound,
@@ -247,6 +249,8 @@ class TrackService:
             RunInProgress: The track has a queued or running run.
             SunoGenerationInProgress: The track has a queued or submitted Suno generation.
             TakesInProgress: A take of one of its audio versions is queued or still rendering.
+            FinalCutInProgress: A video of one of its audio versions is queued or being
+                assembled.
         """
         # Lock order is always profile -> track, so a delete cannot interleave with a reorder.
         track = await self._tracks.get(track_id, user_id=user_id, product_id=product_id)
@@ -269,13 +273,20 @@ class TrackService:
         # queued after this check.
         if await StudioTakeRepository(self._session).has_in_flight_for_track(track_id):
             raise TakesInProgress
+        cuts = StudioFinalCutRepository(self._session)
+        if await cuts.has_in_flight_for_track(track_id, user_id=user_id, product_id=product_id):
+            raise FinalCutInProgress
         # Taken under the track lock, which every attach needs too: no hold can appear after this.
         # The shot picks hold their takes' files; the cascade removes the picks and runs no
         # Python, so their holds are released here, with the audio versions' own.
         audio_hold_ids = await self._audio.hold_ids_of_track(track_id)
         pick_hold_ids = await StudioShotPickRepository(self._session).hold_ids_of_track(track_id)
+        # Finished cuts pin their videos the same way; the videos stay in the library.
+        cut_hold_ids = await cuts.hold_ids_of_track(
+            track_id, user_id=user_id, product_id=product_id
+        )
         artwork_hold_ids = [track.artwork_hold_id] if track.artwork_hold_id is not None else []
-        hold_ids = [*audio_hold_ids, *pick_hold_ids, *artwork_hold_ids]
+        hold_ids = [*audio_hold_ids, *pick_hold_ids, *cut_hold_ids, *artwork_hold_ids]
         await self._tracks.delete(track_id, user_id=user_id, product_id=product_id)
         await self._holds.release(hold_ids)
         logger.info(
@@ -284,5 +295,6 @@ class TrackService:
             project_id=str(track.library_project_id),
             audio_version_count=len(audio_hold_ids),
             pick_holds=len(pick_hold_ids),
+            cut_holds=len(cut_hold_ids),
             artwork_holds=len(artwork_hold_ids),
         )

@@ -29,7 +29,7 @@ from src.api.services.storage import (
 )
 from src.api.services.thumbnail import extract_video_thumbnail
 from src.core.config import Settings
-from src.core.enums import MediaKind, media_kind_from_content_type
+from src.core.enums import MediaKind, UploadOrigin, media_kind_from_content_type
 from src.core.thumbnails import THUMBNAIL_SPECS, label_for_max_edge
 from src.db.models.storage import GenerationOutput, UserImage
 from src.db.repositories.output import OutputRepository
@@ -355,6 +355,7 @@ async def _backfill_upload_row(
                     thumbnail_max_edge=g.spec.max_edge,
                     width=g.result.width,
                     height=g.result.height,
+                    origin=UploadOrigin(full.origin),
                 )
             variants_created += 1
             logger.info(

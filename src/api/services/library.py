@@ -52,6 +52,7 @@ from src.core.enums import (
     LibraryGroupSourceType,
     LibrarySort,
     MediaKind,
+    UploadOrigin,
     media_kind_from_content_type,
 )
 from src.core.library_limits import MAX_TAGS_PER_ASSET as _MAX_TAGS_PER_ASSET
@@ -411,6 +412,7 @@ class LibraryService:
             job_id=row.job_id,
             output_count=output_count,
             model=row.model,
+            origin=UploadOrigin(row.origin) if row.origin is not None else None,
             generation_type=GenerationType(row.generation_type)
             if row.generation_type is not None
             else None,
@@ -521,6 +523,7 @@ class LibraryService:
             display_title=metadata.display_title if metadata is not None else None,
             original_filename=image.original_filename,
             display_filename=image.display_filename,
+            origin=UploadOrigin(image.origin),
             is_favorite=metadata.is_favorite if metadata is not None else False,
             duration_ms=image.duration_ms,
             job_id=None,

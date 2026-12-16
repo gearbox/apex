@@ -385,6 +385,24 @@ Video takes of storyboard shots (contract §20). A take is a Wan 3.0 generation 
 
 > **Operations.** Turning `STUDIO_TAKE_WORKER_IN_PROCESS` off without a standalone worker leaves takes queued (they fail `submit_timeout` after the deadline). `alembic downgrade 066` refuses while any take, pick or `shot_prompt` run exists; it otherwise drops the take and pick tables, `generation_jobs.hidden_from_library` and the `shot_prompt` run kind. Jobs of takes whose audio version or track was deleted stay hidden from the library until retention removes them.
 
+### Studio final cut
+
+The picked takes and the song assembled into one music video with ffmpeg (contract §23). It needs `STUDIO_ENABLED` and R2; no model or provider is called.
+
+| Variable | Default | Type | Description |
+|----------|---------|------|-------------|
+| `STUDIO_FINAL_CUT_PRICE_TOKENS` | `1` | `int (≥ 0)` | Flat price of one final cut in tokens, reserved when it is requested and refunded if it fails. `0` makes it free. |
+| `STUDIO_FINAL_CUTS_IN_FLIGHT_PER_USER` | `2` | `int (1–10)` | Final cuts one user may have queued or running (`429 final_cut_queue_full`). |
+| `STUDIO_FINAL_CUTS_PER_AUDIO` | `20` | `int (1–200)` | Final cuts one audio version keeps (`409 final_cut_limit`). |
+| `STUDIO_FINAL_CUT_MAX_MB` | `600` | `int (50–2000)` | Largest final cut in MiB: a longer or sharper one is `422 final_cut_too_large` before it is billed. The worker holds the file in memory about twice over, so size its container for 2 × this plus its usual use. |
+| `STUDIO_FINAL_CUT_DEADLINE_SECONDS` | `1200` | `int (60–7200)` | Seconds the ffmpeg work of one cut may take in total (`assembly_timeout`). |
+| `STUDIO_FINAL_CUT_LEASE_SECONDS` | `1500` | `int` | How long a claimed cut is its worker's alone. At least the deadline + 120, or startup fails. A dead worker's cut is requeued once after it. |
+| `STUDIO_FINAL_CUT_FFMPEG_THREADS` | `2` | `int (1–16)` | ffmpeg threads per encode. |
+| `STUDIO_FINAL_CUT_INTERVAL_SECONDS` | `5` | `int (1–60)` | Seconds between worker ticks. |
+| `STUDIO_FINAL_CUT_WORKER_IN_PROCESS` | `true` | `bool` | Run the assembler (`studio_final_cut_assembler`, leader-elected, one cut at a time) in the API process. Set `false` **only** when a standalone worker runs (`python -m src.workers.studio_final_cut`, same environment: it needs the database, Redis, R2 and ffmpeg): nothing else assembles cuts. |
+
+> **Operations.** With `STUDIO_FINAL_CUT_WORKER_IN_PROCESS=false` and no standalone worker, cuts stay `queued` and their price stays reserved. `alembic downgrade 072` drops the final-cut table, its holds and `user_images.origin`; finished videos stay in the library.
+
 ### Suno link
 
 A user connects their **own** suno.com account and imports its songs into studio tracks (contract `docs/contracts/studio-contract.md` §17). Served only when `SUNO_LINK_ENABLED` **and** `STUDIO_ENABLED` are on and the product has the `studio` feature; otherwise every Suno route answers `404`. When it is served, startup **fails, naming the setting and never a value**, if a required setting below is missing or invalid, or `REDIS_URL` is unset (the connect flow's single-use state). Startup makes no call to Suno: discovery is lazy and cached for 24 h.

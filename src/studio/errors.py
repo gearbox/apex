@@ -14,9 +14,10 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, ClassVar, Literal
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     from src.core.enums import ArtworkIneligibleReason
+    from src.studio.final_cut import ShotProblem
 
 __all__ = [
     "AnalysisNotFound",
@@ -55,6 +56,12 @@ __all__ = [
     "ChatRateLimited",
     "ChatReplyInProgress",
     "DocumentIssue",
+    "FinalCutInProgress",
+    "FinalCutLimit",
+    "FinalCutNotFound",
+    "FinalCutNotReady",
+    "FinalCutQueueFull",
+    "FinalCutTooLarge",
     "IdempotencyConflict",
     "IdempotencyKeyRequired",
     "ImportInvalid",
@@ -91,6 +98,7 @@ __all__ = [
     "ShotTakeLimit",
     "StoryboardHasChildren",
     "StoryboardInUseByRun",
+    "StoryboardIncomplete",
     "StoryboardInvalid",
     "StoryboardIsCurrent",
     "StoryboardLimitReached",
@@ -1183,6 +1191,75 @@ class TakesInProgress(StudioError):
     code = "takes_in_progress"
     status_code = 409
     message = "Takes are queued or rendering; wait for them to finish."
+
+
+class StoryboardIncomplete(StudioError):
+    """Only a storyboard whose shots cover the whole song can be cut into a music video."""
+
+    code = "storyboard_incomplete"
+    status_code = 409
+    message = "The storyboard's shots do not cover the whole song yet."
+
+
+class FinalCutNotReady(StudioError):
+    """Some shot has no usable pick; ``detail.shots`` is ``[{shot_id, reason}]`` in order."""
+
+    code = "final_cut_not_ready"
+    status_code = 409
+    message = "Every shot needs a picked take that still fits it."
+
+    def __init__(self, shots: Sequence[ShotProblem]) -> None:
+        super().__init__(
+            {
+                "shots": [
+                    {"shot_id": str(shot.shot_id), "reason": shot.reason.value} for shot in shots
+                ]
+            }
+        )
+
+
+class FinalCutTooLarge(StudioError):
+    """The cut could exceed the file budget; choose a lower resolution."""
+
+    code = "final_cut_too_large"
+    status_code = 422
+    message = "The video would be too large at this resolution; choose a lower one."
+
+    def __init__(self, estimated_max_bytes: int, max_bytes: int) -> None:
+        super().__init__({"estimated_max_bytes": estimated_max_bytes, "max_bytes": max_bytes})
+
+
+class FinalCutQueueFull(StudioError):
+    """The user already has the most cuts they may have queued or running."""
+
+    code = "final_cut_queue_full"
+    status_code = 429
+    message = "Too many videos are being assembled; wait for one to finish."
+
+
+class FinalCutLimit(StudioError):
+    """An audio version keeps at most ``detail.limit`` cuts: delete some first."""
+
+    code = "final_cut_limit"
+    status_code = 409
+    message = "This audio version has the maximum number of videos; delete some first."
+
+    def __init__(self, limit: int) -> None:
+        super().__init__({"limit": limit})
+
+
+class FinalCutInProgress(StudioError):
+    """A queued or running cut is paid work: it, its audio version and its track cannot go."""
+
+    code = "final_cut_in_progress"
+    status_code = 409
+    message = "A video is being assembled; wait for it to finish."
+
+
+class FinalCutNotFound(StudioError):
+    code = "final_cut_not_found"
+    status_code = 404
+    message = "Video not found."
 
 
 class StoryboardInUseByRun(StudioError):

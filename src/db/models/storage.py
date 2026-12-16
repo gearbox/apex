@@ -29,7 +29,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, backref, mapped_column, relationship
 
-from src.core.enums import GenerationType, JobStatus, Provider
+from src.core.enums import GenerationType, JobStatus, Provider, UploadOrigin
 from src.db.models.base import Base
 
 if TYPE_CHECKING:
@@ -130,6 +130,14 @@ class UserImage(Base):
     # re-probes the file for extraction math (the file is the source of truth).
     duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
+    # Who made the upload (``UploadOrigin``); derivatives carry their parent's.
+    origin: Mapped[str] = mapped_column(
+        String(24),
+        nullable=False,
+        default=UploadOrigin.UPLOAD.value,
+        server_default=text("'upload'"),
+    )
+
     # Timestamps
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -169,6 +177,10 @@ class UserImage(Base):
         CheckConstraint(
             "NOT (source_output_id IS NOT NULL AND source_upload_id IS NOT NULL)",
             name="ck_user_images_single_frame_source",
+        ),
+        CheckConstraint(
+            "origin IN ('upload', 'studio_final_cut')",
+            name="ck_user_images_origin",
         ),
     )
 

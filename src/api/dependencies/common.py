@@ -97,6 +97,9 @@ from src.api.services.session_termination import (
 )
 from src.api.services.sse_ticket import SSETicketService
 from src.api.services.storage import R2StorageService, R2StorageSettings, StorageError
+from src.api.services.studio_final_cuts.assembler import build_final_cut_assembler
+from src.api.services.studio_final_cuts.events import StudioFinalCutEvents
+from src.api.services.studio_final_cuts.request import StudioFinalCutService
 from src.api.services.studio_takes.events import StudioTakeEvents
 from src.api.services.studio_takes.request import StudioTakeService
 from src.api.services.studio_takes.submitter import StudioTakeSubmitter
@@ -170,6 +173,7 @@ from src.workers.mcp_oauth_sweep import McpOAuthSweepWorker
 from src.workers.payment_currency_sync import PaymentCurrencySyncWorker
 from src.workers.push_dispatcher import PushDispatcher
 from src.workers.studio_chat import StudioChatSweepWorker
+from src.workers.studio_final_cut import StudioFinalCutWorker
 from src.workers.studio_run import StudioRunWorker
 from src.workers.studio_take import StudioTakeWorker
 from src.workers.suno_generation import SunoGenerationWorker
@@ -246,6 +250,7 @@ class ServiceContainer:
     # Suno generation (only when generation is served, and workers run here)
     suno_generation_worker: SunoGenerationWorker | None = None
     studio_take_worker: StudioTakeWorker | None = None
+    studio_final_cut_worker: StudioFinalCutWorker | None = None
     content_retention_worker: ContentRetentionWorker | None = None
     media_ingestor: MediaIngestService | None = None
     provider_video_ingestor: MediaIngestService | None = None
@@ -937,6 +942,22 @@ def get_studio_take_service(
     )
 
 
+def get_studio_final_cut_service(
+    session: AsyncSession, settings: Settings
+) -> StudioFinalCutService:
+    """Provide the final cut request side per-request (it queues; it never encodes).
+
+    The hold service shares the session, so a delete and its hold release are one transaction.
+    """
+    return StudioFinalCutService(
+        session,
+        billing=get_billing_service(),
+        holds=AssetHoldService(session, retention_days=settings.retention_days),
+        settings=settings,
+        events=StudioFinalCutEvents(_services.event_bus),
+    )
+
+
 def get_suno_analysis_import_service(session: AsyncSession) -> SunoAnalysisImportService:
     stack = suno_wiring.get_suno_stack()
     return SunoAnalysisImportService(session, accounts=stack.accounts, suno=stack.client)
@@ -1370,6 +1391,31 @@ async def _start_studio_take_worker(
     )
     await worker.start()
     logger.info("studio_take_worker.started")
+    return worker
+
+
+async def _start_studio_final_cut_worker(
+    settings: Settings, storage: R2StorageService, *, redis_enabled: bool
+) -> StudioFinalCutWorker:
+    """Build and start the worker that assembles queued studio final cuts."""
+    from src.core.redis import get_operational_redis_client
+
+    if _services.db_manager is None:
+        raise RuntimeError("the studio final cut worker needs the database")
+    worker = StudioFinalCutWorker(
+        assembler=build_final_cut_assembler(
+            settings,
+            sessions=_services.db_manager.session_factory,
+            storage=storage,
+            billing=get_billing_service(),
+            event_bus=_services.event_bus,
+        ),
+        interval_seconds=settings.studio_final_cut_interval_seconds,
+        redis_enabled=redis_enabled,
+        redis_client_factory=get_operational_redis_client,
+    )
+    await worker.start()
+    logger.info("studio_final_cut_worker.started")
     return worker
 
 
@@ -2171,6 +2217,18 @@ async def init_services(settings: Settings) -> JWTService:
             settings, _services.generation_service, redis_enabled=redis_enabled
         )
 
+    # Studio final cuts: a request only queues, so this worker is what assembles them. It reads
+    # the takes and the song from R2 and writes the video back.
+    if (
+        settings.studio_enabled
+        and workers_enabled
+        and settings.studio_final_cut_worker_in_process
+        and _services.r2_storage is not None
+    ):
+        _services.studio_final_cut_worker = await _start_studio_final_cut_worker(
+            settings, _services.r2_storage, redis_enabled=redis_enabled
+        )
+
     # Initialize Web Push (requires VAPID keys + Redis — see Settings.push_enabled)
     if settings.push_enabled:
         if settings.vapid_private_key is None or settings.vapid_subject is None:
@@ -2367,6 +2425,7 @@ async def init_services(settings: Settings) -> JWTService:
             _services.studio_run_worker,
             _services.suno_generation_worker,
             _services.studio_take_worker,
+            _services.studio_final_cut_worker,
             _services.content_retention_worker,
             _services.aisha_job_poller,
             _services.gpu_provisioning_worker,
@@ -2451,6 +2510,10 @@ async def shutdown_services() -> None:
     # Finishes its tick (or leaves its takes to their leases) before the pool closes.
     if _services.studio_take_worker is not None:
         await _services.studio_take_worker.stop()
+
+    # Gives a running assembly the drain budget; a cancelled one is claimed again after its lease.
+    if _services.studio_final_cut_worker is not None:
+        await _services.studio_final_cut_worker.stop()
 
     # In-flight chat replies are failed and refunded (server_shutdown) while the pool and the HTTP
     # client are still open; then the sweep worker stops.
@@ -2611,6 +2674,7 @@ dependencies = {
     "studio_track_release_service": Provide(get_studio_track_release_service, sync_to_thread=False),
     "studio_storyboard_service": Provide(get_studio_storyboard_service, sync_to_thread=False),
     "studio_take_service": Provide(get_studio_take_service, sync_to_thread=False),
+    "studio_final_cut_service": Provide(get_studio_final_cut_service, sync_to_thread=False),
     "suno_analysis_import_service": Provide(get_suno_analysis_import_service, sync_to_thread=False),
     "studio_timeline_service": Provide(get_studio_timeline_service, sync_to_thread=False),
     "studio_memory_service": Provide(get_studio_memory_service, sync_to_thread=False),

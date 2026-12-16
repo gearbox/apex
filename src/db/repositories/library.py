@@ -150,6 +150,8 @@ class LibraryAssetRow:
     project_id: UUID | None
     held: bool
     """Some other context holds (pins) the asset; computed by an ``EXISTS`` in the same query."""
+    origin: str | None
+    """``user_images.origin`` for an upload (who made it); ``None`` for a generation output."""
 
 
 class LibraryRepository:
@@ -312,6 +314,7 @@ class LibraryRepository:
                 is_favorite=bool(row["is_favorite"]),
                 project_id=row["project_id"],
                 held=bool(row["held"]),
+                origin=row["origin"],
             )
             for row in rows
         ]
@@ -363,6 +366,7 @@ class LibraryRepository:
                 cast(null(), PG_UUID(as_uuid=True)).label("job_id"),
                 cast(null(), String(50)).label("model"),
                 cast(null(), String(20)).label("generation_type"),
+                UserImage.origin.label("origin"),
                 LibraryAssetMetadata.display_title.label("display_title"),
                 func.coalesce(LibraryAssetMetadata.is_favorite, false()).label("is_favorite"),
                 LibraryAssetMetadata.project_id.label("project_id"),
@@ -485,6 +489,7 @@ class LibraryRepository:
                 GenerationOutput.job_id.label("job_id"),
                 GenerationJob.model.label("model"),
                 GenerationJob.generation_type.label("generation_type"),
+                cast(null(), String(24)).label("origin"),
                 LibraryAssetMetadata.display_title.label("display_title"),
                 func.coalesce(LibraryAssetMetadata.is_favorite, false()).label("is_favorite"),
                 LibraryAssetMetadata.project_id.label("project_id"),

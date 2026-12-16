@@ -58,6 +58,7 @@ class EventType(StrEnum):
     STUDIO_MEMORY_DRAFT_UPDATED = "studio.memory_draft.updated"
     STUDIO_SUNO_GENERATION_UPDATED = "studio.suno_generation.updated"
     STUDIO_TAKE_UPDATED = "studio.take.updated"
+    STUDIO_FINAL_CUT_UPDATED = "studio.final_cut.updated"
 
 
 # --- Payloads ---
@@ -169,6 +170,21 @@ class StudioTakeUpdatedPayload(msgspec.Struct, kw_only=True):
     status: str
     job_id: UUID | None = None
     error_code: str | None = None
+
+
+class StudioFinalCutUpdatedPayload(msgspec.Struct, kw_only=True):
+    """Emitted after every committed status change of a studio final cut.
+
+    Ids, a status and a code only. Delivery is lossy: ``GET /v1/studio/final-cuts/{id}`` is the
+    fallback.
+    """
+
+    final_cut_id: UUID
+    audio_version_id: UUID
+    status: str
+    error_code: str | None = None
+    video_id: UUID | None = None
+    """The library upload, once ``completed``."""
 
 
 class StudioChatDeltaPayload(msgspec.Struct, kw_only=True):

@@ -58,6 +58,29 @@ def build_media_ingest_service(
     )
 
 
+def build_final_cut_ingest_service(
+    settings: Settings,
+    *,
+    video_slots: asyncio.Semaphore | None = None,
+) -> MediaIngestService:
+    """Build the service that prepares the studio's assembled videos.
+
+    Identical to :func:`build_media_ingest_service` except for the byte budget
+    (``STUDIO_FINAL_CUT_MAX_MB``). Pass its own one-slot semaphore: the worker assembles one
+    cut at a time.
+
+    Args:
+        settings: Validated application settings.
+        video_slots: Optional video admission semaphore (default: own).
+    """
+    return _build(
+        settings,
+        max_input_bytes=settings.studio_final_cut_max_bytes,
+        video_slots=video_slots,
+        image_slots=None,
+    )
+
+
 def build_provider_video_ingest_service(
     settings: Settings,
     *,
