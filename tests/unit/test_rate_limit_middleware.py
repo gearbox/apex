@@ -2,8 +2,7 @@
 
 Fail OPEN on storage errors, matching TokenRevocationService.is_revoked's
 documented posture — a Redis blip must not turn into a 500 on login/register/
-content-cookie. See src/api/middleware/rate_limit.py and CLAUDE.md's
-"Background Workers" section for the rationale.
+content-cookie. See src/api/middleware/rate_limit.py and `src/api/middleware/CLAUDE.md` for the rationale.
 """
 
 from __future__ import annotations
