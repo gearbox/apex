@@ -121,13 +121,15 @@ def test_the_contract_documents_every_validation_code_error_and_warning() -> Non
 
 
 def test_the_conventions_record_the_timelines() -> None:
-    text = (ROOT / "CLAUDE.md").read_text()
+    studio = (ROOT / "docs/agents/studio-timelines.md").read_text()
+    database = (ROOT / "src/db/CLAUDE.md").read_text()
+    module_map = (ROOT / "docs/MAP.md").read_text()
     for needle in (
-        "**Timelines (S3a, migration 063",
+        "**Timelines",
         "backfill_audio_peaks",
-        "StudioAudioTimeline",
         "detail_peaks",
-        "studio_timelines.py",
         "timed_lyrics.py",
     ):
-        assert needle in text, needle
+        assert needle in studio, needle
+    assert "StudioAudioTimeline" in database
+    assert "src/api/routes/studio_timelines.py" in module_map

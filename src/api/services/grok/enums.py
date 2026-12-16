@@ -1,3 +1,5 @@
+"""Response format values shared by the Grok API adapter."""
+
 from enum import StrEnum
 
 

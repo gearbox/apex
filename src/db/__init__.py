@@ -1,3 +1,5 @@
+"""Public exports for database models, repositories, and session lifecycle helpers."""
+
 from .models import (
     Base,
     GenerationJob,

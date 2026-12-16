@@ -120,6 +120,9 @@ lint:
 format:
 	docker compose exec api ruff format src/
 
+map: ## Regenerate docs/MAP.md from module docstrings
+	uv run --frozen python tools/gen_map.py
+
 # =============================================================================
 # Production
 # =============================================================================

@@ -1,3 +1,5 @@
+"""Response structures for uploaded assets and aggregate storage statistics."""
+
 from datetime import datetime
 
 import msgspec

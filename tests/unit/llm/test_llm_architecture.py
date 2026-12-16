@@ -274,7 +274,14 @@ def test_the_studio_prefixed_registry_names_are_gone_everywhere() -> None:
         '"studio.llm' + '.call"',
     ]
     pattern = re.compile("|".join(re.escape(n) for n in needles))
-    roots = [SRC, ROOT / "tests", ROOT / "docs", ROOT / "CLAUDE.md", ROOT / ".env.example"]
+    roots = [
+        SRC,
+        ROOT / "tests",
+        ROOT / "docs",
+        ROOT / "CLAUDE.md",
+        ROOT / ".env.example",
+        ROOT / ".claude",
+    ]
     offenders: list[str] = []
     for root in roots:
         paths = [root] if root.is_file() else sorted(p for p in root.rglob("*") if p.is_file())

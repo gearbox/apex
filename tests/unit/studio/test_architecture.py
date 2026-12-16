@@ -744,8 +744,8 @@ class TestTheAssertionDetector:
         assert _assertions(ast.parse(source)) == []
 
 
-def test_the_rule_is_recorded_in_claude_md() -> None:
-    text = (ROOT / "CLAUDE.md").read_text()
+def test_the_rule_is_recorded_in_the_llm_doc() -> None:
+    text = (ROOT / "src/llm/CLAUDE.md").read_text()
     assert "no `assert`" in text
     assert "PlannerStateError" in text
 
