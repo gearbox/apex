@@ -1,4 +1,7 @@
-"""Centralized structlog configuration for the Apex API."""
+"""Centralized structlog configuration for the Apex API.
+
+This is the single logging setup; do not configure a second renderer.
+"""
 
 from __future__ import annotations
 

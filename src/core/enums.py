@@ -1,3 +1,5 @@
+"""Shared enum and literal values used across API, persistence, and worker code."""
+
 from __future__ import annotations
 
 from enum import StrEnum

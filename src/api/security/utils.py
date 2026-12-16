@@ -1,3 +1,5 @@
+"""Helpers for generating opaque authentication tokens and storing only their hashes."""
+
 import hashlib
 import secrets
 

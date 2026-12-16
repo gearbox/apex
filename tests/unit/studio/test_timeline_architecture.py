@@ -127,7 +127,7 @@ def test_the_conventions_record_the_timelines() -> None:
         "backfill_audio_peaks",
         "StudioAudioTimeline",
         "detail_peaks",
-        "studio_timelines.py",
         "timed_lyrics.py",
     ):
         assert needle in text, needle
+    assert "src/api/routes/studio_timelines.py" in (ROOT / "docs/MAP.md").read_text()

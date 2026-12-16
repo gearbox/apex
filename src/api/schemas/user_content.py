@@ -1,3 +1,5 @@
+"""Result structures returned when user content is stored and exposed through the API."""
+
 from datetime import datetime
 from uuid import UUID
 
