@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from src.core.enums import StudioUsageKind
-from tests.unit._alembic_ast import _usage_check
+from tests.unit._alembic_ast import usage_check
 
 _ROOT = Path(__file__).resolve().parents[2]
 _VERSIONS = _ROOT / "alembic" / "versions"
@@ -45,7 +45,7 @@ def test_usage_check_parser_reads_frozen_migration_history(
 ) -> None:
     source = ast.parse((_VERSIONS / filename).read_text())
 
-    assert _usage_check(source, "upgrade") == expected
+    assert usage_check(source, "upgrade") == expected
 
 
 def test_usage_check_parser_accepts_keyword_condition() -> None:
@@ -59,7 +59,7 @@ def upgrade():
 """
     )
 
-    assert _usage_check(source, "upgrade") == ("chat_message", "run")
+    assert usage_check(source, "upgrade") == ("chat_message", "run")
 
 
 def test_the_newest_usage_check_matches_the_enum() -> None:
@@ -70,7 +70,7 @@ def test_the_newest_usage_check_matches_the_enum() -> None:
             continue
         source = ast.parse(path.read_text())
         try:
-            kinds = _usage_check(source, "upgrade")
+            kinds = usage_check(source, "upgrade")
         except AssertionError:
             continue
         candidates.append((int(prefix.group(1)), kinds))

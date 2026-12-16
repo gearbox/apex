@@ -6,7 +6,7 @@ import ast
 import re
 
 
-def _usage_check(source: ast.Module, function_name: str) -> tuple[str, ...]:
+def usage_check(source: ast.Module, function_name: str) -> tuple[str, ...]:
     """Read a migration function's literal ``ck_studio_usage_kind`` CHECK values."""
     function = next(
         node
