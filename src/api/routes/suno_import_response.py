@@ -16,6 +16,7 @@ from litestar.status_codes import (
     HTTP_200_OK,
     HTTP_201_CREATED,
     HTTP_400_BAD_REQUEST,
+    HTTP_413_REQUEST_ENTITY_TOO_LARGE,
     HTTP_422_UNPROCESSABLE_ENTITY,
     HTTP_502_BAD_GATEWAY,
     HTTP_503_SERVICE_UNAVAILABLE,
@@ -28,7 +29,9 @@ from src.api.services.user_content import (
     UserContentAudioError,
     UserContentError,
     UserContentStorageError,
+    UserContentTooLargeError,
     UserContentUnavailableError,
+    UserContentValidationError,
 )
 
 if TYPE_CHECKING:
@@ -38,7 +41,7 @@ if TYPE_CHECKING:
 
     from src.api.services.suno_import import SunoSongImport
 
-__all__ = ["IMPORT_RESPONSES", "answer_song_import"]
+__all__ = ["IMPORT_RESPONSES", "answer_song_import", "user_content_failure"]
 
 logger = structlog.get_logger(__name__)
 
@@ -80,9 +83,8 @@ IMPORT_RESPONSES: Final = {
 }
 
 
-def _upload_failure(error: UserContentError) -> Response[Any]:
-    """The upload's refusals of a downloaded file, answered as ``POST /v1/storage/upload``
-    answers them."""
+def user_content_failure(error: UserContentError) -> Response[Any]:
+    """Map a downloaded-file upload refusal to the storage route's public error shape."""
     match error:
         case UserContentAudioError():
             return error_response(
@@ -98,6 +100,10 @@ def _upload_failure(error: UserContentError) -> Response[Any]:
                 "Media processing is temporarily unavailable",
                 HTTP_503_SERVICE_UNAVAILABLE,
             )
+        case UserContentTooLargeError():
+            return error_response("file_too_large", str(error), HTTP_413_REQUEST_ENTITY_TOO_LARGE)
+        case UserContentValidationError():
+            return error_response("validation_error", str(error), HTTP_400_BAD_REQUEST)
         case _:
             return error_response(
                 "validation_error", "The file could not be stored", HTTP_400_BAD_REQUEST
@@ -117,7 +123,7 @@ async def answer_song_import(
         # The upload refused the file; nothing may be committed.
         await session.rollback()
         logger.warning("suno_import.upload_refused", error=type(exc).__name__)
-        return _upload_failure(exc)
+        return user_content_failure(exc)
     return Response(
         content=result.out,
         status_code=HTTP_201_CREATED if result.created else HTTP_200_OK,

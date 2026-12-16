@@ -23,7 +23,7 @@ from src.api.schemas.mcp_catalog import (  # noqa: TC001 - read by Litestar at r
 from src.api.services.mcp.catalog import StudioCatalogService  # noqa: TC001 - read by Litestar at runtime
 from src.core.enums import TrackInclude
 
-TrackSections = Annotated[list[TrackInclude], msgspec.Meta(min_length=1, max_length=6)]
+TrackSections = Annotated[list[TrackInclude], msgspec.Meta(min_length=1, max_length=7)]
 
 
 @mcp_read_tool("list_tracks")
@@ -75,11 +75,11 @@ async def get_track(
     include: Annotated[
         TrackSections | None,
         Parameter(
-            description="Choose 1-6 sections: plan, lyrics, audio, suno, analysis, and releases. Omit for plan, lyrics, audio, and releases."
+            description="Choose 1-7 sections: plan, lyrics, audio, suno, analysis, releases, and release_kit. Omit for plan, lyrics, audio, releases, and release_kit."
         ),
     ] = None,
 ) -> TrackDetail:
-    """Read one track and selected current sections; by default include plan, lyrics, audio, and releases. Use list_tracks for summaries and filtering."""
+    """Read one track and selected sections; by default include plan, lyrics, audio, releases, and release_kit. Use list_tracks for summaries and filtering."""
     return await studio_catalog_service.get_track(
         mcp_principal, uuid_argument(track_id, "track_id"), include=include
     )

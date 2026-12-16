@@ -1,5 +1,10 @@
 # Backend API Reference — Apex REST API
 
+> _Last updated: 2026-12-15 — **Studio Suno cover import (migration 072).**
+> `POST /v1/studio/audio/{id}/artwork/imports/suno` returns `200 TrackOut` and shares
+> `SUNO_IMPORTS_PER_USER_PER_HOUR` with song imports. MCP `get_track` now includes `release_kit`;
+> `get_project` now includes `artwork`. See Studio contract §22 for behavior and errors._
+
 > _Last updated: 2026-12-14 — **Studio manual release kit (migration 071).** Tracks have a
 > caption, story and pinned artwork; track artwork falls back to the studio project's artwork.
 > New routes: `PUT` / `DELETE /v1/studio/tracks/{id}/artwork` and `PUT` / `DELETE
@@ -678,6 +683,7 @@ callback need `Authorization: Bearer <access_token>`; mutations are legal-enforc
 | GET | `/v1/integrations/suno/songs/{song_id}` | One complete song's text and options, passed through, never stored or downloaded. 400 `invalid_suno_song_id`, 409 `suno_song_not_ready`, plus the account and Suno errors; `no-store` |
 | POST | `/v1/studio/tracks/{id}/imports/suno-song` | `{song_id, documents?, timing?, confirm_download_credit?}` → 201 (200 replay) `{audio, documents, timing_status, timeline, timing_counts, reused_asset, documents_missing}`. 409 `suno_processing` / `suno_download_requires_credit`: send the same body again. `timing_status: "unmatched"`: no lyric line could be timed, so no timeline was saved |
 | POST | `/v1/studio/audio/{id}/timelines/imports/suno` | `{}` → 201 (200 replay) `{timeline, timing_counts}`; 409 `suno_timing_processing`, 422 `suno_timing_unavailable` / `suno_timing_unmatched` |
+| POST | `/v1/studio/audio/{id}/artwork/imports/suno` | `{}` → `200 TrackOut`; shares `SUNO_IMPORTS_PER_USER_PER_HOUR` with song imports |
 
 A stored grant missing a required scope, including `profile:read`, reports `reauth_required`.
 Suno `insufficient_scope` responses return `409 suno_reauth_required` and persist that status until

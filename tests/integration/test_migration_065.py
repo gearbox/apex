@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import os
+import re
 import subprocess
 import sys
 from contextlib import asynccontextmanager
@@ -24,7 +25,6 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from src.core.enums import (
-    StudioUsageKind,
     SunoGenerationStatus,
     SunoSongStatus,
     SunoVoiceSource,
@@ -53,6 +53,13 @@ _SONG_CHECKS = {
     "ck_studio_suno_songs_status",
     "ck_studio_suno_songs_position",
     "ck_studio_suno_songs_duration",
+}
+_USAGE_KINDS_065 = {
+    "chat_message",
+    "memory_draft",
+    "run",
+    "suno_import",
+    "suno_generation",
 }
 
 
@@ -121,7 +128,7 @@ async def _columns(connection: AsyncConnection, table: str) -> set[str]:
     return {row[0] for row in rows}
 
 
-async def _assert_upgraded(url: str) -> None:
+async def _assert_upgraded(url: str, expected_usage_kinds: set[str] | None = None) -> None:
     engine = create_async_engine(url, poolclass=NullPool)
     try:
         async with engine.connect() as connection:
@@ -144,8 +151,11 @@ async def _assert_upgraded(url: str) -> None:
         assert f"'{source.value}'" in generations["ck_studio_suno_generations_voice_source"][1]
     for song_status in SunoSongStatus:
         assert f"'{song_status.value}'" in songs["ck_studio_suno_songs_status"][1]
-    for kind in StudioUsageKind:
-        assert f"'{kind.value}'" in ledger["ck_studio_usage_kind"][1]
+    # Pin the CHECK only at 065; later migrations may add usage kinds.
+    if expected_usage_kinds is not None:
+        assert set(re.findall(r"'([^']+)'", ledger["ck_studio_usage_kind"][1])) == (
+            expected_usage_kinds
+        )
     assert "ck_studio_artists_suno_voice_id" in artists
 
     owner = generations["fk_studio_suno_generations_track_owner"][1]
@@ -211,7 +221,7 @@ async def _assert_downgraded(url: str) -> None:
 
 async def test_upgrade_downgrade_upgrade_on_a_fresh_database(fresh_database_url: str) -> None:
     _alembic(fresh_database_url, "upgrade", "065")
-    await _assert_upgraded(fresh_database_url)
+    await _assert_upgraded(fresh_database_url, _USAGE_KINDS_065)
 
     _alembic(fresh_database_url, "downgrade", "064")
     await _assert_downgraded(fresh_database_url)

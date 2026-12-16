@@ -15,6 +15,9 @@ _ORCHESTRATORS = frozenset(
     {
         "src/api/services/suno_import.py",
         "src/api/services/suno_analysis.py",
+        # Fifth module joining the Suno adapter and Studio: imports, then leaves artwork setting
+        # to the studio's own service after the upload transaction commits.
+        "src/api/services/suno_cover.py",
         "src/api/services/suno_generation/processor.py",
         "src/api/services/suno_generation/keep.py",
     }

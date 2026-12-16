@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from io import BytesIO
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
@@ -19,6 +21,7 @@ from litestar import Litestar
 from litestar.di import Provide
 from litestar.exceptions import HTTPException
 from litestar.testing import AsyncTestClient
+from PIL import Image
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession  # noqa: TC002 - Litestar resolves it
 from structlog.testing import capture_logs
@@ -32,10 +35,11 @@ from src.api.app import (
 from src.api.dependencies.common import get_product_config, get_product_id
 from src.api.middleware.product import ProductMiddleware
 from src.api.routes.integrations_suno import SunoImportController, SunoIntegrationController
-from src.api.schemas.integrations import SunoSongImportRequest
+from src.api.schemas.integrations import SunoCoverImportRequest, SunoSongImportRequest
 from src.api.schemas.pagination import decode_suno_cursor, encode_version_number_cursor
 from src.api.schemas.studio import (
     ArtistCreate,
+    ArtworkPut,
     LyricsVersionCreate,
     PlanVersionCreate,
     ProjectProfilePut,
@@ -45,6 +49,7 @@ from src.api.schemas.studio import (
 from src.api.security.jwt import JWTConfig, JWTService
 from src.api.services import suno_import as suno_import_module
 from src.api.services.media_ingest import MediaIngestService
+from src.api.services.suno_cover import SunoCoverImportService
 from src.api.services.suno_import import SunoSongImportService
 from src.api.services.suno_library import SunoLibraryService
 from src.api.services.token_revocation import TokenRevocationService
@@ -71,6 +76,7 @@ from src.db.models.studio import (
 from src.db.repositories.studio import StudioUsageRepository
 from src.integrations.suno.errors import (
     SunoDownloadNotAllowed,
+    SunoImportLimit,
     SunoRateLimited,
     SunoUnauthorized,
     SunoUnavailable,
@@ -87,15 +93,17 @@ from src.studio.documents import (
 from src.studio.errors import StudioError
 from src.studio.importers.suno_alignment import AlignmentMappingError
 from src.studio.services.artist import ArtistService
+from src.studio.services.artwork import ArtworkService
 from src.studio.services.importer import SunoImportService
 from src.studio.services.project import StudioProjectService
 from src.studio.services.timeline import TimelineService
 from src.studio.services.track import TrackService
 from src.studio.services.track_audio import AudioSource, TrackAudioService
 from src.studio.services.version import DocumentVersionService
+from tests.artwork_support import assert_artwork_reconciled
 from tests.audio_support import require_ffmpeg, run
 from tests.legal_support import make_legal_registry
-from tests.library_holds_support import SECRET, bearer, make_holds
+from tests.library_holds_support import RETENTION_DAYS, SECRET, bearer, make_holds
 from tests.suno_support import (
     DOWNLOAD_HOST,
     DOWNLOAD_SIGNATURE,
@@ -126,6 +134,28 @@ if TYPE_CHECKING:
 _PRODUCT = "synthara"
 _HOST = "https://staging.synthara.app"
 _OTHER_SONG = "11111111-2222-3333-4444-555555555555"
+
+
+def _jpeg(width: int, height: int) -> bytes:
+    stream = BytesIO()
+    Image.new("RGB", (width, height), (90, 120, 160)).save(stream, format="JPEG")
+    return stream.getvalue()
+
+
+class _CoverFetcher:
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+        self.error: Exception | None = None
+        self.on_fetch: Any = None
+        self.calls: list[tuple[str, int]] = []
+
+    async def fetch(self, url: str, *, max_bytes: int) -> bytes:
+        self.calls.append((url, max_bytes))
+        if self.on_fetch is not None:
+            await self.on_fetch()
+        if self.error is not None:
+            raise self.error
+        return self.data
 
 
 @pytest.fixture(scope="module")
@@ -200,6 +230,7 @@ class _Harness:
         self.ingestor = ingestor
         self.suno = FakeSunoClient(songs={SONG_ID: make_song()})
         self.cdn = FakeCdn(mp3, audio_by_format={"mp3": mp3, "wav": wav})
+        self.cover_fetcher = _CoverFetcher(_jpeg(1200, 1200))
         self.r2 = FakeR2()
         self.oauth = FakeSunoOAuth()
         self.accounts = make_accounts(world.factory, self.oauth)
@@ -222,6 +253,22 @@ class _Harness:
             timelines=TimelineService(session),
             settings=self.settings,
         )
+
+    def cover_service(self, session: AsyncSession) -> SunoCoverImportService:
+        uploads = UserContentService(
+            self.r2.storage(), session, product_id=_PRODUCT, media_ingestor=self.ingestor
+        )
+        return SunoCoverImportService(
+            session,
+            accounts=self.accounts,
+            suno=self.suno,
+            fetcher=self.cover_fetcher,
+            uploads=uploads,
+            settings=self.settings,
+        )
+
+    def artwork_service(self, session: AsyncSession) -> ArtworkService:
+        return ArtworkService(session, make_holds(session))
 
     def app(self) -> Litestar:
         async def provide_session() -> AsyncGenerator[AsyncSession]:
@@ -250,6 +297,12 @@ class _Harness:
         def provide_library() -> SunoLibraryService:
             return SunoLibraryService(accounts=self.accounts, suno=self.suno)
 
+        def provide_cover(session: AsyncSession) -> SunoCoverImportService:
+            return self.cover_service(session)
+
+        def provide_artwork(session: AsyncSession) -> ArtworkService:
+            return self.artwork_service(session)
+
         app = Litestar(
             route_handlers=[SunoImportController, SunoIntegrationController],
             middleware=[ProductMiddleware],
@@ -257,6 +310,8 @@ class _Harness:
                 "session": Provide(provide_session),
                 "suno_song_import_service": Provide(provide_import, sync_to_thread=False),
                 "suno_library_service": Provide(provide_library, sync_to_thread=False),
+                "suno_cover_import_service": Provide(provide_cover, sync_to_thread=False),
+                "studio_artwork_service": Provide(provide_artwork, sync_to_thread=False),
                 "product_config": Provide(get_product_config, sync_to_thread=False),
                 "product_id": Provide(get_product_id, sync_to_thread=False),
             },
@@ -323,6 +378,15 @@ class _Harness:
             headers=bearer(user.id, product=_PRODUCT),
         )
 
+    async def import_cover(
+        self, client: AsyncTestClient[Litestar], user: User, audio_id: UUID
+    ) -> Response:
+        return await client.post(
+            f"/v1/studio/audio/{audio_id}/artwork/imports/suno",
+            json=msgspec.to_builtins(SunoCoverImportRequest()),
+            headers=bearer(user.id, product=_PRODUCT),
+        )
+
     async def record_imports(self, user: User, count: int) -> None:
         """Use ``count`` imports of the user's hour."""
         async with self.sessions() as session, session.begin():
@@ -384,6 +448,377 @@ async def user(hold_world: HoldWorld, harness: _Harness) -> AsyncGenerator[User]
 
 def _error(response: Response) -> str:
     return str(response.json()["error"])
+
+
+async def _audio_version(
+    harness: _Harness,
+    hold_world: HoldWorld,
+    user: User,
+    track_id: UUID,
+    *,
+    suno: bool = True,
+) -> UUID:
+    asset = await hold_world.audio(user)
+    async with harness.sessions() as session:
+        audio = await audio_service(session).create(
+            track_id,
+            user.id,
+            _PRODUCT,
+            attach_body(asset),
+            source=AudioSource.suno(SONG_ID) if suno else AudioSource.upload(),
+        )
+        await session.commit()
+        return audio.id
+
+
+async def _set_previous_artwork(
+    harness: _Harness, hold_world: HoldWorld, user: User, track_id: UUID
+) -> UUID:
+    asset = await hold_world.upload(user, width=1000, height=1000)
+    async with harness.sessions() as session:
+        await ArtworkService(session, make_holds(session)).set_track(
+            track_id,
+            user.id,
+            _PRODUCT,
+            ArtworkPut(asset=f"upload:{asset.id}"),
+        )
+        await session.commit()
+    return asset.id
+
+
+# ---------------------------------------------------------------------------
+# Suno cover imports
+# ---------------------------------------------------------------------------
+
+
+async def test_cover_import_stores_the_image_sets_artwork_and_keeps_logs_private(
+    harness: _Harness, hold_world: HoldWorld, user: User
+) -> None:
+    track_id = await harness.new_track(user)
+    audio_id = await _audio_version(harness, hold_world, user, track_id)
+    harness.suno.set_clip(
+        SONG_ID,
+        title="private-cover-title-marker",
+        image_url="https://private-cover-url-marker.invalid/image.jpg",
+    )
+    before = await harness.rows(user)
+
+    with capture_logs() as logs:
+        async with harness.client() as client:
+            response = await harness.import_cover(client, user, audio_id)
+
+    assert response.status_code == 200, response.text
+    artwork = response.json()["artwork"]
+    assert artwork["source"] == "track"
+    assert artwork["asset"]["original"]["width"] == 1200
+    assert artwork["asset"]["original"]["height"] == 1200
+    assert await harness.rows(user) == {
+        **before,
+        "assets": before["assets"] + 3,
+        "ledger": before["ledger"] + 1,
+        "holds": before["holds"] + 1,
+    }
+    async with harness.sessions() as session:
+        usage = (
+            await session.execute(
+                select(StudioUsage).where(
+                    StudioUsage.user_id == user.id,
+                    StudioUsage.kind == StudioUsageKind.SUNO_COVER_IMPORT.value,
+                )
+            )
+        ).scalar_one()
+        await assert_artwork_reconciled(session)
+    assert usage.product_id == _PRODUCT
+    assert harness.r2.deleted == []
+    serialized_logs = json.dumps(logs)
+    assert "private-cover-title-marker" not in serialized_logs
+    assert "private-cover-url-marker" not in serialized_logs
+    completed = next(log for log in logs if log.get("event") == "suno_cover_import.completed")
+    assert (completed["track_id"], completed["audio_id"]) == (str(track_id), str(audio_id))
+    assert (completed["width"], completed["height"]) == (1200, 1200)
+
+
+@pytest.mark.parametrize("mode", ["unknown", "foreign", "not_suno", "limit"])
+async def test_cover_import_refusals_happen_before_suno_or_download(
+    harness: _Harness, hold_world: HoldWorld, user: User, mode: str
+) -> None:
+    track_id = await harness.new_track(user)
+    if mode == "unknown":
+        audio_id = uuid4()
+        expected = (404, "audio_version_not_found")
+    elif mode == "foreign":
+        other = await hold_world.user(product_id=_PRODUCT)
+        foreign_track = await harness.new_track(other)
+        audio_id = await _audio_version(harness, hold_world, other, foreign_track)
+        expected = (404, "audio_version_not_found")
+    elif mode == "not_suno":
+        audio_id = await _audio_version(harness, hold_world, user, track_id, suno=False)
+        expected = (409, "audio_not_from_suno")
+    else:
+        audio_id = await _audio_version(harness, hold_world, user, track_id)
+        await harness.record_imports(user, harness.settings.suno_imports_per_user_per_hour)
+        expected = (429, "suno_import_limit")
+    before = await harness.rows(user)
+
+    async with harness.client() as client:
+        response = await harness.import_cover(client, user, audio_id)
+
+    assert (response.status_code, _error(response)) == expected
+    assert harness.suno.calls == []
+    assert harness.cover_fetcher.calls == []
+    assert await harness.rows(user) == before
+    assert harness.r2.uploads == []
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [("no_image", (422, "suno_cover_unavailable")), ("fetch_error", (503, "suno_unavailable"))],
+)
+async def test_cover_import_suno_refusals_write_nothing(
+    harness: _Harness,
+    hold_world: HoldWorld,
+    user: User,
+    mode: str,
+    expected: tuple[int, str],
+) -> None:
+    track_id = await harness.new_track(user)
+    audio_id = await _audio_version(harness, hold_world, user, track_id)
+    if mode == "no_image":
+        harness.suno.set_clip(SONG_ID, image_url=None)
+    else:
+        harness.cover_fetcher.error = SunoUnavailable()
+    before = await harness.rows(user)
+
+    async with harness.client() as client:
+        response = await harness.import_cover(client, user, audio_id)
+
+    assert (response.status_code, _error(response)) == expected
+    assert await harness.rows(user) == before
+    assert len(harness.suno.called("get_song")) == 1
+    assert len(harness.cover_fetcher.calls) == (0 if mode == "no_image" else 1)
+    assert harness.r2.uploads == []
+    assert harness.r2.deleted == []
+
+
+@pytest.mark.parametrize(
+    ("width", "height", "reason"),
+    [(1000, 999, "not_square"), (700, 700, "too_small")],
+    ids=["not_square", "too_small"],
+)
+async def test_a_refused_cover_stays_in_the_library_and_keeps_old_artwork(
+    harness: _Harness,
+    hold_world: HoldWorld,
+    user: User,
+    width: int,
+    height: int,
+    reason: str,
+) -> None:
+    track_id = await harness.new_track(user)
+    audio_id = await _audio_version(harness, hold_world, user, track_id)
+    old_asset_id = await _set_previous_artwork(harness, hold_world, user, track_id)
+    async with harness.sessions() as session:
+        old_hold_id = (await session.get_one(StudioTrack, track_id)).artwork_hold_id
+        old_expiry = (await session.get_one(UserImage, old_asset_id)).expires_at
+    harness.cover_fetcher.data = _jpeg(width, height)
+    before = await harness.rows(user)
+
+    with capture_logs() as logs:
+        async with harness.client() as client:
+            response = await harness.import_cover(client, user, audio_id)
+
+    assert (response.status_code, _error(response)) == (422, "artwork_not_eligible")
+    detail = response.json()["detail"]
+    assert detail["reason"] == reason
+    assert detail["asset"].startswith("upload:")
+    uploaded_id = UUID(detail["asset"].removeprefix("upload:"))
+    assert (detail["width"], detail["height"]) == (width, height)
+    assert await harness.rows(user) == {
+        **before,
+        "assets": before["assets"] + 3,
+        "ledger": before["ledger"] + 1,
+    }
+    async with harness.sessions() as session:
+        track = await session.get_one(StudioTrack, track_id)
+        old_asset = await session.get_one(UserImage, old_asset_id)
+        uploaded = await session.get_one(UserImage, uploaded_id)
+        assert track.artwork_hold_id == old_hold_id
+        assert old_asset.expires_at == old_expiry
+        assert uploaded.width == width and uploaded.height == height
+        await assert_artwork_reconciled(session)
+    assert (await harness.rows(user))["assets"] == before["assets"] + 3
+    refused = next(log for log in logs if log.get("event") == "suno_cover_import.refused")
+    assert (refused["track_id"], refused["audio_id"], refused["upload_id"]) == (
+        str(track_id),
+        str(audio_id),
+        str(uploaded_id),
+    )
+    assert refused["reason"] == reason
+    assert refused["width"] == width and refused["height"] == height
+    assert harness.r2.deleted == []
+
+
+async def test_first_cover_commit_failure_discards_the_object_and_rows(
+    harness: _Harness, hold_world: HoldWorld, user: User
+) -> None:
+    track_id = await harness.new_track(user)
+    audio_id = await _audio_version(harness, hold_world, user, track_id)
+    before = await harness.rows(user)
+    harness.fail_commit_after_upload = True
+
+    async with harness.client() as client:
+        response = await harness.import_cover(client, user, audio_id)
+
+    assert response.status_code == 500
+    assert await harness.rows(user) == before
+    assert len(harness.r2.uploads) == 3
+    assert harness.r2.deleted == harness.r2.uploads
+    assert harness.r2.objects == {}
+
+
+async def test_song_and_cover_imports_share_the_quota_and_cover_clicks_are_not_deduplicated(
+    harness: _Harness, hold_world: HoldWorld, user: User
+) -> None:
+    harness.settings = harness.settings.model_copy(update={"suno_imports_per_user_per_hour": 2})
+    track_id = await harness.new_track(user)
+    audio_id = await _audio_version(harness, hold_world, user, track_id)
+    await harness.record_imports(user, 1)  # an earlier Suno song import
+    async with harness.client() as client:
+        first = await harness.import_cover(client, user, audio_id)
+        calls_before_retry = len(harness.suno.calls)
+        fetched_before_retry = len(harness.cover_fetcher.calls)
+        refused = await harness.import_cover(client, user, audio_id)
+    assert first.status_code == 200
+    assert (refused.status_code, _error(refused)) == (429, "suno_import_limit")
+    assert len(harness.suno.calls) == calls_before_retry
+    assert len(harness.cover_fetcher.calls) == fetched_before_retry == 1
+
+    harness.settings = harness.settings.model_copy(update={"suno_imports_per_user_per_hour": 30})
+    async with harness.client() as client:
+        second = await harness.import_cover(client, user, audio_id)
+    assert second.status_code == 200, second.text
+    first_upload = first.json()["artwork"]["asset"]["asset_ref"]
+    second_upload = second.json()["artwork"]["asset"]["asset_ref"]
+    assert first_upload != second_upload
+    assert len(harness.r2.uploads) == 6
+    async with harness.sessions() as session:
+        cover_rows = (
+            (
+                await session.execute(
+                    select(StudioUsage).where(
+                        StudioUsage.user_id == user.id,
+                        StudioUsage.kind == StudioUsageKind.SUNO_COVER_IMPORT.value,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(cover_rows) == 2
+        await assert_artwork_reconciled(session)
+
+
+async def test_concurrent_cover_imports_recheck_the_shared_quota_under_the_lock(
+    harness: _Harness, hold_world: HoldWorld, user: User
+) -> None:
+    harness.settings = harness.settings.model_copy(update={"suno_imports_per_user_per_hour": 2})
+    track_id = await harness.new_track(user)
+    audio_id = await _audio_version(harness, hold_world, user, track_id)
+    await harness.record_imports(user, 1)
+    arrived = 0
+    gate = asyncio.Event()
+
+    async def wait_for_both_fetches() -> None:
+        nonlocal arrived
+        arrived += 1
+        if arrived == 2:
+            gate.set()
+        await asyncio.wait_for(gate.wait(), 15)
+
+    harness.cover_fetcher.on_fetch = wait_for_both_fetches
+
+    async def import_one() -> bool:
+        async with harness.sessions() as session:
+            try:
+                async with harness.cover_service(session).importing(audio_id, user.id, _PRODUCT):
+                    await session.commit()
+            except SunoImportLimit:
+                return False
+            else:
+                return True
+
+    outcomes = await asyncio.wait_for(
+        asyncio.gather(import_one(), import_one(), return_exceptions=True), 60
+    )
+    assert sorted(outcomes, key=repr) == [False, True]
+    assert arrived == 2
+    async with harness.sessions() as session:
+        count = await session.scalar(
+            select(func.count()).where(
+                StudioUsage.user_id == user.id,
+                StudioUsage.kind == StudioUsageKind.SUNO_COVER_IMPORT.value,
+            )
+        )
+        assert count == 1
+    assert len(harness.r2.uploads) == 3
+    assert len(harness.r2.objects) == 3
+
+
+async def test_replacing_track_artwork_releases_the_old_hold_and_rearms_expiry(
+    harness: _Harness, hold_world: HoldWorld, user: User
+) -> None:
+    track_id = await harness.new_track(user)
+    audio_id = await _audio_version(harness, hold_world, user, track_id)
+    old_asset_id = await _set_previous_artwork(harness, hold_world, user, track_id)
+    async with harness.sessions() as session:
+        track_before = await session.get_one(StudioTrack, track_id)
+        old_hold_id = track_before.artwork_hold_id
+    async with harness.client() as client:
+        response = await harness.import_cover(client, user, audio_id)
+    assert response.status_code == 200, response.text
+
+    async with harness.sessions() as session:
+        track_after = await session.get_one(StudioTrack, track_id)
+        old_asset = await session.get_one(UserImage, old_asset_id)
+        holds = (
+            (
+                await session.execute(
+                    select(LibraryAssetHold).where(LibraryAssetHold.id == old_hold_id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert track_after.artwork_hold_id != old_hold_id
+        assert holds == []
+        assert old_asset.expires_at >= datetime.now(UTC) + timedelta(days=RETENTION_DAYS - 1)
+        await assert_artwork_reconciled(session)
+
+
+async def test_cover_route_guards_link_before_authentication(
+    harness: _Harness,
+    hold_world: HoldWorld,
+    user: User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    track_id = await harness.new_track(user)
+    audio_id = await _audio_version(harness, hold_world, user, track_id)
+    monkeypatch.setattr(
+        "src.api.security.studio.get_settings",
+        lambda: SimpleNamespace(studio_enabled=True, suno_link_active=False),
+    )
+    async with harness.client() as client:
+        off = await client.post(f"/v1/studio/audio/{audio_id}/artwork/imports/suno", json={})
+    assert off.status_code == 404
+
+    monkeypatch.setattr(
+        "src.api.security.studio.get_settings",
+        lambda: SimpleNamespace(studio_enabled=True, suno_link_active=True),
+    )
+    async with harness.client() as client:
+        unauthenticated = await client.post(
+            f"/v1/studio/audio/{audio_id}/artwork/imports/suno", json={}
+        )
+    assert unauthenticated.status_code == 401
 
 
 # ---------------------------------------------------------------------------

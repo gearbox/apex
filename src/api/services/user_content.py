@@ -341,6 +341,7 @@ class UserContentService:
                 await self._touch_frame_source_expiry(user_id, lineage, expires_at)
 
             created_derivatives: list[UserImage] = []
+            created_storage_keys = [db_image.storage_key]
             # Generate sm + md WEBP thumbnails — non-fatal
             try:
                 thumbnails = await make_image_thumbnails(prepared.data)
@@ -351,6 +352,7 @@ class UserContentService:
                         content_type=generated.result.content_type,
                         storage_type=StorageType.UPLOAD,
                     )
+                    created_storage_keys.append(thumb_result.storage_key)
                     async with self._session.begin_nested():
                         thumb_db = await self._image_repo.create(
                             id=thumb_result.id,
@@ -380,6 +382,7 @@ class UserContentService:
             return UploadedImage(
                 id=db_image.id,
                 storage_key=db_image.storage_key,
+                storage_keys=tuple(created_storage_keys),
                 filename=db_image.original_filename,
                 content_type=db_image.content_type,
                 size_bytes=db_image.size_bytes,
@@ -523,6 +526,7 @@ class UserContentService:
         )
 
         created_derivatives: list[UserImage] = []
+        created_storage_keys = [db_image.storage_key]
         # Poster frame + sm/md WEBP thumbnails — non-fatal, mirrors the
         # prepared video bytes are the source for optional poster derivatives.
         try:
@@ -536,6 +540,7 @@ class UserContentService:
                         content_type=generated.result.content_type,
                         storage_type=StorageType.UPLOAD,
                     )
+                    created_storage_keys.append(thumb_result.storage_key)
                     async with self._session.begin_nested():
                         thumb_db = await self._image_repo.create(
                             id=thumb_result.id,
@@ -567,6 +572,7 @@ class UserContentService:
         return UploadedImage(
             id=db_image.id,
             storage_key=db_image.storage_key,
+            storage_keys=tuple(created_storage_keys),
             filename=db_image.original_filename,
             content_type=db_image.content_type,
             size_bytes=db_image.size_bytes,
@@ -668,6 +674,7 @@ class UserContentService:
         return UploadedImage(
             id=db_audio.id,
             storage_key=db_audio.storage_key,
+            storage_keys=(db_audio.storage_key,),
             filename=db_audio.original_filename,
             content_type=db_audio.content_type,
             size_bytes=db_audio.size_bytes,

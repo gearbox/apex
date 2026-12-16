@@ -60,6 +60,7 @@ def _make_uploaded_image() -> UploadedImage:
     return UploadedImage(
         id=uuid4(),
         storage_key="users/u/uploads/id.png",
+        storage_keys=("users/u/uploads/id.png",),
         filename="photo.png",
         content_type="image/png",
         size_bytes=1024,

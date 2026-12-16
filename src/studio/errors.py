@@ -565,7 +565,7 @@ class ReleaseInvalid(StudioError):
 
 
 class AudioNotFromSuno(StudioError):
-    """Suno's timing exists only for a song imported from Suno."""
+    """Only an audio version imported from Suno has an associated Suno song."""
 
     code = "audio_not_from_suno"
     status_code = 409

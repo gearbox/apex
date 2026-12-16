@@ -1349,7 +1349,7 @@ class Settings(BaseSettings):
         default=30,
         ge=1,
         description=(
-            "Song imports one user may have accepted per rolling hour, counted in the database "
+            "Suno song and cover imports one user may have accepted per rolling hour, counted in the database "
             "from the studio usage ledger (429 suno_import_limit)."
         ),
     )

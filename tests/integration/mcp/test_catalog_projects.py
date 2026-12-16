@@ -82,6 +82,7 @@ async def test_projects_filter_and_page_and_project_detail_is_bounded(
     ].id == other.id
 
     detail = await service.get_project(principal, first.id)
+    assert detail.artwork is None
     assert [item.title for item in detail.tracks] == [
         "Catalog EP track 0",
         "Catalog EP track 1",

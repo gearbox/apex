@@ -94,11 +94,15 @@ class ArtworkService:
         ref = parse_asset_field(data.asset, "asset", issues)
         if issues or ref is None:
             raise StudioDocumentInvalid(tuple(issues))
-        return await self._set_track_ref(track_id, ref, user_id=user_id, product_id=product_id)
+        return await self.set_track_ref(track_id, user_id=user_id, product_id=product_id, ref=ref)
 
-    async def _set_track_ref(
-        self, track_id: UUID, ref: AssetRef, *, user_id: UUID, product_id: str
+    async def set_track_ref(
+        self, track_id: UUID, *, user_id: UUID, product_id: str, ref: AssetRef
     ) -> TrackOut:
+        """Set an already parsed ref owned by the caller.
+
+        Uses the same owner lock, same-asset no-op and RK-4 checks as :meth:`set_track`.
+        """
         track = await self._tracks.lock(track_id, user_id=user_id, product_id=product_id)
         if track is None:
             raise StudioNotFound

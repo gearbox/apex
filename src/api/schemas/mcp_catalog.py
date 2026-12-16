@@ -12,7 +12,7 @@ from uuid import UUID
 import msgspec
 
 from src.core.audio_analysis import AudioAnalysisSection
-from src.core.enums import StudioReleaseDestination, TrackInclude
+from src.core.enums import StudioArtworkSource, StudioReleaseDestination, TrackInclude
 from src.studio.documents import (
     LanguageTag,
     LyricLine,
@@ -173,6 +173,30 @@ class ProjectTrackItem(msgspec.Struct, kw_only=True):
     """Whether the track has a current audio version."""
 
 
+class ArtworkInfo(msgspec.Struct, kw_only=True):
+    """Artwork facts; never a URL or an asset reference."""
+
+    source: StudioArtworkSource
+    """``track`` for the track's own artwork, ``project`` for the album's (track fallback)."""
+    width: int
+    """Stored image width in pixels."""
+    height: int
+    """Stored image height in pixels."""
+    content_type: str
+    """Stored image media type, such as ``image/jpeg`` or ``image/png``."""
+    distribution_ready: bool
+    """True when the square edge is at least 3000 px (digital-store minimum)."""
+
+
+class ReleaseKitSection(msgspec.Struct, kw_only=True):
+    caption: str | None
+    """One-line promotion caption, at most 140 characters."""
+    story: str | None
+    """The "behind this track" text, at most 4,000 characters, line breaks kept."""
+    artwork: ArtworkInfo | None
+    """Artwork facts resolved from the track or its project, or null."""
+
+
 class ProjectDetail(msgspec.Struct, kw_only=True):
     """A project profile and its first one hundred tracks."""
 
@@ -190,6 +214,8 @@ class ProjectDetail(msgspec.Struct, kw_only=True):
     """Associated artist identifier, or null."""
     artist_name: str | None
     """Associated artist name, or null."""
+    artwork: ArtworkInfo | None
+    """Artwork facts for the project, or null when no artwork is set."""
     tracks: list[ProjectTrackItem]
     """Tracks in project position order, up to one hundred."""
     tracks_truncated: bool
@@ -422,6 +448,8 @@ class TrackDetail(msgspec.Struct, kw_only=True):
     """High-level analysis for current audio when requested and available."""
     releases: list[TrackReleaseSummary] | None
     """Track releases when requested; included in the default track sections."""
+    release_kit: ReleaseKitSection | None
+    """Promotion caption, story and resolved artwork facts when requested."""
 
 
 class SearchHit(msgspec.Struct, kw_only=True):

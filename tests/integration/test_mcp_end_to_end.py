@@ -455,11 +455,12 @@ async def test_the_catalog_is_listed(
         "suno",
         "analysis",
         "releases",
+        "release_kit",
     ]
     include_array_schema = next(
         branch for branch in track_schema["include"]["anyOf"] if branch.get("type") == "array"
     )
-    assert (include_array_schema["minLength"], include_array_schema["maxLength"]) == (1, 6)
+    assert (include_array_schema["minLength"], include_array_schema["maxLength"]) == (1, 7)
 
 
 async def test_without_studio_only_get_account_is_listed(
@@ -705,6 +706,7 @@ async def test_a_client_reads_the_whole_catalog(
         "lyrics",
         "audio",
         "releases",
+        "release_kit",
     ]
     assert track_lyrics.structured_content["included"] == ["lyrics"]
     assert track_lyrics.structured_content["lyrics"] is not None
@@ -805,6 +807,21 @@ async def test_list_arguments_reach_the_tool(
     async with _connected_client(apex, synthara_user) as client:
         all_kinds = await client.call_tool("search_studio", {"query": "BoundaryNeedle"})
         default_sections = await client.call_tool("get_track", {"track_id": str(track_id)})
+        seven_sections = await client.call_tool(
+            "get_track",
+            {
+                "track_id": str(track_id),
+                "include": [
+                    "plan",
+                    "lyrics",
+                    "audio",
+                    "suno",
+                    "analysis",
+                    "releases",
+                    "release_kit",
+                ],
+            },
+        )
         lyrics_only = await client.call_tool(
             "get_track", {"track_id": str(track_id), "include": ["lyrics"]}
         )
@@ -815,7 +832,14 @@ async def test_list_arguments_reach_the_tool(
             "search_studio", {"query": "BoundaryNeedle", "kinds": ["artist", "artist"]}
         )
 
-    for result in (all_kinds, default_sections, lyrics_only, duplicate_sections, duplicate_kinds):
+    for result in (
+        all_kinds,
+        default_sections,
+        seven_sections,
+        lyrics_only,
+        duplicate_sections,
+        duplicate_kinds,
+    ):
         assert not result.is_error, result.content
     assert {hit["kind"] for hit in all_kinds.structured_content["hits"]} == {
         "artist",
@@ -829,6 +853,16 @@ async def test_list_arguments_reach_the_tool(
         "lyrics",
         "audio",
         "releases",
+        "release_kit",
+    ]
+    assert seven_sections.structured_content["included"] == [
+        "plan",
+        "lyrics",
+        "audio",
+        "suno",
+        "analysis",
+        "releases",
+        "release_kit",
     ]
     assert lyrics_only.structured_content["included"] == ["lyrics"]
     assert duplicate_sections.structured_content["included"] == ["lyrics"]
@@ -849,7 +883,16 @@ async def test_list_arguments_reach_the_tool(
             "get_track",
             {
                 "track_id": "00000000-0000-4000-8000-000000000001",
-                "include": ["plan", "lyrics", "audio", "releases", "suno", "analysis", "plan"],
+                "include": [
+                    "plan",
+                    "lyrics",
+                    "audio",
+                    "releases",
+                    "suno",
+                    "analysis",
+                    "release_kit",
+                    "plan",
+                ],
             },
             "/arguments/include",
         ),

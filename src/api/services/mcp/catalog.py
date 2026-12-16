@@ -16,6 +16,7 @@ from src.api.schemas.mcp_catalog import (
     ArtistDetail,
     ArtistItem,
     ArtistPage,
+    ArtworkInfo,
     AudioVersionItem,
     LatestMemoryItem,
     LyricsSectionItem,
@@ -27,6 +28,7 @@ from src.api.schemas.mcp_catalog import (
     ProjectItem,
     ProjectPage,
     ProjectTrackItem,
+    ReleaseKitSection,
     SearchHit,
     SearchResult,
     SunoSection,
@@ -60,10 +62,13 @@ from src.studio.errors import StudioNotFound
 from src.studio.renderers.base import RenderContext
 from src.studio.renderers.projection import to_artist_render_input, to_renderable_plan
 from src.studio.renderers.suno import SunoRenderer
+from src.studio.services.artwork_reader import ArtworkFacts, ArtworkReader
 from src.studio.services.mappers import require_current_rows
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+
+    from sqlalchemy.ext.asyncio import AsyncSession
 
     from src.api.mcp.principal import McpPrincipal
     from src.db.models.studio import (
@@ -94,7 +99,30 @@ MAX_PROJECT_TRACKS = 100
 MAX_SUNO_SONGS = 20
 
 SEARCH_KINDS: tuple[SearchKind, ...] = ("artist", "project", "track", "memory", "lyrics")
-DEFAULT_TRACK_INCLUDES: tuple[TrackInclude, ...] = ("plan", "lyrics", "audio", "releases")
+DEFAULT_TRACK_INCLUDES: tuple[TrackInclude, ...] = (
+    "plan",
+    "lyrics",
+    "audio",
+    "releases",
+    "release_kit",
+)
+
+
+def _artwork_info(facts: ArtworkFacts | None) -> ArtworkInfo | None:
+    """Map owner-scoped artwork resolution to MCP facts without an image locator."""
+    if facts is None:
+        return None
+    width = facts.image.width
+    height = facts.image.height
+    if width is None or height is None:
+        raise RuntimeError("resolved Studio artwork has unknown dimensions")
+    return ArtworkInfo(
+        source=facts.source,
+        width=width,
+        height=height,
+        content_type=facts.image.content_type,
+        distribution_ready=facts.distribution_ready,
+    )
 
 
 class _ReleaseSummaryFields(TypedDict):
@@ -175,6 +203,7 @@ class StudioCatalogService:
     def __init__(
         self,
         *,
+        session: AsyncSession,
         users: UserRepository,
         artists: StudioArtistRepository,
         memories: StudioArtistMemoryRepository,
@@ -185,6 +214,7 @@ class StudioCatalogService:
         suno: StudioSunoRepository,
         search: StudioSearchRepository,
     ) -> None:
+        self._session = session
         self._users = users
         self._artists = artists
         self._memories = memories
@@ -451,6 +481,9 @@ class StudioCatalogService:
             product_id=principal.product_id,
             limit=MAX_PROJECT_TRACKS + 1,
         )
+        artwork_facts = await ArtworkReader(self._session).for_projects(
+            [profile], user_id=principal.user_id, product_id=principal.product_id
+        )
         return ProjectDetail(
             id=project_id,
             name=name,
@@ -459,6 +492,7 @@ class StudioCatalogService:
             release_kind=profile.release_kind,
             artist_id=profile.artist_id,
             artist_name=artist_name,
+            artwork=_artwork_info(artwork_facts[profile.library_project_id]),
             tracks=[self._project_track(track) for track in tracks[:MAX_PROJECT_TRACKS]],
             tracks_truncated=len(tracks) > MAX_PROJECT_TRACKS,
         )
@@ -629,7 +663,7 @@ class StudioCatalogService:
         *,
         include: Sequence[TrackInclude] | None = None,
     ) -> TrackDetail:
-        """Read a track and the requested current plan, lyrics, audio, Suno, and analysis data."""
+        """Read a track and the requested plan, lyrics, audio, Suno, analysis, release and artwork data."""
         if include is not None and not include:
             raise BadToolRequest(detail={"parameter": "include"})
         included = tuple(dict.fromkeys(DEFAULT_TRACK_INCLUDES if include is None else include))
@@ -765,6 +799,17 @@ class StudioCatalogService:
                 for release, audio in release_rows
             ]
 
+        release_kit = None
+        if "release_kit" in included:
+            artwork_facts = await ArtworkReader(self._session).for_tracks(
+                [track], user_id=principal.user_id, product_id=principal.product_id
+            )
+            release_kit = ReleaseKitSection(
+                caption=track.caption,
+                story=track.story,
+                artwork=_artwork_info(artwork_facts[track.id]),
+            )
+
         return TrackDetail(
             id=track.id,
             title=track.title,
@@ -780,6 +825,7 @@ class StudioCatalogService:
             suno=suno_item,
             analysis=analysis_item,
             releases=release_items,
+            release_kit=release_kit,
         )
 
     @staticmethod

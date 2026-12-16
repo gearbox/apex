@@ -167,7 +167,7 @@ async def test_get_track_default_release_section_and_audio_version_number(
     detail = await service.get_track(_principal(world), track_id)
     releases_only = await service.get_track(_principal(world), track_id, include=["releases"])
     listed = await service.list_releases(_principal(world), track_id=track_id)
-    assert detail.included == ["plan", "lyrics", "audio", "releases"]
+    assert detail.included == ["plan", "lyrics", "audio", "releases", "release_kit"]
     assert detail.releases is not None and len(detail.releases) == 1
     assert detail.releases[0].id == release.id
     assert detail.releases[0].audio_version_number == 1
