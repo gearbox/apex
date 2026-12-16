@@ -10,7 +10,7 @@ One project lives in this repo:
 |---------|---------|-------------|--------|
 | **Apex** | Litestar REST API — accepts generation requests, manages jobs, stores content in R2 | `src/api/app.py` → `src/main.py` | 3.13 |
 
-**Aisha** lives in its own separate repo (`gearbox/apex`).
+The GPU provisioning agent **Aisha** lives in `gearbox/aisha`; ComfyUI bundles live in `gearbox/ai-bundles`.
 
 ### Generation Providers
 
@@ -46,7 +46,7 @@ The backend serves two distinct products from the same codebase:
 ## Tech Stack
 
 - **Python 3.13** (Apex — our server, fresh runtime for API + DB)
-- **Litestar 2.5+** — async web framework (NOT FastAPI)
+- **Litestar 2.25+** — async web framework (NOT FastAPI)
 - **msgspec** — high-performance serialization for API schemas (NOT Pydantic for DTOs)
 - **Pydantic + pydantic-settings** — used ONLY for `Settings` / config loading
 - **SQLAlchemy 2.1+** — async ORM with `asyncpg` driver
@@ -57,7 +57,7 @@ The backend serves two distinct products from the same codebase:
 - **LangGraph** (`>=1.2,<2`) — in-memory state graphs for the studio planner only; imported solely under `src/studio/planner/graphs/` (no `langchain`, no vendor chat SDKs)
 - **uv** — package manager
 - **Docker Compose** — local dev and production environments
-- **Typer + Rich** — CLI framework (aisha)
+- **Typer + Rich** — operator commands in `src/cli/`
 
 ---
 
@@ -325,7 +325,7 @@ Routes (Controllers) → Services (Business Logic) → Repository (Data Access) 
 - **Routes** (`src/api/routes/`): Litestar `Controller` classes. Handle HTTP, validation, response formatting. No business logic.
   - ⚠️ Never name a Litestar handler argument `query`/`headers`/`cookies`/`state`/`scope`/`socket`/`body` — these are reserved kwargs; alias with `Parameter(query=...)` if the wire name must match.
 - **Services** (`src/api/services/`): Business logic. Injected via Litestar DI. Services receive repositories/other services as constructor args.
-- **Repository** (`src/db/repositories/`): `UserRepository`, `BillingRepository`, `JobRepository`, `OutputRepository`, `UserImageRepository` — all DB queries go here. Receive `AsyncSession`. Never imported directly by routes.
+- **Repository** (`src/db/repositories/`): one repository per aggregate (46 today; find them in `docs/MAP.md`). All DB queries go here. Receive `AsyncSession`. Never imported directly by routes.
 - **Models** (`src/db/models/`): SQLAlchemy 2.1 declarative models using `Mapped[]` and `mapped_column()`.
 - **In-flight jobs cannot be soft-deleted** (`JobRepository.soft_delete` is one conditional `UPDATE … WHERE status NOT IN (JobStatus.in_flight())` returning `SoftDeleteOutcome`; the route answers 409 `job_in_progress`). Enforced by `ck_generation_jobs_not_deleted_in_flight` (migration 054), so a lifecycle query's `is_deleted` filter can never hide a charged job. Retention only soft-deletes finished jobs.
 
@@ -542,6 +542,8 @@ Lifecycle: `lifespan` context manager in `app.py` calls `init_services()` / `shu
 
 ## Common Commands
 
+Configuration: `docs/CONFIGURATION.md` and `.env.example` are canonical; never list env vars here.
+
 ```bash
 # Development
 make dev                          # Start dev env (docker compose + hot reload)
@@ -569,7 +571,7 @@ make format                       # ruff format
 ## Database Conventions
 
 - **Async migrations** — `alembic/env.py` uses `async_engine_from_config` + `asyncio.run()`
-- **Migration naming** — sequential IDs: `001_initial_migration.py`, `002_add_auth_tables.py`
+- **Migration naming** — sequential IDs: `001_schema_baseline.py`, `072_suno_cover_import_usage.py`
 - **UUIDs as primary keys** — `PG_UUID(as_uuid=True)` everywhere
 - **Timestamps** — `DateTime(timezone=True)` with `server_default=text("CURRENT_TIMESTAMP")`
 - **Composite indexes** — defined in `__table_args__` tuples
@@ -655,29 +657,7 @@ All periodic background loops (token cleanup, Aisha/Grok job polling, GPU provis
 
 ---
 
-## Bundle System (Aisha)
-
-Bundles are versioned, reproducible ComfyUI environment configurations:
-
-```
-config/bundles/{bundle_name}/{version}/
-├── bundle.yaml          # Metadata, ComfyUI commit, custom nodes, models
-├── requirements.lock    # Frozen pip dependencies
-├── workflow.json        # ComfyUI workflow (GUI or API format)
-└── extra_model_paths.yaml  # Optional model path overrides
-```
-
-- **Version format**: `YYMMDD-nn` (e.g., `260101-01`)
-- **Current symlink**: `config/bundles/{name}/current -> {version}/`
-- **Deploy modes**: full, models-only, dry-run
-
----
-
-## Environment Variables
-
-Critical env vars (see `.env.example` for full list):
-
-### NowPayments dashboard requirements
+## NowPayments dashboard requirements
 
 Per-product dashboard config that has no code-side representation — must be set manually:
 
@@ -706,7 +686,7 @@ Per-product dashboard config that has no code-side representation — must be se
 - Prefer `X | None` over `Optional[X]`
 - Use `Sequence` from `collections.abc` for read-only collection returns
 - Prefer `dataclass` for internal value objects, `msgspec.Struct` for API boundaries
-- No `f"..."` in log calls — use `logger.info("message %s", var)` format (lazy evaluation)
+- No f-strings in log calls: a dot-separated event name plus structured keyword fields (see Log event naming).
 
 ---
 
@@ -772,7 +752,7 @@ pytest -v
 pytest --cov=src --cov-report=term-missing
 
 # Run specific test file
-pytest tests/test_schemas.py -v
+pytest tests/unit/studio/test_timeline_architecture.py -v
 ```
 
 - **Fixtures**: Use `tmp_path` for filesystem tests, factory fixtures for models
