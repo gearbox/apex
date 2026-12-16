@@ -31,7 +31,7 @@ Python 3.13; Litestar 2.25+; msgspec for API DTOs; Pydantic Settings; SQLAlchemy
 
 Routes → services → repositories → models. Routes validate and format HTTP only; services own business logic; all DB queries live in repositories, which use the injected `AsyncSession` and are never imported by routes. Never name a Litestar handler argument `query`, `headers`, `cookies`, `state`, `scope`, `socket`, or `body`; these are reserved kwargs. Use `Parameter(query=...)` to retain a wire name.
 
-Litestar DI is configured in `src/api/dependencies/common.py`. Services receive injected dependencies; `JobRepository`, `OutputRepository`, and `UserImageRepository` are constructed inside services that need them. Auth DI reads the user ID set by `auth_guard`; admin access uses `get_current_admin_user`. `lifespan` in `app.py` starts and stops services. There is one repository per aggregate (46 today; see `docs/MAP.md`).
+Litestar DI is configured in `src/api/dependencies/common.py`. Services receive injected dependencies; `JobRepository`, `OutputRepository`, and `UserImageRepository` are constructed inside services that need them. `BillingService` is a stateless process-wide singleton. Auth DI reads the user ID set by `auth_guard`; admin access uses `get_current_admin_user`. `lifespan` in `app.py` starts and stops services. There is one repository per aggregate (46 today; see `docs/MAP.md`).
 
 ## Invariants everywhere
 
@@ -68,11 +68,11 @@ Handlers in `src/api/app.py` return one `ErrorEnvelope`. HTTP 4xx, billing/moder
 - Provider and MCP connection failures: warning with the error code only.
 - U+0000 rejection: warning with path, method, and location only.
 
-Reject U+0000 at the app boundary for JSON bodies and query/path input, before dependencies. Do not add router/controller/handler `before_request` hooks: Litestar runs only the innermost hook and could disable the check. Stored provider/error diagnostics pass through `storable_text` (remove U+0000, replace lone surrogates, truncate). Every DB engine uses `hide_parameters=True`; `format_exception_safely` withholds database values and details from tracebacks. Never redact by text pattern. Use one logging renderer (`configure_logging`); do not enable a second framework or server traceback renderer. Use dot-separated event names and structured keyword fields, e.g. `billing.insufficient_balance` and `http.invalid_character`; never use f-strings or raw exception text. `request_max_body_size` defaults to 20 MiB; storage multipart framing has a separate allowance, with a 20 MiB image/video and 80 MiB audio file cap by default.
+Reject U+0000 at the app boundary for JSON bodies and query/path input, before dependencies. Do not add router/controller/handler `before_request` hooks: Litestar runs only the innermost hook and could disable the check. Stored provider/error diagnostics pass through `storable_text` (remove U+0000, replace lone surrogates, truncate). Every DB engine uses `hide_parameters=True`; `format_exception_safely` withholds database values and details from tracebacks. Never redact by text pattern. Use one logging renderer (`configure_logging`); do not enable a second framework or server traceback renderer. Use dot-separated event names and structured keyword fields, e.g. `billing.insufficient_balance` and `http.invalid_character`. Never log raw exception text. `request_max_body_size` defaults to 20 MiB; storage multipart framing has a separate allowance, with a 20 MiB image/video and 80 MiB audio file cap by default.
 
 ## Style and tooling
 
-Line length 100; Ruff (including isort) and `ruff format`; `mypy --strict src`; pyright; pytest with `asyncio_mode = "auto"`. Ruff target is Python 3.13. Use future annotations where needed, `TYPE_CHECKING` for type-only imports, Google docstrings, `X | None`, `collections.abc.Sequence` for read-only returns, dataclasses for internal values, and msgspec at API boundaries. Log with dotted event names and structured fields.
+Line length 100; Ruff (including isort) and `ruff format`; `mypy --strict src`; pyright; pytest with `asyncio_mode = "auto"`. Ruff target is Python 3.13. Use future annotations where needed, `TYPE_CHECKING` for type-only imports, Google docstrings, `X | None`, `collections.abc.Sequence` for read-only returns, dataclasses for internal values, and msgspec at API boundaries. No f-strings in log calls: use a dot-separated event name and structured keyword fields (see Errors and logging).
 
 ## Commands and gate
 
