@@ -6,7 +6,7 @@ Scope: database models, repositories, migrations, and conventions in `src/db/` a
 
 4. **SQLAlchemy 2.1 style** — `Mapped[]` type annotations, `mapped_column`, async sessions via `asyncpg`.
    - Multi-column statements are typed with the variadic form: `Select[FeedbackReport, str]`, not `Select[tuple[FeedbackReport, str]]`.
-   - Result rows are unpacked directly (`for a, b in result.all`, `dict(result.all)`) — never `.tuples`, which is deprecated in 2.1. Repositories still annotate returns as `tuple[...]` / `Sequence[tuple[...]]`; don't retype them to `Row[...]`.
+   - Result rows are unpacked directly (`for a, b in result.all()`, `dict(result.all())`) — never `.tuples()`, which is deprecated in 2.1. Repositories still annotate returns as `tuple[...]` / `Sequence[tuple[...]]`; don't retype them to `Row[...]`.
    - PostgreSQL `DISTINCT ON` uses `.ext(distinct_on(col))` from `sqlalchemy.dialects.postgresql`; `Select.distinct(col)` with an expression is deprecated. (`func.distinct(...)` inside an aggregate is the plain SQL `DISTINCT` and is unaffected.)
    - `SADeprecationWarning` is an error under pytest (`filterwarnings` in `pyproject.toml`), so a deprecated call on any exercised path fails the suite.
 
