@@ -290,7 +290,8 @@ docker build -t apex-api:latest .
 | Google OAuth sign-in | `src/api/services/oauth/CLAUDE.md` | `src/api/services/oauth/**`; pointer: OAuth route |
 | Payments, top-ups, and NowPayments | `src/api/services/payments/CLAUDE.md` | `src/api/services/payments/**`; pointer: billing services and routes |
 | Asynchronous video jobs | `src/api/services/video_jobs/CLAUDE.md` | `src/api/services/video_jobs/**`; pointer: provider workers |
-| Studio core | `src/studio/CLAUDE.md` | `src/studio/**`; pointer: Studio routes, models, repositories, and take worker |
+| Studio core | `src/studio/CLAUDE.md` | `src/studio/**`; pointer: project, cast, and take routes/models plus take worker |
+| Studio audio, timelines, and storyboards | `docs/agents/studio-timelines.md` | track audio, timeline, and storyboard modules; pointer: API routes, models, and repositories |
 | Studio chat | `src/studio/chat/CLAUDE.md` | `src/studio/chat/**`; pointer: chat routes, services, and worker |
 | Studio planner runs and artist memories | `src/studio/planner/CLAUDE.md` | `src/studio/planner/**`; pointer: run and memory routes and worker |
 | Library identity, holds, and retention | `docs/agents/library.md` | pointer: library services, models, routes, and retention worker |

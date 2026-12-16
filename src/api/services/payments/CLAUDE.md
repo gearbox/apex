@@ -2,9 +2,11 @@
 
 Scope: billing events, top-up pricing, and NowPayments operations in `src/api/services/`.
 
-9. **Billing events are post-commit only** — `BillingService` (`src/api/services/billing.py`) is a stateless, side-effect-free event-builder: every ledger-mutating method (`check_and_reserve`, `credit`, `refund`, `partial_refund`, `admin_adjust`, `settle_session_usage`) returns a `BalanceEvent` (via `BillingResult`/`SettleUsageResult`) instead of publishing it. Callers **must** publish it via `EventBus.publish_balance(event)` strictly *after* `session.commit()` succeeds — publishing before commit would let a rolled-back transaction produce a phantom balance update to SSE subscribers. `EventBus.publish_balance` no-ops safely on `None` and never raises.
+## Invariants
+
+9. **Billing events are post-commit only** — `BillingService` (`src/api/services/billing.py`) is a stateless, side-effect-free event-builder: every ledger-mutating method (`check_and_reserve`, `credit`, `refund`, `partial_refund`, `admin_adjust`, `settle_session_usage`) returns a `BalanceEvent` (via `BillingResult`/`SettleUsageResult`) instead of publishing it. Callers **must** publish it via `EventBus.publish_balance(event)` strictly *after* `session.commit` succeeds — publishing before commit would let a rolled-back transaction produce a phantom balance update to SSE subscribers. `EventBus.publish_balance` no-ops safely on `None` and never raises.
    - NowPayments IPN underpayments/overpayments auto-credit proportionally via a ledger-delta (never held for manual review) — `PaymentStatus.PARTIALLY_PAID` is informative and non-terminal; only `COMPLETED` blocks IPN reprocessing.
-   - Balance-event targets are resolved from the account row (owner / org members), not from the caller. `credit()` takes no `user_id` param — like `admin_adjust`, it resolves SSE targets via the shared `BillingService._resolve_event_targets()` helper (personal account → `account.user_id`; enterprise account → all org members).
+   - Balance-event targets are resolved from the account row (owner / org members), not from the caller. `credit` takes no `user_id` param — like `admin_adjust`, it resolves SSE targets via the shared `BillingService._resolve_event_targets` helper (personal account → `account.user_id`; enterprise account → all org members).
 
 11. **Tiered free-amount top-up** — `POST /v1/billing/topup/{stripe,nowpayments}` take `amount_usd: int` (whole USD, not a `package_id`). Discount tiers (`Settings.billing_pricing_tiers`, e.g. `{10: 0, 50: 0, 100: 5, 250: 10}`) apply the highest threshold at or below the amount to the **price paid**, never the token count — `tokens_granted = amount_usd * Settings.billing_tokens_per_usd` is always the full pre-discount value; `Payment.amount_usd` stores `total_due` (the discounted charge). `src/core/topup_pricing.py` (`build_quote`, `resolve_discount`, `topup_tiers_for`) is the single pure-math source of truth — both `PaymentService` (the actual charge) and `GET /v1/billing/topup/options` (the UI summary) call it, so they can never disagree. NowPayments IPN crediting is proportional and **uncapped** on overpayment (`target = floor(tokens_granted * ratio)`, ratio in `[0.99, 1.01]` snaps to full) — deliberately overpaying a low-tier invoice buys tokens at that tier's worse discount than the correct higher-tier invoice would, so uncapped crediting is arbitrage-free. There is no DB-backed tier table or admin CRUD yet (env-config + restart); `topup_tiers_for(product_id, settings)` is the seam for per-product pricing later.
 
@@ -19,3 +21,16 @@ Per-product dashboard config that has no code-side representation — must be se
 
 ---
 
+
+## Locks
+
+- Keep billing account and ledger changes inside one transaction; publish the resulting balance event only after commit.
+
+## Gotchas
+
+- Discounts change the paid price, never the number of tokens granted.
+
+## Tests that guard this
+
+- `tests/unit/payments/test_payment_service.py`
+- `tests/unit/payments/test_nowpayments_gateway.py`
