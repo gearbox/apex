@@ -395,8 +395,9 @@ The picked takes and the song assembled into one music video with ffmpeg (contra
 | `STUDIO_FINAL_CUTS_IN_FLIGHT_PER_USER` | `2` | `int (1–10)` | Final cuts one user may have queued or running (`429 final_cut_queue_full`). |
 | `STUDIO_FINAL_CUTS_PER_AUDIO` | `20` | `int (1–200)` | Final cuts one audio version keeps (`409 final_cut_limit`). |
 | `STUDIO_FINAL_CUT_MAX_MB` | `600` | `int (50–2000)` | Largest final cut in MiB: a longer or sharper one is `422 final_cut_too_large` before it is billed. The worker holds the file in memory about twice over, so size its container for 2 × this plus its usual use. |
-| `STUDIO_FINAL_CUT_DEADLINE_SECONDS` | `1200` | `int (60–7200)` | Seconds the ffmpeg work of one cut may take in total (`assembly_timeout`). |
-| `STUDIO_FINAL_CUT_LEASE_SECONDS` | `1500` | `int` | How long a claimed cut is its worker's alone. At least the deadline + 120, or startup fails. A dead worker's cut is requeued once after it. |
+| `STUDIO_FINAL_CUT_DEADLINE_SECONDS` | `1200` | `int (60–7200)` | Total time for one cut's input reads, downloads and ffmpeg work (`assembly_timeout`). |
+| `STUDIO_FINAL_CUT_STORE_SECONDS` | `300` | `int (30–1800)` | Budget for ingesting and uploading the finished cut after the assembly deadline. This is not a timeout; the lease must cover it. |
+| `STUDIO_FINAL_CUT_LEASE_SECONDS` | `1500` | `int` | How long a claimed cut is its worker's alone. At least the deadline + store budget, or startup fails. A dead worker's cut is requeued once after it. |
 | `STUDIO_FINAL_CUT_FFMPEG_THREADS` | `2` | `int (1–16)` | ffmpeg threads per encode. |
 | `STUDIO_FINAL_CUT_INTERVAL_SECONDS` | `5` | `int (1–60)` | Seconds between worker ticks. |
 | `STUDIO_FINAL_CUT_WORKER_IN_PROCESS` | `true` | `bool` | Run the assembler (`studio_final_cut_assembler`, leader-elected, one cut at a time) in the API process. Set `false` **only** when a standalone worker runs (`python -m src.workers.studio_final_cut`, same environment: it needs the database, Redis, R2 and ffmpeg): nothing else assembles cuts. |

@@ -62,11 +62,9 @@ _UPLOAD = """INSERT INTO user_images
 _CUT = """INSERT INTO studio_final_cuts
     (id, user_id, product_id, audio_version_id, storyboard_id, status, error_code, resolution,
      width, height, fps, duration_ms, encoder_version, audio_upload_id, plan, plan_hash,
-     price_tokens, idempotency_key, request_hash, lease_token, lease_expires_at,
-     video_upload_id, hold_id)
+     price_tokens, lease_token, lease_expires_at, video_upload_id, hold_id)
     VALUES (:cut, :user, 'synthara', :audio, :board, :status, :error_code, :resolution, :width,
-            :height, :fps, :duration_ms, 1, :asset, '[]', repeat('p', 64), :price, :key,
-            repeat('r', 64), :lease_token,
+            :height, :fps, :duration_ms, 1, :asset, '[]', repeat('p', 64), :price, :lease_token,
             CASE WHEN CAST(:leased AS boolean) THEN now() END, :video, :video_hold)"""
 
 
@@ -82,7 +80,6 @@ def _cut(ids: dict[str, Any], **changes: Any) -> dict[str, Any]:
         "fps": 30,
         "duration_ms": 1000,
         "price": 1,
-        "key": f"cut-{uuid4().hex}",
         "lease_token": None,
         "leased": False,
         "video": None,
@@ -102,6 +99,19 @@ async def _column(connection: AsyncConnection, table: str, column: str) -> bool:
     return found.first() is not None
 
 
+async def _constraint_rows(
+    connection: AsyncConnection, table: str, kind: str
+) -> dict[str, tuple[str, str]]:
+    rows = await connection.execute(
+        text(
+            "SELECT conname, confdeltype::text, pg_get_constraintdef(oid) "
+            "FROM pg_constraint WHERE conrelid = to_regclass(:table) AND contype::text = :kind"
+        ),
+        {"table": table, "kind": kind},
+    )
+    return {row[0]: (row[1], row[2]) for row in rows}
+
+
 async def test_up_down_up_and_existing_uploads_read_upload(fresh_database_url: str) -> None:  # noqa: F811
     url = fresh_database_url
     _alembic(url, "upgrade", "072")
@@ -112,6 +122,9 @@ async def test_up_down_up_and_existing_uploads_read_upload(fresh_database_url: s
         _alembic(url, "upgrade", "073")
         async with engine.begin() as connection:
             assert await _exists(connection, "studio_final_cuts")
+            assert await _exists(connection, "studio_final_cut_requests")
+            assert not await _column(connection, "studio_final_cuts", "idempotency_key")
+            assert not await _column(connection, "studio_final_cuts", "request_hash")
             origin = await connection.scalar(
                 text("SELECT origin FROM user_images WHERE id = :asset"), ids
             )
@@ -141,11 +154,49 @@ async def test_up_down_up_and_existing_uploads_read_upload(fresh_database_url: s
         _alembic(url, "upgrade", "073")
         async with engine.connect() as connection:
             assert await _exists(connection, "studio_final_cuts")
+            assert await _exists(connection, "studio_final_cut_requests")
         _alembic(url, "upgrade", "head")
         checked = _run_alembic(url, "check")
         assert checked.returncode == 0, checked.stderr
     finally:
         await engine.dispose()
+
+
+async def test_migration_073_request_table_has_key_and_cascade_constraints(
+    db_engine: AsyncEngine,
+) -> None:
+    async with _rolled_back(db_engine) as connection:
+        assert not await _column(connection, "studio_final_cuts", "idempotency_key")
+        assert not await _column(connection, "studio_final_cuts", "request_hash")
+        foreign_keys = await _constraint_rows(connection, "studio_final_cut_requests", "f")
+        uniques = await _constraint_rows(connection, "studio_final_cut_requests", "u")
+
+        assert uniques["uq_studio_final_cut_requests_user_idempotency"][1].endswith(
+            "UNIQUE (user_id, idempotency_key)"
+        )
+        assert foreign_keys["studio_final_cut_requests_user_id_fkey"][0] == "c"
+        assert foreign_keys["studio_final_cut_requests_final_cut_id_fkey"][0] == "c"
+
+        ids = await _seed_audio(connection)
+        values = _cut(ids)
+        await connection.execute(text(_CUT), values)
+        request_id, key = uuid4(), f"request-{uuid4().hex}"
+        await connection.execute(
+            text(
+                "INSERT INTO studio_final_cut_requests "
+                "(id, user_id, product_id, idempotency_key, request_hash, final_cut_id) "
+                "VALUES (:id, :user, 'synthara', :key, repeat('r', 64), :cut)"
+            ),
+            {"id": request_id, "user": ids["user"], "key": key, "cut": values["cut"]},
+        )
+        await connection.execute(text("DELETE FROM studio_final_cuts WHERE id = :cut"), values)
+        assert (
+            await connection.scalar(
+                text("SELECT count(*) FROM studio_final_cut_requests WHERE id = :id"),
+                {"id": request_id},
+            )
+            == 0
+        )
 
 
 @pytest.mark.parametrize(

@@ -20,6 +20,7 @@ from src.core.enums import (
 )
 from src.db.models.billing import TokenTransaction
 from src.db.models.storage import GenerationJob
+from src.db.models.studio import StudioFinalCutRequest
 from src.studio.errors import (
     FinalCutLimit,
     FinalCutNotReady,
@@ -318,6 +319,118 @@ async def test_final_cut_idempotency(cut_world: CutWorld) -> None:
     assert len(await cut_world.cuts()) == 1
     # A replay publishes nothing: one queued event, one balance change.
     assert len(cut_world.bus.balance_events) == 1
+    async with cut_world.sessions()() as session:
+        records = await session.scalars(
+            select(StudioFinalCutRequest).where(
+                StudioFinalCutRequest.user_id == cut_world.user_id,
+                StudioFinalCutRequest.idempotency_key == "same-key",
+            )
+        )
+        assert [record.final_cut_id for record in records] == [first.row.id]
+
+    async with cut_world.sessions()() as session, session.begin():
+        await session.execute(
+            text(
+                "UPDATE studio_final_cuts SET status = 'failed', "
+                "error_code = 'internal_error', completed_at = now() WHERE id = :id"
+            ),
+            {"id": first.row.id},
+        )
+    await cut_world.delete_cut(first.row.id)
+
+    async with cut_world.sessions()() as session:
+        assert (
+            await session.scalar(
+                select(StudioFinalCutRequest.id).where(
+                    StudioFinalCutRequest.user_id == cut_world.user_id,
+                    StudioFinalCutRequest.idempotency_key == "same-key",
+                )
+            )
+            is None
+        )
+
+
+async def test_a_deduplicated_key_replays_its_cut_after_a_repick(cut_world: CutWorld) -> None:
+    await cut_world.ready()
+    first = await cut_world.request(key="key-a")
+    charged = await cut_world.balance()
+
+    deduplicated = await cut_world.request(key="key-b")
+    assert not deduplicated.created
+    assert deduplicated.row.id == first.row.id
+    await cut_world.add_take(cut_world.shot_ids[0])
+
+    replay = await cut_world.request(key="key-b")
+
+    assert not replay.created
+    assert replay.row.id == first.row.id
+    assert await cut_world.balance() == charged
+    assert len(await cut_world.cuts()) == 1
+
+
+async def test_a_deduplicated_key_conflicts_on_another_body(cut_world: CutWorld) -> None:
+    await cut_world.ready()
+    first = await cut_world.request(key="key-a")
+    charged = await cut_world.balance()
+    deduplicated = await cut_world.request(key="key-b")
+    assert deduplicated.row.id == first.row.id
+
+    with pytest.raises(IdempotencyConflict):
+        await cut_world.request(key="key-b", resolution=VideoResolution.RES_480P)
+
+    assert await cut_world.balance() == charged
+    assert len(await cut_world.cuts()) == 1
+
+
+async def test_concurrent_requests_with_one_new_key_record_it_once(
+    cut_world: CutWorld, db_engine: AsyncEngine
+) -> None:
+    await cut_world.ready()
+    original = await cut_world.request(key="original-key")
+    charged = await cut_world.balance()
+    pids: asyncio.Queue[int] = asyncio.Queue()
+
+    async def competing_request() -> FinalCutWrite:
+        async with cut_world.sessions()() as session:
+            await pids.put(await backend_pid(session))
+            service = cut_world.service(session)
+            write = await service.request(
+                cut_world.storyboard_id,
+                FinalCutCreate(expected_tokens=1),
+                idempotency_key="concurrent-key",
+                user_id=cut_world.user_id,
+                product_id=PRODUCT,
+            )
+            await session.commit()
+            await service.publish(write)
+            return write
+
+    async with cut_world.sessions()() as session:
+        service = cut_world.service(session)
+        winner = await service.request(
+            cut_world.storyboard_id,
+            FinalCutCreate(expected_tokens=1),
+            idempotency_key="concurrent-key",
+            user_id=cut_world.user_id,
+            product_id=PRODUCT,
+        )
+        competing = asyncio.create_task(competing_request())
+        await wait_until_blocked(db_engine, await pids.get())
+        await session.commit()
+        await service.publish(winner)
+    loser = await competing
+
+    assert not winner.created and not loser.created
+    assert winner.row.id == loser.row.id == original.row.id
+    assert await cut_world.balance() == charged
+    async with cut_world.sessions()() as session:
+        records = await session.scalars(
+            select(StudioFinalCutRequest).where(
+                StudioFinalCutRequest.user_id == cut_world.user_id,
+                StudioFinalCutRequest.idempotency_key == "concurrent-key",
+            )
+        )
+        assert [record.final_cut_id for record in records] == [original.row.id]
 
 
 # -- caps ------------------------------------------------------------------------------------------

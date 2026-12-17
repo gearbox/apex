@@ -2517,8 +2517,9 @@ refunded.
   `200` and charges nothing; `expected_tokens` is ignored. The quote names it in `existing_cut_id`
   with `price_tokens: 0`. A failed or deleted cut is never returned this way.
 - **Idempotency:** `Idempotency-Key` is required (1–128 characters; `400
-  idempotency_key_required`). The same key with the same storyboard and body returns the same cut
-  (`200`); with anything else it is `409 idempotency_conflict`.
+  idempotency_key_required`). Every accepted request records its key and request hash against the cut
+  it first answered with, including a request answered by de-duplication. The same key and hash
+  always replay that cut (`200`); a different hash is `409 idempotency_conflict`.
 
 ### A cut's life
 
@@ -2559,7 +2560,8 @@ never expires and deleting it is `409 asset_held` with holder kind `studio.final
 
 - `DELETE /final-cuts/{id}` removes a completed or failed cut and releases its pin. **The video
   stays in the library** and follows normal retention from then on. A queued or running cut is `409
-  final_cut_in_progress`.
+  final_cut_in_progress`. Deleting a cut also forgets its idempotency keys, so a later retry can be
+  accepted as a new request.
 - Deleting an audio version or a track with a queued or running cut is `409
   final_cut_in_progress`. Otherwise its cuts are deleted with it and their videos are unpinned.
 

@@ -32,8 +32,11 @@ from src.api.services.studio_takes.views import take_view
 from src.core.enums import StudioFinalCutProblemCode, StudioFinalCutStatus, VideoResolution
 from src.core.uid import new_id
 from src.db.integrity import violated_constraint
-from src.db.models.studio import FINAL_CUT_USER_IDEMPOTENCY
-from src.db.repositories.studio_final_cuts import StudioFinalCutRepository
+from src.db.models.studio import FINAL_CUT_REQUEST_USER_IDEMPOTENCY
+from src.db.repositories.studio_final_cuts import (
+    StudioFinalCutRepository,
+    StudioFinalCutRequestRepository,
+)
 from src.db.repositories.studio_storyboard import StudioStoryboardRepository
 from src.db.repositories.studio_takes import StudioShotPickRepository, StudioTakeRepository
 from src.db.repositories.studio_track_audio import StudioTrackAudioRepository
@@ -68,6 +71,7 @@ from src.studio.storyboard import decode_stored_storyboard
 from src.studio.takes import iter_shots
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
     from uuid import UUID
 
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -149,6 +153,7 @@ class StudioFinalCutService:
         self._settings = settings
         self._events = events
         self._cuts = StudioFinalCutRepository(session)
+        self._requests = StudioFinalCutRequestRepository(session)
         self._boards = StudioStoryboardRepository(session)
         self._audio = StudioTrackAudioRepository(session)
         self._takes = StudioTakeRepository(session)
@@ -351,7 +356,20 @@ class StudioFinalCutService:
             board.audio_id, digest, user_id=user_id, product_id=product_id
         )
         if existing is not None:
-            return FinalCutWrite(row=existing, created=False)
+
+            async def record_reuse() -> FinalCutWrite:
+                await self._requests.record(
+                    user_id=user_id,
+                    product_id=product_id,
+                    idempotency_key=key,
+                    request_hash=request_hash,
+                    final_cut_id=existing.id,
+                )
+                return FinalCutWrite(row=existing, created=False)
+
+            return await self._record_or_replay(
+                key, request_hash, user_id, product_id, record_reuse
+            )
 
         await self._cuts.lock_owner_quota(user_id)
         in_flight = await self._cuts.count_in_flight_for_owner(
@@ -372,72 +390,101 @@ class StudioFinalCutService:
 
         cut_id = new_id()
         balance_event: BalanceEvent | None = None
-        try:
-            async with self._session.begin_nested():
-                row = await self._cuts.insert(
-                    cut_id=cut_id,
-                    user_id=user_id,
-                    product_id=product_id,
-                    audio_version_id=board.audio_id,
-                    storyboard_id=board.storyboard_id,
-                    resolution=resolution.value,
-                    width=width,
-                    height=height,
-                    fps=FINAL_CUT_FPS,
-                    duration_ms=board.duration_ms,
-                    encoder_version=FINAL_CUT_ENCODER_VERSION,
-                    audio_upload_id=audio_upload_id,
-                    plan=plan_to_json(picks.plan),
-                    plan_hash=digest,
-                    price_tokens=price,
-                    idempotency_key=key,
-                    request_hash=request_hash,
+
+        async def create_cut() -> FinalCutWrite:
+            nonlocal balance_event
+            row = await self._cuts.insert(
+                cut_id=cut_id,
+                user_id=user_id,
+                product_id=product_id,
+                audio_version_id=board.audio_id,
+                storyboard_id=board.storyboard_id,
+                resolution=resolution.value,
+                width=width,
+                height=height,
+                fps=FINAL_CUT_FPS,
+                duration_ms=board.duration_ms,
+                encoder_version=FINAL_CUT_ENCODER_VERSION,
+                audio_upload_id=audio_upload_id,
+                plan=plan_to_json(picks.plan),
+                plan_hash=digest,
+                price_tokens=price,
+            )
+            await self._requests.record(
+                user_id=user_id,
+                product_id=product_id,
+                idempotency_key=key,
+                request_hash=request_hash,
+                final_cut_id=cut_id,
+            )
+            if price > 0:
+                account = await self._billing.resolve_account_for_user(
+                    user_id, session=self._session
                 )
-                if price > 0:
-                    account = await self._billing.resolve_account_for_user(
-                        user_id, session=self._session
-                    )
-                    reserved = await self._billing.check_and_reserve(
-                        account.id,
-                        price,
-                        cut_id,
-                        metadata={"studio_final_cut_id": str(cut_id)},
-                        session=self._session,
-                        product_id=product_id,
-                        user_id=user_id,
-                        description="Studio music video",
-                    )
-                    row = await self._cuts.set_billing_account(cut_id, account.id)
-                    balance_event = reserved.event
-        except IntegrityError as exc:
-            # The same key on another audio version's request, which holds other locks.
-            if violated_constraint(exc, frozenset({FINAL_CUT_USER_IDEMPOTENCY})) is None:
-                raise
-            replay = await self._replay(key, request_hash, user_id, product_id)
-            if replay is None:
-                raise
-            return replay
+                reserved = await self._billing.check_and_reserve(
+                    account.id,
+                    price,
+                    cut_id,
+                    metadata={"studio_final_cut_id": str(cut_id)},
+                    session=self._session,
+                    product_id=product_id,
+                    user_id=user_id,
+                    description="Studio music video",
+                )
+                row = await self._cuts.set_billing_account(cut_id, account.id)
+                balance_event = reserved.event
+            return FinalCutWrite(row=row, created=True, balance_event=balance_event)
+
+        write = await self._record_or_replay(key, request_hash, user_id, product_id, create_cut)
+        if not write.created:
+            return write
         logger.info(
             "studio.final_cut.queued",
-            final_cut_id=str(cut_id),
+            final_cut_id=str(write.row.id),
             audio_id=str(board.audio_id),
             shots=len(picks.plan),
             resolution=resolution.value,
             price_tokens=price,
         )
-        return FinalCutWrite(row=row, created=True, balance_event=balance_event)
+        return write
+
+    async def _record_or_replay(
+        self,
+        key: str,
+        request_hash: str,
+        user_id: UUID,
+        product_id: str,
+        operation: Callable[[], Awaitable[FinalCutWrite]],
+    ) -> FinalCutWrite:
+        """Run the accepted request in one savepoint; replay a concurrent winner on key conflict.
+
+        ``operation`` records the key after it has a cut id. For a new cut the same savepoint also
+        contains the cut insert and reservation; a de-duplicated request only records its key.
+        """
+        try:
+            async with self._session.begin_nested():
+                write = await operation()
+        except IntegrityError as exc:
+            if violated_constraint(exc, frozenset({FINAL_CUT_REQUEST_USER_IDEMPOTENCY})) is None:
+                raise
+            replay = await self._replay(key, request_hash, user_id, product_id)
+            if replay is None:
+                raise
+            return replay
+        return write
 
     async def _replay(
         self, key: str, request_hash: str, user_id: UUID, product_id: str
     ) -> FinalCutWrite | None:
-        existing = await self._cuts.find_by_idempotency_key(
+        existing = await self._requests.find(
             user_id=user_id, product_id=product_id, idempotency_key=key
         )
         if existing is None:
             return None
-        if existing.request_hash != request_hash:
+        existing_hash, cut = existing
+        if existing_hash != request_hash:
             raise IdempotencyConflict
-        return FinalCutWrite(row=existing, created=False)
+        return FinalCutWrite(row=cut, created=False)
 
     async def publish(self, write: FinalCutWrite) -> None:
         """Publish what ``write`` changed. Call strictly after the transaction committed."""

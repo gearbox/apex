@@ -10,6 +10,8 @@ import asyncio
 import io
 import json
 import subprocess
+import time
+from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -32,21 +34,23 @@ from src.studio.final_cut import frame_at
 from src.studio.services.storyboard import StoryboardService
 from src.studio.services.track import TrackService
 from src.studio.services.track_audio import AudioSource
+from tests.audio_support import require_ffmpeg
 from tests.library_holds_support import make_holds
 from tests.studio_final_cut_support import (
     PRODUCT,
     CutWorld,
     FakeEncoder,
+    MemoryStorage,
     ffmpeg,
     make_tiny_mp4,
 )
 from tests.track_audio_support import attach_body, audio_service
 
 if TYPE_CHECKING:
-    from pathlib import Path
     from uuid import UUID
 
 pytestmark = pytest.mark.asyncio
+_HAS_PROC_CHILDREN = Path("/proc/self/task").exists()
 
 
 @pytest.fixture(scope="module")
@@ -93,6 +97,11 @@ def _statuses(world: CutWorld) -> list[str]:
         for _, kind, payload in world.bus.events
         if kind.value == "studio.final_cut.updated"
     ]
+
+
+def _configure(world: CutWorld, **settings: object) -> None:
+    """Change settings for the worker under test; ``model_copy`` deliberately skips bounds."""
+    world.takes.settings = world.takes.settings.model_copy(update=settings)
 
 
 async def _queued(world: CutWorld) -> UUID:
@@ -288,6 +297,174 @@ async def test_failed_cut_refunds_exactly_once(
     assert [event.delta for event in cut_world.bus.balance_events] == [-1, 1]
     assert await cut_world.studio_videos() == []
     assert "nobody may log" not in repr(logs)
+
+
+async def test_slow_downloads_fail_the_cut_at_its_deadline(
+    cut_world: CutWorld, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    await cut_world.ready()
+    before = await cut_world.balance()
+    cut_id = (await cut_world.request()).row.id
+    _configure(cut_world, studio_final_cut_deadline_seconds=1)
+
+    class SlowStorage(MemoryStorage):
+        async def download(self, storage_key: str) -> bytes:
+            await asyncio.sleep(0.6)
+            return await super().download(storage_key)
+
+    slow_storage = SlowStorage()
+    slow_storage.objects.update(cut_world.storage.objects)
+    cut_world.storage = slow_storage
+    monkeypatch.setattr(
+        "src.api.services.studio_final_cuts.assembler.tempfile.tempdir", str(tmp_path)
+    )
+    started = time.monotonic()
+
+    await cut_world.assembler(FakeEncoder()).run_once()
+
+    elapsed = time.monotonic() - started
+    row = await cut_world.row(cut_id)
+    assert elapsed < 1.5
+    assert (row.status, row.error_code) == ("failed", "assembly_timeout")
+    assert await cut_world.balance() == before
+    assert await _ledger(cut_world, cut_id) == [("debit", -1), ("refund", 1)]
+    assert slow_storage.uploaded == []
+    assert await cut_world.studio_videos() == []
+    leftovers = await asyncio.to_thread(lambda: list(tmp_path.glob("apex-final-cut-*")))
+    assert leftovers == []
+
+
+async def test_an_exhausted_deadline_starts_no_further_step(cut_world: CutWorld) -> None:
+    await cut_world.ready()
+    cut_id = (await cut_world.request()).row.id
+    _configure(cut_world, studio_final_cut_deadline_seconds=1)
+
+    class SlowSegmentEncoder(FakeEncoder):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls: list[tuple[str, float, float]] = []
+
+        async def probe_duration_ms(self, src: Path, *, timeout_seconds: float) -> int | None:  # noqa: ARG002
+            self.calls.append(("probe", asyncio.get_running_loop().time(), timeout_seconds))
+            return 1_000
+
+        async def segment(
+            self,
+            src: Path,  # noqa: ARG002
+            dst: Path,  # noqa: ARG002
+            *,
+            frames: int,  # noqa: ARG002
+            width: int,  # noqa: ARG002
+            height: int,  # noqa: ARG002
+            maxrate: int,  # noqa: ARG002
+            timeout_seconds: float,
+        ) -> None:
+            self.calls.append(("segment", asyncio.get_running_loop().time(), timeout_seconds))
+            await asyncio.sleep(2)
+
+        async def concat(
+            self,
+            list_file: Path,  # noqa: ARG002
+            audio: Path,  # noqa: ARG002
+            dst: Path,  # noqa: ARG002
+            *,
+            duration_ms: int,  # noqa: ARG002
+            timeout_seconds: float,
+        ) -> None:
+            self.calls.append(("concat", asyncio.get_running_loop().time(), timeout_seconds))
+
+    encoder = SlowSegmentEncoder()
+    assembler = cut_world.assembler(encoder)
+    claimed = await assembler.claim()
+    assert claimed is not None
+    started = asyncio.get_running_loop().time()
+
+    with structlog.testing.capture_logs() as logs:
+        await assembler.assemble(claimed)
+
+    row = await cut_world.row(cut_id)
+    assert (row.status, row.error_code) == ("failed", "assembly_timeout")
+    assert [call[0] for call in encoder.calls] == ["probe", "segment"]
+    for _, called_at, timeout_seconds in encoder.calls:
+        budget_at_call = 1 - (called_at - started)
+        assert timeout_seconds <= budget_at_call + 0.05
+        assert timeout_seconds <= 1
+    (deadline_log,) = [log for log in logs if log["event"] == "studio.final_cut.deadline_exceeded"]
+    assert deadline_log["stage"] == "segment"
+
+
+def _ffmpeg_children() -> set[int]:
+    children: set[int] = set()
+    for path in Path("/proc/self/task").glob("*/children"):
+        for pid_text in path.read_text().split():
+            pid = int(pid_text)
+            try:
+                command = Path(f"/proc/{pid}/comm").read_text().strip()
+            except FileNotFoundError:
+                continue
+            if command == "ffmpeg":
+                children.add(pid)
+    return children
+
+
+async def test_a_timed_out_assembly_kills_its_ffmpeg(
+    cut_world: CutWorld,
+    tiny_mp4: bytes,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if not _HAS_PROC_CHILDREN:
+        pytest.skip("/proc process children are available on Linux CI")
+    require_ffmpeg()
+    await cut_world.ready(clips=dict.fromkeys(range(4), tiny_mp4))
+    cut_id = (await cut_world.request()).row.id
+    _configure(cut_world, studio_final_cut_deadline_seconds=1)
+
+    def slow_lavfi_segment(
+        src: Path,  # noqa: ARG001
+        dst: Path,  # noqa: ARG001
+        *,
+        frames: int,
+        width: int,
+        height: int,
+        maxrate: int,  # noqa: ARG001
+        threads: int,  # noqa: ARG001
+    ) -> list[str]:
+        return [
+            "ffmpeg",
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-re",
+            "-f",
+            "lavfi",
+            "-i",
+            f"testsrc=size={width}x{height}:rate=30:duration=30",
+            "-frames:v",
+            str(frames),
+            "-f",
+            "null",
+            "-",
+        ]
+
+    monkeypatch.setattr(
+        "src.api.services.studio_final_cuts.encoder.segment_args", slow_lavfi_segment
+    )
+    assembler = cut_world.assembler()
+    claimed = await assembler.claim()
+    assert claimed is not None
+    children_before = _ffmpeg_children()
+    started = time.monotonic()
+
+    await assembler.assemble(claimed)
+
+    elapsed = time.monotonic() - started
+    row = await cut_world.row(cut_id)
+    assert elapsed < 2
+    assert (row.status, row.error_code) == ("failed", "assembly_timeout")
+    assert _ffmpeg_children() <= children_before
+    assert cut_world.storage.uploaded == []
+    assert await cut_world.studio_videos() == []
 
 
 async def test_a_missing_input_fails_and_refunds(cut_world: CutWorld) -> None:

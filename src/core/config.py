@@ -1240,14 +1240,26 @@ class Settings(BaseSettings):
         default=1200,
         ge=60,
         le=7200,
-        description="Seconds the ffmpeg work of one final cut may take in total.",
+        description=(
+            "Seconds one final cut may spend reading inputs, downloading and encoding before it "
+            "is stored."
+        ),
+    )
+    studio_final_cut_store_seconds: int = Field(
+        default=300,
+        ge=30,
+        le=1800,
+        description=(
+            "Time storing a finished cut may take after the deadline (ingest + upload); not a "
+            "timeout: the lease must cover it."
+        ),
     )
     studio_final_cut_lease_seconds: int = Field(
         default=1500,
         ge=1,
         description=(
-            "How long a claimed final cut is its worker's alone. At least "
-            "STUDIO_FINAL_CUT_DEADLINE_SECONDS + 120; a dead worker's cut is requeued after it."
+            "How long a claimed final cut is its worker's alone. At least the assembly deadline "
+            "plus the store budget; a dead worker's cut is requeued after it."
         ),
     )
     studio_final_cut_ffmpeg_threads: int = Field(
@@ -2977,11 +2989,13 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_studio_final_cut_lease(self) -> "Settings":
-        """The lease outlives the deadline, or a slow cut is requeued while it still runs."""
-        if self.studio_final_cut_lease_seconds < self.studio_final_cut_deadline_seconds + 120:
+        """The lease covers the assembly deadline and the uncancelled store budget."""
+        if self.studio_final_cut_lease_seconds < (
+            self.studio_final_cut_deadline_seconds + self.studio_final_cut_store_seconds
+        ):
             raise ValueError(
                 "studio_final_cut_lease_seconds must be at least "
-                "studio_final_cut_deadline_seconds + 120"
+                "studio_final_cut_deadline_seconds + studio_final_cut_store_seconds"
             )
         return self
 

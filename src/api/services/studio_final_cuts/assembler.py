@@ -75,7 +75,6 @@ logger = structlog.get_logger(__name__)
 
 MAX_ATTEMPTS: Final = 2
 """Claims after which an expired lease fails the cut instead of queueing it again."""
-_MIN_CALL_SECONDS: Final = 1.0
 _STDERR_LOG_CHARS: Final = 1_000
 _NAME_SUFFIX: Final = " (music video).mp4"
 _NAME_MAX_CHARS: Final = 255
@@ -87,6 +86,25 @@ class _AssemblyFailed(Exception):
     def __init__(self, code: StudioFinalCutErrorCode) -> None:
         super().__init__(code.value)
         self.code = code
+
+
+@dataclass(frozen=True, slots=True)
+class _Deadline:
+    """One assembly deadline on the event loop's clock."""
+
+    at: float
+    """On the running loop's clock (``loop.time()``), as used by ``asyncio.timeout_at``."""
+
+    @classmethod
+    def after(cls, seconds: float) -> _Deadline:
+        return cls(asyncio.get_running_loop().time() + seconds)
+
+    def remaining(self) -> float:
+        """Seconds left for the next ffmpeg step; never grants time after the deadline."""
+        left = self.at - asyncio.get_running_loop().time()
+        if left <= 0:
+            raise _AssemblyFailed(StudioFinalCutErrorCode.ASSEMBLY_TIMEOUT)
+        return left
 
 
 @dataclass(frozen=True, slots=True)
@@ -206,6 +224,8 @@ class FinalCutAssembler:
             await self._assemble(cut, lease_token)
         except _AssemblyFailed as exc:
             await self._fail(cut, lease_token, exc.code)
+        except TimeoutError:
+            await self._fail(cut, lease_token, StudioFinalCutErrorCode.ASSEMBLY_TIMEOUT)
         except MediaToolTimeoutError:
             await self._fail(cut, lease_token, StudioFinalCutErrorCode.ASSEMBLY_TIMEOUT)
         except MediaToolExitError as exc:
@@ -233,9 +253,43 @@ class FinalCutAssembler:
             await self._fail(cut, lease_token, StudioFinalCutErrorCode.INTERNAL_ERROR)
 
     async def _assemble(self, cut: StudioFinalCut, lease_token: UUID) -> None:
-        inputs = await self._inputs(cut)
-        with tempfile.TemporaryDirectory(prefix="apex-final-cut-") as workdir:
-            encoded = await self._encode(cut, inputs, Path(workdir))
+        loop = asyncio.get_running_loop()
+        deadline = _Deadline.after(self._settings.studio_final_cut_deadline_seconds)
+        started = loop.time()
+        stage = "inputs"
+
+        def set_stage(value: str) -> None:
+            nonlocal stage
+            stage = value
+
+        try:
+            with tempfile.TemporaryDirectory(
+                prefix="apex-final-cut-", ignore_cleanup_errors=True
+            ) as workdir:
+                async with asyncio.timeout_at(deadline.at):
+                    inputs = await self._inputs(cut)
+                    encoded = await self._encode(cut, inputs, Path(workdir), deadline, set_stage)
+            stage = "store_start"
+            deadline.remaining()
+        except (TimeoutError, MediaToolTimeoutError):
+            logger.warning(
+                "studio.final_cut.deadline_exceeded",
+                final_cut_id=str(cut.id),
+                stage=stage,
+                elapsed_ms=int((loop.time() - started) * 1000),
+            )
+            raise
+        except _AssemblyFailed as exc:
+            if exc.code is StudioFinalCutErrorCode.ASSEMBLY_TIMEOUT:
+                logger.warning(
+                    "studio.final_cut.deadline_exceeded",
+                    final_cut_id=str(cut.id),
+                    stage=stage,
+                    elapsed_ms=int((loop.time() - started) * 1000),
+                )
+            raise
+        # Storage ingest is not cancelled: its cleanup only knows about objects already recorded
+        # after upload, so cancellation mid-upload could orphan an object. The lease covers it.
         await self._store(cut, lease_token, inputs.filename, encoded)
 
     async def _inputs(self, cut: StudioFinalCut) -> _Inputs:
@@ -280,24 +334,31 @@ class FinalCutAssembler:
             raise _AssemblyFailed(StudioFinalCutErrorCode.INPUT_MISSING) from None
         await asyncio.to_thread(destination.write_bytes, data)
 
-    async def _encode(self, cut: StudioFinalCut, inputs: _Inputs, workdir: Path) -> _Encoded:
+    async def _encode(
+        self,
+        cut: StudioFinalCut,
+        inputs: _Inputs,
+        workdir: Path,
+        deadline: _Deadline,
+        set_stage: Callable[[str], None],
+    ) -> _Encoded:
         """One segment per shot, then the concat with the song. Every step shares one deadline."""
-        deadline = time.monotonic() + self._settings.studio_final_cut_deadline_seconds
-
-        def remaining() -> float:
-            return max(deadline - time.monotonic(), _MIN_CALL_SECONDS)
-
         segments: tuple[Segment, ...] = plan_segments(plan_from_json(cut.plan), cut.duration_ms)
         maxrate = FINAL_CUT_MAXRATE_BPS[VideoResolution(cut.resolution)]
         song = workdir / "song"
+        set_stage("download")
         await self._download(inputs.song_key, song)
         started = time.monotonic()
         names: list[str] = []
         padded: int | None = 0
         for index, (segment, key) in enumerate(zip(segments, inputs.take_keys, strict=True)):
             source = workdir / f"take{index:05d}"
+            set_stage("download")
             await self._download(key, source)
-            clip_ms = await self._encoder.probe_duration_ms(source, timeout_seconds=remaining())
+            set_stage("segment")
+            clip_ms = await self._encoder.probe_duration_ms(
+                source, timeout_seconds=deadline.remaining()
+            )
             if clip_ms is None:
                 padded = None
             elif padded is not None:
@@ -310,14 +371,19 @@ class FinalCutAssembler:
                 width=cut.width,
                 height=cut.height,
                 maxrate=maxrate,
-                timeout_seconds=remaining(),
+                timeout_seconds=deadline.remaining(),
             )
             await asyncio.to_thread(source.unlink)
+        set_stage("concat")
         list_file = workdir / "segments.txt"
         await asyncio.to_thread(list_file.write_text, concat_list(names), "ascii")
         output = workdir / "cut.mp4"
         await self._encoder.concat(
-            list_file, song, output, duration_ms=cut.duration_ms, timeout_seconds=remaining()
+            list_file,
+            song,
+            output,
+            duration_ms=cut.duration_ms,
+            timeout_seconds=deadline.remaining(),
         )
         encode_ms = int((time.monotonic() - started) * 1000)
         data = await asyncio.to_thread(output.read_bytes)

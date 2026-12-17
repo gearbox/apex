@@ -110,7 +110,7 @@ __all__ = [
     "CAST_PERFORMER_FK",
     "FINAL_CUT_HOLDER_KIND",
     "FINAL_CUT_HOLD_FK",
-    "FINAL_CUT_USER_IDEMPOTENCY",
+    "FINAL_CUT_REQUEST_USER_IDEMPOTENCY",
     "PROJECT_ARTWORK_HOLDER_KIND",
     "PROJECT_ARTWORK_HOLD_FK",
     "RUN_ONE_ACTIVE_PER_TRACK",
@@ -138,6 +138,7 @@ __all__ = [
     "StudioAudioTimeline",
     "StudioDocumentVersion",
     "StudioFinalCut",
+    "StudioFinalCutRequest",
     "StudioProjectProfile",
     "StudioRun",
     "StudioShotPick",
@@ -200,8 +201,8 @@ FINAL_CUT_HOLDER_KIND = "studio.final_cut"
 """``holder_kind`` of the library hold behind a completed final cut (``holder_id`` = the cut)."""
 FINAL_CUT_HOLD_FK = "fk_studio_final_cuts_hold"
 """The cut → hold foreign key (``NO ACTION``): the hold cannot be deleted under its cut."""
-FINAL_CUT_USER_IDEMPOTENCY = "uq_studio_final_cuts_user_idempotency"
-"""``UNIQUE (user_id, idempotency_key)``: a replayed final-cut request is the same cut."""
+FINAL_CUT_REQUEST_USER_IDEMPOTENCY = "uq_studio_final_cut_requests_user_idempotency"
+"""``UNIQUE (user_id, idempotency_key)``: a replayed final-cut request is the same request."""
 
 
 def _in_list(column: str, members: type[StrEnum]) -> str:
@@ -956,6 +957,37 @@ class StudioTakeRequest(Base):
 
     __table_args__ = (
         UniqueConstraint("user_id", "idempotency_key", name=TAKE_REQUEST_USER_IDEMPOTENCY),
+    )
+
+
+class StudioFinalCutRequest(Base):
+    """One accepted final-cut request and the cut it answered with.
+
+    Keys cascade with their cut so a retry after cut deletion can create a new cut.
+    """
+
+    __tablename__ = "studio_final_cut_requests"
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=new_id)
+    user_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    product_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    final_cut_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("studio_final_cuts.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    created_at: Mapped[datetime] = _created_at()
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "idempotency_key", name=FINAL_CUT_REQUEST_USER_IDEMPOTENCY),
     )
 
 
@@ -1737,8 +1769,6 @@ class StudioFinalCut(Base):
 
     price_tokens: Mapped[int] = mapped_column(Integer, nullable=False)
     billing_account_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
-    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
-    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
 
     attempts: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default=text("0"))
     lease_token: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
@@ -1773,7 +1803,6 @@ class StudioFinalCut(Base):
             name="fk_studio_final_cuts_audio_owner",
             ondelete="CASCADE",
         ),
-        UniqueConstraint("user_id", "idempotency_key", name=FINAL_CUT_USER_IDEMPOTENCY),
         CheckConstraint(
             _in_list("status", StudioFinalCutStatus), name="ck_studio_final_cuts_status"
         ),

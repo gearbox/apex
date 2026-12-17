@@ -21,7 +21,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from src.core.enums import StudioFinalCutErrorCode, StudioFinalCutStatus
 from src.core.uid import new_id
 from src.db.models.storage import UserImage
-from src.db.models.studio import StudioFinalCut, StudioTrackAudio
+from src.db.models.studio import StudioFinalCut, StudioFinalCutRequest, StudioTrackAudio
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -33,6 +33,7 @@ __all__ = [
     "FINAL_CUT_QUOTA_LOCK_NAMESPACE",
     "ExpiredCuts",
     "StudioFinalCutRepository",
+    "StudioFinalCutRequestRepository",
 ]
 
 FINAL_CUT_QUOTA_LOCK_NAMESPACE: Final = 0x57_0F_C7
@@ -92,14 +93,12 @@ class StudioFinalCutRepository:
         plan: list[dict[str, Any]],
         plan_hash: str,
         price_tokens: int,
-        idempotency_key: str,
-        request_hash: str,
     ) -> StudioFinalCut:
         """Insert a queued cut.
 
         Raises:
-            sqlalchemy.exc.IntegrityError: The idempotency key was already used, or the audio
-                version or storyboard is gone; call inside ``session.begin_nested()``.
+            sqlalchemy.exc.IntegrityError: The audio version or storyboard is gone; call inside
+                ``session.begin_nested()``.
         """
         result = await self._session.execute(
             pg_insert(StudioFinalCut)
@@ -120,8 +119,6 @@ class StudioFinalCutRepository:
                 plan=plan,
                 plan_hash=plan_hash,
                 price_tokens=price_tokens,
-                idempotency_key=idempotency_key,
-                request_hash=request_hash,
             )
             .returning(StudioFinalCut),
             execution_options=_FRESH,
@@ -153,20 +150,6 @@ class StudioFinalCutRepository:
             select(StudioFinalCut)
             .where(*self._owned(cut_id, user_id, product_id))
             .with_for_update()
-            .execution_options(**_FRESH)
-        )
-        return result.scalar_one_or_none()
-
-    async def find_by_idempotency_key(
-        self, *, user_id: UUID, product_id: str, idempotency_key: str
-    ) -> StudioFinalCut | None:
-        result = await self._session.execute(
-            select(StudioFinalCut)
-            .where(
-                StudioFinalCut.user_id == user_id,
-                StudioFinalCut.product_id == product_id,
-                StudioFinalCut.idempotency_key == idempotency_key,
-            )
             .execution_options(**_FRESH)
         )
         return result.scalar_one_or_none()
@@ -474,3 +457,50 @@ class StudioFinalCutRepository:
             execution_options=_FRESH,
         )
         return result.scalar_one_or_none()
+
+
+class StudioFinalCutRequestRepository:
+    """Record and replay request keys independently of the cut's current plan."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def record(
+        self,
+        *,
+        user_id: UUID,
+        product_id: str,
+        idempotency_key: str,
+        request_hash: str,
+        final_cut_id: UUID,
+    ) -> None:
+        """Reserve one accepted key for the cut; call inside a savepoint."""
+        await self._session.execute(
+            pg_insert(StudioFinalCutRequest).values(
+                id=new_id(),
+                user_id=user_id,
+                product_id=product_id,
+                idempotency_key=idempotency_key,
+                request_hash=request_hash,
+                final_cut_id=final_cut_id,
+            )
+        )
+
+    async def find(
+        self, *, user_id: UUID, product_id: str, idempotency_key: str
+    ) -> tuple[str, StudioFinalCut] | None:
+        """Look up a key and its fresh cut row in one query."""
+        result = await self._session.execute(
+            select(StudioFinalCutRequest.request_hash, StudioFinalCut)
+            .join(StudioFinalCut, StudioFinalCut.id == StudioFinalCutRequest.final_cut_id)
+            .where(
+                StudioFinalCutRequest.user_id == user_id,
+                StudioFinalCutRequest.product_id == product_id,
+                StudioFinalCutRequest.idempotency_key == idempotency_key,
+                StudioFinalCut.user_id == user_id,
+                StudioFinalCut.product_id == product_id,
+            )
+            .execution_options(**_FRESH)
+        )
+        row = result.one_or_none()
+        return None if row is None else (row[0], row[1])

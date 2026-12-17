@@ -9,6 +9,8 @@ Revises: 072
 * ``studio_final_cuts``: one row per cut, a queue row until the worker assembles it. It snapshots the
   plan it was paid for (which take output covers which span), and pins the finished video through the
   library's hold.
+* ``studio_final_cut_requests``: request-level idempotency records, including keys answered by
+  de-duplication. Deleting a cut cascades to its keys.
 
 The check lists are literals on purpose: this migration does not move when the enums do.
 """
@@ -75,8 +77,6 @@ def upgrade() -> None:
         sa.Column("plan_hash", sa.String(64), nullable=False),
         sa.Column("price_tokens", sa.Integer(), nullable=False),
         sa.Column("billing_account_id", _UUID, nullable=True),
-        sa.Column("idempotency_key", sa.String(128), nullable=False),
-        sa.Column("request_hash", sa.String(64), nullable=False),
         sa.Column("attempts", sa.SmallInteger(), server_default=sa.text("0"), nullable=False),
         sa.Column("lease_token", _UUID, nullable=True),
         sa.Column("lease_expires_at", _TS, nullable=True),
@@ -115,9 +115,6 @@ def upgrade() -> None:
             ["library_asset_holds.id"],
             name="fk_studio_final_cuts_hold",
             ondelete="NO ACTION",
-        ),
-        sa.UniqueConstraint(
-            "user_id", "idempotency_key", name="uq_studio_final_cuts_user_idempotency"
         ),
         sa.CheckConstraint(_in_list("status", CUT_STATUSES), name="ck_studio_final_cuts_status"),
         sa.CheckConstraint(
@@ -173,8 +170,37 @@ def upgrade() -> None:
         ["audio_version_id", "plan_hash"],
     )
 
+    op.create_table(
+        "studio_final_cut_requests",
+        sa.Column("id", _UUID, nullable=False),
+        sa.Column("user_id", _UUID, nullable=False),
+        sa.Column("product_id", sa.String(32), nullable=False),
+        sa.Column("idempotency_key", sa.String(128), nullable=False),
+        sa.Column("request_hash", sa.String(64), nullable=False),
+        sa.Column("final_cut_id", _UUID, nullable=False),
+        sa.Column("created_at", _TS, server_default=_NOW, nullable=False),
+        sa.PrimaryKeyConstraint("id"),
+        sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
+        sa.ForeignKeyConstraint(["final_cut_id"], ["studio_final_cuts.id"], ondelete="CASCADE"),
+        sa.UniqueConstraint(
+            "user_id",
+            "idempotency_key",
+            name="uq_studio_final_cut_requests_user_idempotency",
+        ),
+    )
+    op.create_index(
+        "ix_studio_final_cut_requests_user_id", "studio_final_cut_requests", ["user_id"]
+    )
+    op.create_index(
+        "ix_studio_final_cut_requests_product_id", "studio_final_cut_requests", ["product_id"]
+    )
+    op.create_index(
+        "ix_studio_final_cut_requests_final_cut_id", "studio_final_cut_requests", ["final_cut_id"]
+    )
+
 
 def downgrade() -> None:
+    op.drop_table("studio_final_cut_requests")
     op.drop_table("studio_final_cuts")
     # Without their rows these holds would pin the videos for ever.
     op.execute("DELETE FROM library_asset_holds WHERE holder_kind = 'studio.final_cut'")

@@ -11,8 +11,10 @@ from pydantic import ValidationError
 from structlog.testing import capture_logs
 
 from src.api.dependencies import common
+from src.api.services.studio_final_cuts.assembler import _AssemblyFailed, _Deadline
 from src.api.services.studio_final_cuts.events import StudioFinalCutEvents
 from src.api.services.studio_final_cuts.request import StudioFinalCutService
+from src.core.enums import StudioFinalCutErrorCode
 from src.workers import studio_final_cut as worker_module
 from src.workers.studio_final_cut import (
     WORKER_NAME,
@@ -173,13 +175,49 @@ async def test_without_a_bus_nothing_is_published() -> None:
 # -- settings --------------------------------------------------------------------------------------
 
 
-def test_the_lease_must_outlive_the_deadline() -> None:
+def test_the_lease_must_cover_the_deadline_and_store_budget() -> None:
     with pytest.raises(ValidationError, match="studio_final_cut_lease_seconds"):
-        hermetic_settings(studio_final_cut_deadline_seconds=600, studio_final_cut_lease_seconds=719)
+        hermetic_settings(
+            studio_final_cut_deadline_seconds=600,
+            studio_final_cut_store_seconds=300,
+            studio_final_cut_lease_seconds=899,
+        )
     enough = hermetic_settings(
-        studio_final_cut_deadline_seconds=600, studio_final_cut_lease_seconds=720
+        studio_final_cut_deadline_seconds=600,
+        studio_final_cut_store_seconds=300,
+        studio_final_cut_lease_seconds=900,
     )
     assert enough.studio_final_cut_max_bytes == 600 * 1024 * 1024
+    defaults = hermetic_settings()
+    assert (
+        defaults.studio_final_cut_deadline_seconds,
+        defaults.studio_final_cut_store_seconds,
+        defaults.studio_final_cut_lease_seconds,
+    ) == (1200, 300, 1500)
+
+
+async def test_assembly_deadline_remaining_decreases_and_never_exceeds_the_budget() -> None:
+    loop = asyncio.get_running_loop()
+    deadline = _Deadline.after(0.5)
+
+    before = loop.time()
+    first = deadline.remaining()
+    assert first <= deadline.at - before
+    await asyncio.sleep(0.02)
+    before_second = loop.time()
+    second = deadline.remaining()
+
+    assert 0 < second < first
+    assert second <= deadline.at - before_second
+
+
+async def test_assembly_deadline_raises_at_or_after_its_time() -> None:
+    deadline = _Deadline(at=asyncio.get_running_loop().time() - 0.01)
+
+    with pytest.raises(_AssemblyFailed) as caught:
+        deadline.remaining()
+
+    assert caught.value.code is StudioFinalCutErrorCode.ASSEMBLY_TIMEOUT
 
 
 # -- wiring ----------------------------------------------------------------------------------------
