@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -59,8 +60,9 @@ from src.api.services.storage.schemas import (
     AUDIO_CLIENT_CONTENT_TYPE_ALIASES,
 )
 from src.api.services.thumbnail import extract_video_thumbnail
-from src.core.enums import MediaKind
+from src.core.enums import MediaKind, UploadOrigin
 from src.core.library_ref import LibraryAssetSource, format_asset_ref
+from src.core.media_limits import AUDIO_MAX_SECONDS
 from src.db.repositories.library_audio import LibraryAudioProfileRepository
 from src.db.repositories.output import OutputRepository
 from src.db.repositories.user_image import UserImageRepository
@@ -140,6 +142,14 @@ class UserContentUnavailableError(UserContentError):
     """Raised when media preparation is out of capacity or failed operationally."""
 
 
+@dataclass(frozen=True, slots=True)
+class StudioVideoIngest:
+    """How a video the studio made is prepared and stored: its own ingest service and budget."""
+
+    ingestor: MediaIngestor
+    max_bytes: int
+
+
 class UserContentService:
     """Service for managing user-uploaded and generated content.
 
@@ -156,6 +166,7 @@ class UserContentService:
         retention_days: int = 7,
         video_max_seconds: int = 300,
         media_ingestor: MediaIngestor,
+        studio_videos: StudioVideoIngest | None = None,
     ) -> None:
         """Initialize user content service.
 
@@ -166,6 +177,8 @@ class UserContentService:
             retention_days: Days to retain content before cleanup.
             video_max_seconds: Preparation-time rejection cap for uploaded
                 video duration.
+            media_ingestor: Prepares what users upload.
+            studio_videos: Needed only by :meth:`store_studio_video`.
         """
         self._storage = storage
         self._session = session
@@ -175,6 +188,7 @@ class UserContentService:
         self._retention_days = retention_days
         self._video_max_seconds = video_max_seconds
         self._media_ingestor = media_ingestor
+        self._studio_videos = studio_videos
 
     # -------------------------------------------------------------------------
     # Upload operations
@@ -192,7 +206,7 @@ class UserContentService:
         """Upload an image, video or audio file, optionally as a captured frame.
 
         Despite the name, this also accepts uploaded videos (``content_type``
-        in ``ALLOWED_VIDEO_CONTENT_TYPES``) — routed to ``_upload_video`` — and
+        in ``ALLOWED_VIDEO_CONTENT_TYPES``) — routed to ``_store_video`` — and
         audio (the stored types and their client aliases) — routed to
         ``_upload_audio``, which probes the actual container (never the client
         MIME) and stores the upload's own audio stream without tags.
@@ -241,10 +255,14 @@ class UserContentService:
             return await self._upload_audio(user_id=user_id, data=data, filename=filename)
 
         if content_type in ALLOWED_VIDEO_CONTENT_TYPES:
-            return await self._upload_video(
+            return await self._store_video(
                 user_id=user_id,
                 data=data,
                 filename=filename,
+                ingestor=self._media_ingestor,
+                max_seconds=self._video_max_seconds,
+                max_bytes=None,
+                origin=UploadOrigin.UPLOAD,
             )
 
         try:
@@ -448,24 +466,54 @@ class UserContentService:
                 retention_days=self._retention_days,
             )
 
-    async def _upload_video(
+    async def store_studio_video(
+        self, *, user_id: UUID, data: bytes, filename: str, origin: UploadOrigin
+    ) -> UploadedImage:
+        """Store a video the studio assembled as a library upload of ``origin``.
+
+        The same ingest as a user's video (container check, remux, metadata strip, perceptual
+        hash, poster and thumbnails), under the studio's own byte budget and the song length cap.
+        The caller owns the transaction, and discards ``storage_keys`` if it does not commit.
+
+        Raises:
+            RuntimeError: The service was built without ``studio_videos``.
+            UserContentValidationError: The file is not an acceptable video.
+            UserContentUnavailableError: Preparation is out of capacity or failed.
+            UserContentStorageError: The object store failed.
+        """
+        if self._studio_videos is None:
+            raise RuntimeError("this service cannot store studio videos")
+        return await self._store_video(
+            user_id=user_id,
+            data=data,
+            filename=filename,
+            ingestor=self._studio_videos.ingestor,
+            max_seconds=AUDIO_MAX_SECONDS,
+            max_bytes=self._studio_videos.max_bytes,
+            origin=origin,
+        )
+
+    async def _store_video(
         self,
         *,
         user_id: UUID,
         data: bytes,
         filename: str,
+        ingestor: MediaIngestor,
+        max_seconds: float,
+        max_bytes: int | None,
+        origin: UploadOrigin,
     ) -> UploadedImage:
-        """Upload a video for later frame extraction.
+        """Prepare a video, store it and its poster derivatives, and write their rows.
 
         The ingestor validates the actual container and remuxes approved
         streams without transcoding. Its metadata is authoritative; malformed
         media is a validation error while the poster-frame derivative remains
-        best-effort.
+        best-effort. If a database step fails, every object stored so far is
+        deleted best-effort.
         """
         try:
-            prepared = await self._media_ingestor.prepare_video(
-                data, max_duration_seconds=self._video_max_seconds
-            )
+            prepared = await ingestor.prepare_video(data, max_duration_seconds=max_seconds)
         except InvalidMediaError as e:
             raise UserContentValidationError(str(e)) from e
         except MediaProcessingError as e:
@@ -477,6 +525,7 @@ class UserContentService:
                 data=prepared.data,
                 content_type=prepared.content_type,
                 storage_type=StorageType.UPLOAD,
+                max_bytes=max_bytes,
             )
         except StorageValidationError as e:
             raise UserContentValidationError(str(e)) from e
@@ -490,96 +539,110 @@ class UserContentService:
         expires_at = now + timedelta(days=self._retention_days)
         video_format = prepared.format
 
-        db_image = await self._image_repo.create(
-            id=result.id,
-            user_id=user_id,
-            storage_key=result.storage_key,
-            original_filename=f"{result.id}.{video_format.value}",
-            display_filename=sanitize_display_filename(filename),
-            content_type=prepared.content_type,
-            size_bytes=len(prepared.data),
-            format=video_format.value,
-            expires_at=expires_at,
-            product_id=self._product_id,
-            width=prepared.width,
-            height=prepared.height,
-            duration_ms=prepared.duration_ms,
-        )
-        await MediaHashLedger(self._session).register_upload(db_image, prepared.hash_set)
-        await self._session.flush()
-
-        logger.info(
-            "user_content.video_uploaded",
-            image_id=str(result.id),
-            user_id=str(user_id),
-            filename=filename,
-            size_bytes=len(prepared.data),
-            duration_ms=prepared.duration_ms,
-        )
-        log_video_profile(
-            origin=VideoProfileOrigin.UPLOAD,
-            asset_ref=format_asset_ref(LibraryAssetSource.UPLOAD, db_image.id),
-            profile=prepared.stream_profile,
-            width=prepared.width,
-            height=prepared.height,
-            duration_ms=prepared.duration_ms,
-        )
-
-        created_derivatives: list[UserImage] = []
-        created_storage_keys = [db_image.storage_key]
-        # Poster frame + sm/md WEBP thumbnails — non-fatal, mirrors the
-        # prepared video bytes are the source for optional poster derivatives.
+        created_storage_keys = [result.storage_key]
         try:
-            poster = await extract_video_thumbnail(prepared.data)
-            if poster is not None:
-                thumbnails = await make_image_thumbnails(poster)
-                for generated in thumbnails:
-                    thumb_result = await self._storage.upload(
-                        user_id=user_id,
-                        data=generated.result.data,
-                        content_type=generated.result.content_type,
-                        storage_type=StorageType.UPLOAD,
-                    )
-                    created_storage_keys.append(thumb_result.storage_key)
-                    async with self._session.begin_nested():
-                        thumb_db = await self._image_repo.create(
-                            id=thumb_result.id,
-                            user_id=user_id,
-                            storage_key=thumb_result.storage_key,
-                            original_filename=f"{thumb_result.id}.{generated.result.format}",
-                            content_type=generated.result.content_type,
-                            size_bytes=len(generated.result.data),
-                            format=generated.result.format,
-                            expires_at=expires_at,
-                            product_id=self._product_id,
-                            is_thumbnail=True,
-                            parent_image_id=db_image.id,
-                            thumbnail_max_edge=generated.spec.max_edge,
-                            width=generated.result.width,
-                            height=generated.result.height,
-                        )
-                    created_derivatives.append(thumb_db)
-            else:
-                logger.warning("user_content.video_poster_skipped", image_id=str(db_image.id))
-        except Exception:
-            logger.warning(
-                "user_content.thumbnail_generation_failed",
-                image_id=str(db_image.id),
+            db_image = await self._image_repo.create(
+                id=result.id,
+                user_id=user_id,
+                storage_key=result.storage_key,
+                original_filename=f"{result.id}.{video_format.value}",
+                display_filename=sanitize_display_filename(filename),
+                content_type=prepared.content_type,
+                size_bytes=len(prepared.data),
+                format=video_format.value,
+                expires_at=expires_at,
+                product_id=self._product_id,
+                width=prepared.width,
+                height=prepared.height,
+                duration_ms=prepared.duration_ms,
+                origin=origin,
+            )
+            await MediaHashLedger(self._session).register_upload(db_image, prepared.hash_set)
+            await self._session.flush()
+
+            # A studio video's name carries the track's title, which is user text: not logged.
+            named = {"filename": filename} if origin is UploadOrigin.UPLOAD else {}
+            logger.info(
+                "user_content.video_uploaded",
+                image_id=str(result.id),
+                user_id=str(user_id),
+                size_bytes=len(prepared.data),
+                duration_ms=prepared.duration_ms,
+                **named,
+            )
+            log_video_profile(
+                origin=(
+                    VideoProfileOrigin.UPLOAD
+                    if origin is UploadOrigin.UPLOAD
+                    else VideoProfileOrigin.STUDIO_FINAL_CUT
+                ),
+                asset_ref=format_asset_ref(LibraryAssetSource.UPLOAD, db_image.id),
+                profile=prepared.stream_profile,
+                width=prepared.width,
+                height=prepared.height,
+                duration_ms=prepared.duration_ms,
             )
 
-        media = build_upload_media(db_image, created_derivatives)
+            created_derivatives: list[UserImage] = []
+            # Poster frame + sm/md WEBP thumbnails — non-fatal, mirrors the
+            # prepared video bytes are the source for optional poster derivatives.
+            try:
+                poster = await extract_video_thumbnail(prepared.data)
+                if poster is not None:
+                    thumbnails = await make_image_thumbnails(poster)
+                    for generated in thumbnails:
+                        thumb_result = await self._storage.upload(
+                            user_id=user_id,
+                            data=generated.result.data,
+                            content_type=generated.result.content_type,
+                            storage_type=StorageType.UPLOAD,
+                        )
+                        created_storage_keys.append(thumb_result.storage_key)
+                        async with self._session.begin_nested():
+                            thumb_db = await self._image_repo.create(
+                                id=thumb_result.id,
+                                user_id=user_id,
+                                storage_key=thumb_result.storage_key,
+                                original_filename=f"{thumb_result.id}.{generated.result.format}",
+                                content_type=generated.result.content_type,
+                                size_bytes=len(generated.result.data),
+                                format=generated.result.format,
+                                expires_at=expires_at,
+                                product_id=self._product_id,
+                                is_thumbnail=True,
+                                parent_image_id=db_image.id,
+                                thumbnail_max_edge=generated.spec.max_edge,
+                                width=generated.result.width,
+                                height=generated.result.height,
+                                origin=origin,
+                            )
+                        created_derivatives.append(thumb_db)
+                else:
+                    logger.warning("user_content.video_poster_skipped", image_id=str(db_image.id))
+            except Exception:
+                logger.warning(
+                    "user_content.thumbnail_generation_failed",
+                    image_id=str(db_image.id),
+                )
 
-        return UploadedImage(
-            id=db_image.id,
-            storage_key=db_image.storage_key,
-            storage_keys=tuple(created_storage_keys),
-            filename=db_image.original_filename,
-            content_type=db_image.content_type,
-            size_bytes=db_image.size_bytes,
-            created_at=db_image.created_at,
-            expires_at=db_image.expires_at,
-            media=media,
-        )
+            media = build_upload_media(db_image, created_derivatives)
+
+            return UploadedImage(
+                id=db_image.id,
+                storage_key=db_image.storage_key,
+                storage_keys=tuple(created_storage_keys),
+                filename=db_image.original_filename,
+                content_type=db_image.content_type,
+                size_bytes=db_image.size_bytes,
+                created_at=db_image.created_at,
+                expires_at=db_image.expires_at,
+                media=media,
+            )
+        except BaseException:
+            # The rows are not committed: nothing may stay behind in the object store.
+            for key in created_storage_keys:
+                await self.discard_object(key)
+            raise
 
     async def _upload_audio(
         self,

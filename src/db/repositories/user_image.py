@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import and_, exists, func, literal, or_, select, tuple_, update
 
+from src.core.enums import UploadOrigin
 from src.db.models.library import LibraryAssetHold
 from src.db.models.storage import UserImage
 from src.db.repositories.base import BaseRepository
@@ -49,6 +50,7 @@ class UserImageRepository(BaseRepository[UserImage]):
         source_upload_id: UUID | None = None,
         source_timestamp_ms: int | None = None,
         duration_ms: int | None = None,
+        origin: UploadOrigin = UploadOrigin.UPLOAD,
     ) -> UserImage:
         """Create a new user upload record.
 
@@ -80,6 +82,7 @@ class UserImageRepository(BaseRepository[UserImage]):
                 was extracted at.
             duration_ms: Video duration (uploaded videos only; display only —
                 extraction math always re-probes the file).
+            origin: Who made the upload; a derivative carries its parent's.
 
         Returns:
             Created UserImage instance.
@@ -104,6 +107,7 @@ class UserImageRepository(BaseRepository[UserImage]):
             source_upload_id=source_upload_id,
             source_timestamp_ms=source_timestamp_ms,
             duration_ms=duration_ms,
+            origin=origin.value,
         )
         self._session.add(upload)
         await self._session.flush()

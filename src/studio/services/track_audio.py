@@ -79,6 +79,7 @@ from src.db.repositories.studio import (
     StudioRunRepository,
     StudioTrackRepository,
 )
+from src.db.repositories.studio_final_cuts import StudioFinalCutRepository
 from src.db.repositories.studio_takes import StudioShotPickRepository, StudioTakeRepository
 from src.db.repositories.studio_timeline import StudioAudioTimelineRepository
 from src.db.repositories.studio_track_audio import StudioTrackAudioRepository, TrackAudioRow
@@ -93,6 +94,7 @@ from src.studio.errors import (
     AudioVersionLimitReached,
     AudioVersionNotFound,
     DocumentIssue,
+    FinalCutInProgress,
     InvalidCursor,
     LyricsIncompatibleWithPlan,
     RealizedPlanRequired,
@@ -500,6 +502,7 @@ class TrackAudioService:
             AudioVersionIsCurrent: It is the track's current audio.
             AudioVersionIsReleased: A release still names this audio version.
             TakesInProgress: A take of it is queued or still rendering.
+            FinalCutInProgress: A video of it is queued or being assembled.
         """
         row = await self._audio.get(audio_id, user_id=user_id, product_id=product_id)
         if row is None:
@@ -514,6 +517,10 @@ class TrackAudioService:
         # A render takes this track's lock too, so none can be queued after this check.
         if await StudioTakeRepository(self._session).has_in_flight_for_audio(audio_id):
             raise TakesInProgress
+        cuts = StudioFinalCutRepository(self._session)
+        # The same for a video being assembled. A request takes this track's lock too.
+        if await cuts.has_in_flight_for_audio(audio_id, user_id=user_id, product_id=product_id):
+            raise FinalCutInProgress
         if track.current_audio_version_id == audio_id:
             raise AudioVersionIsCurrent
         if await self._releases.exists_for_audio(audio_id, user_id=user_id, product_id=product_id):
@@ -521,11 +528,15 @@ class TrackAudioService:
         # The shot picks hold their takes' files; the cascade removes the picks and runs no
         # Python, so their holds are released here, in this transaction, after the rows are gone.
         pick_hold_ids = await StudioShotPickRepository(self._session).hold_ids_of_audio(audio_id)
+        # Finished cuts pin their videos the same way; the videos stay in the library.
+        cut_hold_ids = await cuts.hold_ids_of_audio(
+            audio_id, user_id=user_id, product_id=product_id
+        )
         try:
             async with self._session.begin_nested():
                 await self._audio.delete(audio_id, user_id=user_id, product_id=product_id)
                 # The row went first: it is what kept its hold from being deleted.
-                await self._holds.release([locked.hold_id, *pick_hold_ids])
+                await self._holds.release([locked.hold_id, *pick_hold_ids, *cut_hold_ids])
         except IntegrityError as exc:
             # The track's pointer is changed only under the track lock this request holds, so the
             # NO ACTION foreign key cannot fire here; if it does, say what it means.

@@ -45,6 +45,7 @@ def _row(*, expires_at: datetime, expiry_key: datetime, created_at: datetime) ->
         is_favorite=False,
         project_id=None,
         held=expiry_key == PINNED_EXPIRY,
+        origin="upload",
     )
 
 

@@ -89,6 +89,19 @@ _TAKE_VARS = (
     "STUDIO_TAKE_LEASE_SECONDS",
 )
 _STUDIO_VARS += _TAKE_VARS
+_FINAL_CUT_VARS = (
+    "STUDIO_FINAL_CUT_PRICE_TOKENS",
+    "STUDIO_FINAL_CUTS_IN_FLIGHT_PER_USER",
+    "STUDIO_FINAL_CUTS_PER_AUDIO",
+    "STUDIO_FINAL_CUT_MAX_MB",
+    "STUDIO_FINAL_CUT_DEADLINE_SECONDS",
+    "STUDIO_FINAL_CUT_STORE_SECONDS",
+    "STUDIO_FINAL_CUT_LEASE_SECONDS",
+    "STUDIO_FINAL_CUT_FFMPEG_THREADS",
+    "STUDIO_FINAL_CUT_INTERVAL_SECONDS",
+    "STUDIO_FINAL_CUT_WORKER_IN_PROCESS",
+)
+_STUDIO_VARS += _FINAL_CUT_VARS
 _MCP_VARS = (
     "MCP_ENABLED",
     "MCP_ACCESS_TOKEN_TTL_SECONDS",
@@ -272,6 +285,23 @@ def test_every_take_compose_default_is_the_settings_default(
 
 
 @pytest.mark.parametrize("compose_path", _COMPOSE_FILES, ids=lambda p: p.name)
+def test_every_final_cut_compose_default_is_the_settings_default(
+    compose_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The final-cut settings are forwarded with the code's own defaults, so a blank never wins."""
+    expected = hermetic_settings()
+    defaults = compose_defaults(compose_path)
+    for name in _FINAL_CUT_VARS:
+        monkeypatch.setenv(name, defaults[name])
+
+    loaded = hermetic_settings()
+
+    for name in _FINAL_CUT_VARS:
+        field = name.lower()
+        assert getattr(loaded, field) == getattr(expected, field), name
+
+
+@pytest.mark.parametrize("compose_path", _COMPOSE_FILES, ids=lambda p: p.name)
 def test_every_mcp_compose_default_is_the_settings_default(
     compose_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -295,6 +325,13 @@ def test_env_templates_that_name_the_take_settings_use_the_code_defaults(templat
     for name in _TAKE_VARS:
         if name in values:
             assert str(getattr(expected, name.lower())).lower() == values[name].lower(), name
+
+
+def test_the_env_example_names_every_final_cut_setting_with_its_default() -> None:
+    values = _template_values(_ENV_TEMPLATES[0])
+    expected = hermetic_settings()
+    for name in _FINAL_CUT_VARS:
+        assert str(getattr(expected, name.lower())).lower() == values[name].lower(), name
 
 
 def test_memory_draft_model_follows_the_chat_model() -> None:

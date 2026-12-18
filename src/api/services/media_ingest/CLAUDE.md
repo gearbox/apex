@@ -12,6 +12,7 @@ Scope: media preparation and the PDQ ledger in `src/api/services/media_ingest/`.
 ## Gotchas
 
 - Audio probing uses ffprobe and ignores the client MIME value.
+- Every service comes from `_build` (`factory.py`), so they cannot drift: user uploads, provider videos, and studio final cuts (`build_final_cut_ingest_service`, its own byte budget `studio_final_cut_max_bytes`).
 
 ## Tests that guard this
 

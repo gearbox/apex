@@ -151,12 +151,15 @@ class R2StorageService:
         self,
         data: bytes,
         content_type: str,
+        max_bytes: int | None = None,
     ) -> MediaFormat:
         """Validate upload parameters.
 
         Args:
             data: File content.
             content_type: MIME type.
+            max_bytes: Budget for a file the server made itself, instead of the kind's upload
+                limit.
 
         Returns:
             Validated image format.
@@ -182,7 +185,11 @@ class R2StorageService:
             raise StorageValidationError(str(e)) from e
 
         # The limit depends on the stored kind (audio is allowed more than an image).
-        limit = upload_size_limit_bytes(media_format.kind, self._settings)
+        limit = (
+            max_bytes
+            if max_bytes is not None
+            else upload_size_limit_bytes(media_format.kind, self._settings)
+        )
         if size > limit:
             raise StorageValidationError(f"File size {size} bytes exceeds maximum {limit} bytes")
         return media_format
@@ -221,15 +228,19 @@ class R2StorageService:
         content_type: str,
         storage_type: StorageType,
         job_id: UUID | None = None,
+        max_bytes: int | None = None,
     ) -> UploadResult:
         """Upload a file to R2 storage.
 
         Stored objects are identified solely by their storage key
         (``users/{user_id}/uploads|outputs/.../{file_id}.{ext}``) — no
         client-supplied filename is ever persisted as R2 object metadata.
+
+        ``max_bytes`` replaces the kind's upload limit for a file the server made itself (a
+        studio final cut); never pass it for bytes a client sent.
         """
         # Validate and get format
-        image_format = self._validate_upload(data, content_type)
+        image_format = self._validate_upload(data, content_type, max_bytes)
 
         # Generate unique file ID
         file_id = new_id()

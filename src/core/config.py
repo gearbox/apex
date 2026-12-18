@@ -1200,6 +1200,83 @@ class Settings(BaseSettings):
         ),
     )
 
+    # Studio final cut: the picked takes and the song assembled into one music video by ffmpeg.
+    studio_final_cut_price_tokens: int = Field(
+        default=1,
+        ge=0,
+        description=(
+            "Flat price of one final cut in tokens (env STUDIO_FINAL_CUT_PRICE_TOKENS), reserved "
+            "when it is requested and refunded if it fails."
+        ),
+    )
+    studio_final_cuts_in_flight_per_user: int = Field(
+        default=2,
+        ge=1,
+        le=10,
+        description=(
+            "Final cuts one user may have queued or running (env "
+            "STUDIO_FINAL_CUTS_IN_FLIGHT_PER_USER); one more is 429 final_cut_queue_full."
+        ),
+    )
+    studio_final_cuts_per_audio: int = Field(
+        default=20,
+        ge=1,
+        le=200,
+        description=(
+            "Final cuts one audio version keeps (env STUDIO_FINAL_CUTS_PER_AUDIO); delete some to "
+            "make more (409 final_cut_limit)."
+        ),
+    )
+    studio_final_cut_max_mb: int = Field(
+        default=600,
+        ge=50,
+        le=2000,
+        description=(
+            "Largest final cut in MiB (env STUDIO_FINAL_CUT_MAX_MB): a longer or sharper one is "
+            "refused before it is billed. The worker holds the file in memory, about twice over."
+        ),
+    )
+    studio_final_cut_deadline_seconds: int = Field(
+        default=1200,
+        ge=60,
+        le=7200,
+        description=(
+            "Seconds one final cut may spend reading inputs, downloading and encoding before it "
+            "is stored."
+        ),
+    )
+    studio_final_cut_store_seconds: int = Field(
+        default=300,
+        ge=30,
+        le=1800,
+        description=(
+            "Time storing a finished cut may take after the deadline (ingest + upload); not a "
+            "timeout: the lease must cover it."
+        ),
+    )
+    studio_final_cut_lease_seconds: int = Field(
+        default=1500,
+        ge=1,
+        description=(
+            "How long a claimed final cut is its worker's alone. At least the assembly deadline "
+            "plus the store budget; a dead worker's cut is requeued after it."
+        ),
+    )
+    studio_final_cut_ffmpeg_threads: int = Field(
+        default=2, ge=1, le=16, description="ffmpeg threads per final-cut encode."
+    )
+    studio_final_cut_interval_seconds: int = Field(
+        default=5, ge=1, le=60, description="Seconds between final-cut worker ticks."
+    )
+    studio_final_cut_worker_in_process: bool = Field(
+        default=True,
+        description=(
+            "Start the final-cut worker in the API process (env "
+            "STUDIO_FINAL_CUT_WORKER_IN_PROCESS). Set false only when a standalone worker "
+            "(python -m src.workers.studio_final_cut) runs: nothing else assembles cuts."
+        ),
+    )
+
     # Studio artist chat (S1-P2c): "interview your artist" - streamed replies, memory drafts.
     studio_chat_enabled: bool = Field(
         default=False,
@@ -2911,6 +2988,18 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def validate_studio_final_cut_lease(self) -> "Settings":
+        """The lease covers the assembly deadline and the uncancelled store budget."""
+        if self.studio_final_cut_lease_seconds < (
+            self.studio_final_cut_deadline_seconds + self.studio_final_cut_store_seconds
+        ):
+            raise ValueError(
+                "studio_final_cut_lease_seconds must be at least "
+                "studio_final_cut_deadline_seconds + studio_final_cut_store_seconds"
+            )
+        return self
+
+    @model_validator(mode="after")
     def validate_billing_pricing_tiers(self) -> "Settings":
         """Fail loud on a malformed top-up pricing config.
 
@@ -2991,6 +3080,11 @@ class Settings(BaseSettings):
     def media_ingest_provider_video_max_bytes(self) -> int:
         """Byte budget for provider-generated videos (download cap and ingest limit)."""
         return self.media_ingest_provider_video_max_mb * 1024 * 1024
+
+    @property
+    def studio_final_cut_max_bytes(self) -> int:
+        """Byte budget of one final cut (size check, ingest limit and storage limit)."""
+        return self.studio_final_cut_max_mb * 1024 * 1024
 
     @property
     def r2_configured(self) -> bool:

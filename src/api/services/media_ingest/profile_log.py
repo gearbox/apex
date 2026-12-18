@@ -28,6 +28,7 @@ class VideoProfileOrigin(StrEnum):
     UPLOAD = "upload"
     GROK_OUTPUT = "grok_output"
     ALIBABA_OUTPUT = "alibaba_output"
+    STUDIO_FINAL_CUT = "studio_final_cut"
 
 
 def log_video_profile(

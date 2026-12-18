@@ -2388,3 +2388,202 @@ file_too_large` when the image exceeds the megapixel budget, `400 validation_err
 decodable image, and `503 service_unavailable` when media processing is unavailable. Suno and
 storage failures retain the declared `502 upstream_error` or `503 suno_unavailable` /
 `service_unavailable` responses.
+
+## 23. Final cut (S4c)
+
+A **final cut** is one music video: the **picked take** of every shot, in storyboard order, with the
+song as the only sound. The server assembles it with `ffmpeg`; no model is called and nothing is
+sent to a provider. It costs a flat price (1 token by default; the quote is authoritative).
+
+### Gating
+
+The routes require Studio and authentication (`404` while Studio is off). There is no separate
+switch.
+
+### Flow
+
+1. `GET …/final-cut/quote` says whether the storyboard can be cut, at what size, and what it costs.
+2. `POST …/final-cuts` with `Idempotency-Key` and the quoted `expected_tokens` queues the cut and
+   reserves the price.
+3. Follow it through `studio.final_cut.updated` events, or `GET /v1/studio/final-cuts/{id}`.
+4. `GET /v1/studio/audio/{audio_id}/final-cuts` lists an audio version's cuts, newest first.
+
+| Method | Path | Body / query | Result |
+|---|---|---|---|
+| `GET` | `/v1/studio/storyboards/{storyboard_id}/final-cut/quote` | `?resolution=480p\|720p\|1080p` | `200 FinalCutQuoteOut` |
+| `POST` | `/v1/studio/storyboards/{storyboard_id}/final-cuts` | `FinalCutCreate` | `202 FinalCutOut`; `200` on a replay or de-duplication |
+| `GET` | `/v1/studio/audio/{audio_id}/final-cuts` | | `200 FinalCutsOut` |
+| `GET` | `/v1/studio/final-cuts/{cut_id}` | | `200 FinalCutOut` |
+| `DELETE` | `/v1/studio/final-cuts/{cut_id}` | | `204` |
+
+```typescript
+type FinalCutStatus = "queued" | "running" | "completed" | "failed";
+type FinalCutErrorCode =
+  | "input_missing" | "media_failed" | "assembly_timeout" | "too_large" | "internal_error";
+type FinalCutShotReason = "no_pick" | "pick_out_of_date" | "take_unavailable";
+
+interface FinalCutCreate {             // unknown fields → 400
+  resolution?: VideoResolution | null; // null: the default resolution
+  expected_tokens: number;             // the quote's price_tokens (≥ 0)
+}
+
+interface FinalCutQuoteOut {
+  ready: boolean;                      // true exactly when problems is empty
+  problems: {
+    code: "storyboard_incomplete" | "shots_not_ready" | "too_large";
+    shots: { shot_id: UUID; reason: FinalCutShotReason }[] | null;  // shots_not_ready only
+  }[];
+  price_tokens: number;                // 0 when existing_cut_id is set
+  default_resolution: VideoResolution | null;  // null while no shot has a pick
+  resolution: VideoResolution | null;  // the one asked for, else the default
+  width: number | null; height: number | null;
+  duration_ms: number;
+  estimated_max_bytes: number | null;
+  existing_cut_id: UUID | null;
+}
+
+interface FinalCutOut {
+  id: UUID;
+  audio_version_id: UUID;
+  storyboard_id: UUID | null;          // null once that storyboard version is deleted
+  status: FinalCutStatus;
+  error_code: FinalCutErrorCode | null;  // set exactly when failed
+  resolution: VideoResolution;
+  width: number; height: number;
+  duration_ms: number;
+  shot_count: number;
+  price_tokens: number;
+  video: { id: UUID; content_url: string } | null;  // set exactly when completed
+  created_at: ISODateTime;
+  completed_at: ISODateTime | null;
+}
+
+interface FinalCutsOut { final_cuts: FinalCutOut[]; }  // newest first
+```
+
+### Readiness
+
+A storyboard version can be cut when it is **complete** (its shots cover the whole song) and every
+shot has a **usable pick**. A shot that is not ready has one reason:
+
+| `reason` | Meaning |
+|---|---|
+| `no_pick` | Nothing is picked for the shot. |
+| `pick_out_of_date` | The shot was edited, or became longer than the clip, after the take was rendered. |
+| `take_unavailable` | The take's video is gone, expired or not finished. |
+
+The quote lists every problem at once. The request refuses with `409 storyboard_incomplete`, or
+`409 final_cut_not_ready` whose `detail.shots` is the same list in storyboard order.
+
+### Resolution, size and price
+
+The default resolution is the **lowest** among the picked takes, so nothing is upscaled unasked. A
+higher one may be asked for. The size follows the storyboard's aspect ratio:
+
+| Aspect | 480p | 720p | 1080p |
+|---|---|---|---|
+| 16:9 | 854×480 | 1280×720 | 1920×1080 |
+| 9:16 | 480×854 | 720×1280 | 1080×1920 |
+| 1:1 | 480×480 | 720×720 | 1080×1080 |
+
+The video bitrate is capped at 1.5, 3 and 5 Mbit/s for 480p, 720p and 1080p, and audio is
+192 kbit/s. `estimated_max_bytes` is `ceil(seconds × (video cap + audio) / 8)`; above the budget
+(600 MiB by default, which holds even the longest song allowed, 15 minutes, at 1080p) the
+request is `422 final_cut_too_large` (`detail.estimated_max_bytes`, `detail.max_bytes`) and
+nothing is charged. Choose a lower resolution.
+
+The price is reserved when the cut is queued and **refunded exactly once if it fails**. A price that
+differs from `expected_tokens` is `409 quote_changed` (`detail.total_tokens`); a balance that does
+not cover it is `402`, and no cut is created.
+
+### The video
+
+MP4, H.264 (`yuv420p`) at a constant 30 frames per second, with one AAC stream: the song. Takes'
+own sound is never used. Shots are joined with hard cuts. A clip of another shape is scaled to fit
+and padded with black; a clip longer than its shot is cut after the shot's last frame; a shorter one
+holds its last frame. The video is as long as the song.
+
+### What is cut
+
+The request takes a **snapshot** of the picks and the song. A later re-pick, storyboard edit or
+storyboard deletion does not change a queued cut. The takes are not pinned by the cut itself: if a
+snapshot's input is deleted or expires before assembly, the cut fails `input_missing` and is
+refunded.
+
+### The same cut again
+
+- **De-duplication:** when a cut of exactly the same plan (same takes, same spans, same song, same
+  size) is queued, running, or completed with its video, the request returns **that** cut with
+  `200` and charges nothing; `expected_tokens` is ignored. The quote names it in `existing_cut_id`
+  with `price_tokens: 0`. A failed or deleted cut is never returned this way.
+- **Idempotency:** `Idempotency-Key` is required (1–128 characters; `400
+  idempotency_key_required`). Every accepted request records its key and request hash against the cut
+  it first answered with, including a request answered by de-duplication. The same key and hash
+  always replay that cut (`200`); a different hash is `409 idempotency_conflict`.
+
+### A cut's life
+
+`queued → running → completed | failed`. Cuts are assembled one at a time per worker, oldest first.
+A cut whose worker died goes back to `queued` once and, if it dies again, fails
+`assembly_timeout`.
+
+| `error_code` | Meaning |
+|---|---|
+| `input_missing` | A take or the song could not be found. |
+| `media_failed` | A file could not be decoded or encoded. |
+| `assembly_timeout` | The assembly took too long, or its worker stopped twice. |
+| `too_large` | The finished file exceeded the budget. |
+| `internal_error` | Anything else. |
+
+Every failed cut has been refunded.
+
+### Event: `studio.final_cut.updated`
+
+Published on the user's SSE channel after every change of a cut's status:
+
+```json
+{ "event_type": "studio.final_cut.updated",
+  "payload": { "final_cut_id": "…", "audio_version_id": "…", "status": "completed",
+               "error_code": null, "video_id": "…" } }
+```
+
+Delivery is lossy: refetch `GET /v1/studio/final-cuts/{id}` on connect and when in doubt.
+
+### The video in the library
+
+A completed cut's video is an ordinary **library upload** with `origin: "studio_final_cut"` (on the
+library item and detail; its thumbnails carry the same origin). Its file name is
+`{track title} (music video).mp4`. While the cut exists the library pins it (`held: true`; it
+never expires and deleting it is `409 asset_held` with holder kind `studio.final_cut`).
+
+### Deleting
+
+- `DELETE /final-cuts/{id}` removes a completed or failed cut and releases its pin. **The video
+  stays in the library** and follows normal retention from then on. A queued or running cut is `409
+  final_cut_in_progress`. Deleting a cut also forgets its idempotency keys, so a later retry can be
+  accepted as a new request.
+- Deleting an audio version or a track with a queued or running cut is `409
+  final_cut_in_progress`. Otherwise its cuts are deleted with it and their videos are unpinned.
+
+### Errors
+
+| Status | `error` | When |
+|---|---|---|
+| `400` | `idempotency_key_required` / *(validation)* | header missing or too long; malformed body, unknown field, bad `resolution`, negative `expected_tokens` |
+| `402` | `insufficient_balance` | the balance does not cover the price |
+| `404` | `storyboard_not_found` / `final_cut_not_found` / `audio_version_not_found` | unknown, or not yours |
+| `409` | `storyboard_incomplete` | the shots do not cover the whole song |
+| `409` | `final_cut_not_ready` | some shot has no usable pick; `detail.shots` |
+| `409` | `quote_changed` | `detail.total_tokens` |
+| `409` | `final_cut_limit` | the audio version keeps its most cuts (20 by default); `detail.limit` |
+| `409` | `final_cut_in_progress` | deleting a queued or running cut, or its audio version or track |
+| `409` | `idempotency_conflict` | the key was used for another request |
+| `422` | `final_cut_too_large` | over the size budget |
+| `429` | `final_cut_queue_full` | the user already has the most cuts queued or running (2 by default) |
+
+### Notes for the UI
+
+- Quote first; send `price_tokens` as `expected_tokens`. When `existing_cut_id` is set, offer that
+  video instead of a new charge.
+- For `shots_not_ready`, mark the listed shots and offer to render or pick them.
+- Show `queued` and `running` as "assembling"; there is no percentage.

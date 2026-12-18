@@ -88,6 +88,7 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 - `src/api/routes/studio_artwork_responses.py` — Shared OpenAPI response descriptions for Studio artwork writes.
 - `src/api/routes/studio_cast.py` — Studio cast — members, pinned reference images and looks (`/v1/studio/cast`, S1-P3).
 - `src/api/routes/studio_chat.py` — Studio artist chat - "interview your artist" (`/v1/studio`, contract §13).
+- `src/api/routes/studio_final_cuts.py` — Studio final cut - the picked takes and the song assembled into one music video (S4c).
 - `src/api/routes/studio_memories.py` — Studio artist memories - episodes of an artist's fictional life (`/v1/studio`).
 - `src/api/routes/studio_projects.py` — Studio projects — the studio profile of a library project, and its tracks.
 - `src/api/routes/studio_runs.py` — Studio planner runs - submit, read, list and cancel an LLM job.
@@ -134,6 +135,7 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 - `src/api/schemas/storage.py` — Response structures for uploaded assets and aggregate storage statistics.
 - `src/api/schemas/studio.py` — Request / response DTOs for `/v1/studio` (msgspec; see `docs/contracts/studio-contract.md`).
 - `src/api/schemas/studio_chat.py` — Request / response DTOs of the studio artist chat (`docs/contracts/studio-contract.md` §13).
+- `src/api/schemas/studio_final_cuts.py` — Request / response DTOs for studio final cuts (`docs/contracts/studio-contract.md`).
 - `src/api/schemas/studio_runs.py` — Request / response DTOs for studio planner runs (`docs/contracts/studio-contract.md` §11).
 - `src/api/schemas/studio_storyboards.py` — Wire types for the storyboard and audio-analysis routes.
 - `src/api/schemas/studio_suno.py` — Request and response schemas of Suno generation (S2b; see studio-contract §18).
@@ -406,6 +408,15 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 - `src/api/services/storage/r2.py` — Cloudflare R2 storage service implementation.
 - `src/api/services/storage/schemas.py` — Storage service DTOs using msgspec.
 
+## `src/api/services/studio_final_cuts/`
+
+- `src/api/services/studio_final_cuts/__init__.py` — Studio final cuts: the picked takes and the song assembled into one music video.
+- `src/api/services/studio_final_cuts/assembler.py` — Studio final cut, worker side: sweep expired leases, claim one cut, assemble it.
+- `src/api/services/studio_final_cuts/encoder.py` — The only module that builds ffmpeg arguments for the final cut.
+- `src/api/services/studio_final_cuts/events.py` — Publishing final-cut events - strictly after the transaction that wrote them committed.
+- `src/api/services/studio_final_cuts/request.py` — Studio final cut, request side: quote, queue, list, read, delete.
+- `src/api/services/studio_final_cuts/views.py` — The wire form of a final-cut row.
+
 ## `src/api/services/studio_takes/`
 
 - `src/api/services/studio_takes/__init__.py` — Studio shot takes (S4b): the request side, the submitter, and their shared views.
@@ -588,6 +599,7 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 - `src/db/repositories/studio_audio_analysis.py` — Read library analysis through an owned audio version and its asset hold.
 - `src/db/repositories/studio_cast.py` — Repositories for the studio cast (S1-P3).
 - `src/db/repositories/studio_chat.py` — Repositories for the studio artist chat (S1-P2c).
+- `src/db/repositories/studio_final_cuts.py` — Repository for studio final cuts.
 - `src/db/repositories/studio_search.py` — Owner-scoped substring search over the current Studio catalog.
 - `src/db/repositories/studio_storyboard.py` — Repository for immutable storyboard versions and the audio's current pointer.
 - `src/db/repositories/studio_suno.py` — Repository for Suno generations and their song versions (S2b).
@@ -655,6 +667,7 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 - `src/studio/constraints.py` — Re-check of every studio string after normalization (RD6).
 - `src/studio/documents.py` — Versioned studio documents: the *shape* of a Plan and of Lyrics.
 - `src/studio/errors.py` — Studio domain errors.
+- `src/studio/final_cut.py` — The pure core of the final cut: the frame plan, the output sizes, the plan's identity, readiness.
 - `src/studio/release_links.py` — Pure validation helpers for a track release's label, URL, and destination rules.
 - `src/studio/run_failures.py` — Why a run failed: the one place errors and outcomes become a run's `error_code`.
 - `src/studio/run_requests.py` — Request bodies of `POST /v1/studio/tracks/{id}/runs` (a tagged union on `kind`).
@@ -815,6 +828,7 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 - `src/workers/payment_currency_sync.py` — Periodic background task that syncs the payment currency catalog.
 - `src/workers/push_dispatcher.py` — Background worker: fans out real-time events as Web Push notifications.
 - `src/workers/studio_chat.py` — Periodic worker that fails and refunds orphaned studio chat replies and memory drafts.
+- `src/workers/studio_final_cut.py` — Periodic worker that assembles queued studio final cuts into music videos.
 - `src/workers/studio_run.py` — Periodic worker that drives studio planner runs.
 - `src/workers/studio_take.py` — Periodic worker that sends queued studio shot takes to the video provider (S4b-5).
 - `src/workers/suno_generation.py` — Periodic worker that submits and polls Suno generations (S2b, SG-1).

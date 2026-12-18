@@ -70,6 +70,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 from src.core.enums import (
     StudioDocumentKind,
     StudioDocumentOrigin,
+    StudioFinalCutErrorCode,
+    StudioFinalCutStatus,
     StudioMemoryOrigin,
     StudioMemoryStatus,
     StudioReleaseDestination,
@@ -106,6 +108,9 @@ from src.studio.constraints import (
 
 __all__ = [
     "CAST_PERFORMER_FK",
+    "FINAL_CUT_HOLDER_KIND",
+    "FINAL_CUT_HOLD_FK",
+    "FINAL_CUT_REQUEST_USER_IDEMPOTENCY",
     "PROJECT_ARTWORK_HOLDER_KIND",
     "PROJECT_ARTWORK_HOLD_FK",
     "RUN_ONE_ACTIVE_PER_TRACK",
@@ -132,6 +137,8 @@ __all__ = [
     "StudioArtistMemory",
     "StudioAudioTimeline",
     "StudioDocumentVersion",
+    "StudioFinalCut",
+    "StudioFinalCutRequest",
     "StudioProjectProfile",
     "StudioRun",
     "StudioShotPick",
@@ -190,6 +197,12 @@ SHOT_PICK_HOLD_FK = "fk_studio_shot_picks_hold"
 """The pick → hold foreign key (``NO ACTION``): the hold cannot be deleted under its pick."""
 SHOT_PICK_TAKE_FK = "fk_studio_shot_picks_take"
 """The pick → take foreign key (``NO ACTION``): a picked take cannot be deleted while picked."""
+FINAL_CUT_HOLDER_KIND = "studio.final_cut"
+"""``holder_kind`` of the library hold behind a completed final cut (``holder_id`` = the cut)."""
+FINAL_CUT_HOLD_FK = "fk_studio_final_cuts_hold"
+"""The cut → hold foreign key (``NO ACTION``): the hold cannot be deleted under its cut."""
+FINAL_CUT_REQUEST_USER_IDEMPOTENCY = "uq_studio_final_cut_requests_user_idempotency"
+"""``UNIQUE (user_id, idempotency_key)``: a replayed final-cut request is the same request."""
 
 
 def _in_list(column: str, members: type[StrEnum]) -> str:
@@ -947,6 +960,37 @@ class StudioTakeRequest(Base):
     )
 
 
+class StudioFinalCutRequest(Base):
+    """One accepted final-cut request and the cut it answered with.
+
+    Keys cascade with their cut so a retry after cut deletion can create a new cut.
+    """
+
+    __tablename__ = "studio_final_cut_requests"
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=new_id)
+    user_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    product_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    final_cut_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("studio_final_cuts.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    created_at: Mapped[datetime] = _created_at()
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "idempotency_key", name=FINAL_CUT_REQUEST_USER_IDEMPOTENCY),
+    )
+
+
 class StudioShotTake(Base):
     """One take of a storyboard shot: a Wan video generation built from the shot (S4b).
 
@@ -1671,3 +1715,141 @@ class StudioUsage(Base):
 
     def __repr__(self) -> str:
         return f"<StudioUsage {self.id} {self.kind}>"
+
+
+class StudioFinalCut(Base):
+    """A music video assembled from the picked takes and the song of one audio version.
+
+    A queue row until the final-cut worker takes it. ``plan`` is the snapshot the cut was paid
+    for (``[{shot_id, take_id, output_id, start_ms, end_ms}]`` in order) and, with
+    ``audio_upload_id``, ``width`` / ``height`` / ``fps`` and ``duration_ms``, the only input the
+    worker reads: a later repick changes nothing. ``storyboard_id`` is provenance only.
+
+    ``queued -> running -> completed | failed``, terminal once: every transition is a guarded
+    ``UPDATE``. A ``running`` row is leased (``lease_token`` / ``lease_expires_at``); ``attempts``
+    counts the claims. ``price_tokens`` is reserved on ``billing_account_id`` with the row, under
+    the cut's own id, and refunded by the one update that fails it. A completed row names the
+    library upload it made and the hold that pins it.
+    """
+
+    __tablename__ = "studio_final_cuts"
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=new_id)
+    product_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    # Indexed: the users ON DELETE CASCADE finds this table's rows by user_id.
+    user_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    audio_version_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    """The FK is composite (see ``__table_args__``): it also pins ``user_id`` / ``product_id``."""
+    storyboard_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(
+            "studio_storyboards.id", name="fk_studio_final_cuts_storyboard", ondelete="SET NULL"
+        ),
+        nullable=True,
+    )
+
+    status: Mapped[str] = mapped_column(String(10), nullable=False)
+    error_code: Mapped[str | None] = mapped_column(String(24), nullable=True)
+
+    resolution: Mapped[str] = mapped_column(String(8), nullable=False)
+    width: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    height: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    fps: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    duration_ms: Mapped[int] = mapped_column(Integer, nullable=False)
+    encoder_version: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    audio_upload_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    """No FK on purpose: the audio version's own hold pins the song."""
+    plan: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
+    plan_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+
+    price_tokens: Mapped[int] = mapped_column(Integer, nullable=False)
+    billing_account_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
+
+    attempts: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default=text("0"))
+    lease_token: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    video_upload_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("user_images.id", name="fk_studio_final_cuts_video", ondelete="NO ACTION"),
+        nullable=True,
+    )
+    hold_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("library_asset_holds.id", name=FINAL_CUT_HOLD_FK, ondelete="NO ACTION"),
+        nullable=True,
+    )
+
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = _updated_at()
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["audio_version_id", "user_id", "product_id"],
+            [
+                "studio_track_audio.id",
+                "studio_track_audio.user_id",
+                "studio_track_audio.product_id",
+            ],
+            name="fk_studio_final_cuts_audio_owner",
+            ondelete="CASCADE",
+        ),
+        CheckConstraint(
+            _in_list("status", StudioFinalCutStatus), name="ck_studio_final_cuts_status"
+        ),
+        CheckConstraint(
+            "error_code IS NULL OR " + _in_list("error_code", StudioFinalCutErrorCode),
+            name="ck_studio_final_cuts_error_code_value",
+        ),
+        CheckConstraint(
+            "(status = 'failed') = (error_code IS NOT NULL)",
+            name="ck_studio_final_cuts_error_code",
+        ),
+        CheckConstraint(
+            _in_list("resolution", VideoResolution), name="ck_studio_final_cuts_resolution"
+        ),
+        CheckConstraint(
+            "width > 0 AND height > 0 AND width % 2 = 0 AND height % 2 = 0",
+            name="ck_studio_final_cuts_dimensions",
+        ),
+        CheckConstraint("fps = 30", name="ck_studio_final_cuts_fps"),
+        CheckConstraint("duration_ms > 0", name="ck_studio_final_cuts_duration"),
+        CheckConstraint("price_tokens >= 0", name="ck_studio_final_cuts_price"),
+        CheckConstraint("attempts >= 0", name="ck_studio_final_cuts_attempts"),
+        CheckConstraint(
+            "(status = 'running') = (lease_expires_at IS NOT NULL)",
+            name="ck_studio_final_cuts_lease",
+        ),
+        CheckConstraint(
+            "(status = 'completed') = (video_upload_id IS NOT NULL AND hold_id IS NOT NULL)",
+            name="ck_studio_final_cuts_result",
+        ),
+        # The listing and the per-audio cap.
+        Index("ix_studio_final_cuts_audio", "audio_version_id", text("created_at DESC")),
+        # The worker's claim: queued cuts, oldest first.
+        Index(
+            "ix_studio_final_cuts_queued",
+            "created_at",
+            postgresql_where=text("status = 'queued'"),
+        ),
+        # The per-user queue cap and the deletion guards.
+        Index(
+            "ix_studio_final_cuts_in_flight_owner",
+            "user_id",
+            postgresql_where=text("status IN ('queued', 'running')"),
+        ),
+        # De-duplication by plan.
+        Index("ix_studio_final_cuts_plan", "audio_version_id", "plan_hash"),
+    )
+
+    def __repr__(self) -> str:
+        return f"<StudioFinalCut {self.id} audio={self.audio_version_id} {self.status}>"

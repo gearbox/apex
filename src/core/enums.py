@@ -1248,6 +1248,57 @@ class StudioTakeErrorCode(StrEnum):
     INTERNAL_ERROR = "internal_error"
 
 
+class UploadOrigin(StrEnum):
+    """Who made a library upload (``user_images.origin``); derivatives carry their parent's."""
+
+    UPLOAD = "upload"
+    """The user's own upload."""
+    STUDIO_FINAL_CUT = "studio_final_cut"
+    """A music video the studio assembled from picked takes and the song."""
+
+
+class StudioFinalCutStatus(StrEnum):
+    """A final cut's life: ``queued -> running -> completed | failed``, terminal once."""
+
+    QUEUED = "queued"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+    @classmethod
+    def in_flight(cls) -> tuple[StudioFinalCutStatus, ...]:
+        """Paid and not finished: blocks deleting the cut, its audio version and its track."""
+        return (cls.QUEUED, cls.RUNNING)
+
+
+class StudioFinalCutErrorCode(StrEnum):
+    """Why a final cut failed (``studio_final_cuts.error_code``); its price is refunded."""
+
+    INPUT_MISSING = "input_missing"
+    MEDIA_FAILED = "media_failed"
+    ASSEMBLY_TIMEOUT = "assembly_timeout"
+    TOO_LARGE = "too_large"
+    INTERNAL_ERROR = "internal_error"
+
+
+class StudioFinalCutShotReason(StrEnum):
+    """Why a shot keeps a storyboard from being cut."""
+
+    NO_PICK = "no_pick"
+    PICK_OUT_OF_DATE = "pick_out_of_date"
+    """The shot was edited (or got longer) after its picked take was rendered."""
+    TAKE_UNAVAILABLE = "take_unavailable"
+    """The picked take's video is gone."""
+
+
+class StudioFinalCutProblemCode(StrEnum):
+    """What a final-cut quote says stands in the way."""
+
+    STORYBOARD_INCOMPLETE = "storyboard_incomplete"
+    SHOTS_NOT_READY = "shots_not_ready"
+    TOO_LARGE = "too_large"
+
+
 class StudioTimedLyricsFormat(StrEnum):
     """A lyric file a realized timeline can be exported as."""
 

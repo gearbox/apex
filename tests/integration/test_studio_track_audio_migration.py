@@ -52,8 +52,9 @@ def _run(connection: Connection, action: str) -> None:
 def _run_next(connection: Connection, action: str) -> None:
     """The later revisions on 062's tables: 063 (timelines) references the audio versions and widens
     the profiles, 064 (Suno link) widens the audio versions, 065 (Suno generation) references 062's
-    unique key on the tracks, 066 (storyboards) references the audio and timelines, and 068
-    (shot takes and picks) references the audio and the holds."""
+    unique key on the tracks, 066 (storyboards) references the audio and timelines, 068
+    (shot takes and picks) references the audio and the holds, and 073 (final cuts) references the
+    audio versions' owner key, storyboards and holds."""
     later = [
         (_NEXT, "revision_063"),
         (_NEXT.with_name("064_suno_link.py"), "revision_064"),
@@ -63,6 +64,7 @@ def _run_next(connection: Connection, action: str) -> None:
         (_NEXT.with_name("069_mcp_oauth.py"), "revision_069"),
         (_NEXT.with_name("070_studio_track_releases.py"), "revision_070"),
         (_NEXT.with_name("071_studio_release_kit.py"), "revision_071"),
+        (_NEXT.with_name("073_studio_final_cuts.py"), "revision_073"),
     ]
     if action == "downgrade":
         later.reverse()

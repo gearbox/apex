@@ -74,6 +74,7 @@ from src.api.routes.storage import StorageController
 from src.api.routes.studio_artists import StudioArtistController
 from src.api.routes.studio_cast import StudioCastController
 from src.api.routes.studio_chat import StudioChatController
+from src.api.routes.studio_final_cuts import StudioFinalCutController
 from src.api.routes.studio_memories import StudioMemoryController
 from src.api.routes.studio_projects import StudioProjectController
 from src.api.routes.studio_runs import StudioRunController
@@ -687,6 +688,7 @@ def create_app() -> Litestar:
             StudioRunController,
             StudioSunoGenerationController,
             StudioTakeController,
+            StudioFinalCutController,
             StudioTimelineController,
             StudioStoryboardController,
             SunoAnalysisImportController,
