@@ -688,6 +688,26 @@ class TestProjectDeletionOverHttp:
         assert resp.status_code == 204
 
 
+class TestLibraryProjectRenameOverHttp:
+    async def test_renamed_studio_project_is_visible_in_its_profile(
+        self, client: AsyncTestClient[Litestar], owner: SimpleNamespace
+    ) -> None:
+        enabled = await _enable(client, owner)
+        assert enabled.status_code == 201
+
+        renamed = await client.patch(
+            f"/v1/library/projects/{owner.project_id}",
+            headers=owner.headers,
+            json={"name": "Renamed Album"},
+        )
+        assert renamed.status_code == 200, renamed.text
+        assert renamed.json()["name"] == "Renamed Album"
+
+        profile = await client.get(f"{S}/projects/{owner.project_id}", headers=owner.headers)
+        assert profile.status_code == 200, profile.text
+        assert profile.json()["name"] == "Renamed Album"
+
+
 # ---------------------------------------------------------------------------
 # Scoping (invariant 2) and legal enforcement
 # ---------------------------------------------------------------------------

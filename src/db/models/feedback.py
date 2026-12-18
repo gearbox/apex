@@ -80,10 +80,6 @@ class FeedbackReport(Base):
         ),
         Index("ix_feedback_reports_product_created", "product_id", "created_at", "id"),
     )
-    # Server-generated created_at/updated_at are fetched via RETURNING at
-    # flush, so a row staged by a commit-free service is fully readable after
-    # the route's commit (expire_on_commit=False) without a lazy load.
-    __mapper_args__ = {"eager_defaults": True}  # noqa: RUF012
 
     def __repr__(self) -> str:
         return f"<FeedbackReport {self.id} status={self.status} category={self.category}>"
