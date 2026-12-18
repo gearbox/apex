@@ -252,7 +252,7 @@ class TestProjectCRUDIsolation:
         assert await project_repo.delete(uuid4(), user_id=user.id, product_id="vex") is False
 
 
-class TestProjectNameConflict:
+class TestProjectPatch:
     async def test_rename_returns_updated_project(
         self,
         project_service: LibraryProjectService,
@@ -299,6 +299,8 @@ class TestProjectNameConflict:
         assert updated.description == "new description"
         assert updated.updated_at >= created.created_at
 
+
+class TestProjectNameConflict:
     async def test_duplicate_name_same_case_raises_conflict(
         self,
         project_service: LibraryProjectService,

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy.sql.elements import ClauseElement
+from sqlalchemy.sql.schema import ColumnElementColumnDefault
 
 import src.db.models as models
 
@@ -13,8 +13,7 @@ def test_mappers_with_sql_expression_onupdate_fetch_server_defaults() -> None:
         f"{mapper.class_.__name__}.{column.key}"
         for mapper in models.Base.registry.mappers
         for column in mapper.columns
-        if column.onupdate is not None
-        and isinstance(column.onupdate.arg, ClauseElement)
+        if isinstance(column.onupdate, ColumnElementColumnDefault)
         and mapper.eager_defaults is not True
     ]
 
