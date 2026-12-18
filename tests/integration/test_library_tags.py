@@ -22,7 +22,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from src.api.schemas.library import BulkAddTags, BulkRemoveTags, LibraryAssetPatch
+from src.api.schemas.library import BulkAddTags, BulkRemoveTags, LibraryAssetPatch, LibraryTagPatch
 from src.api.services.content_proxy import ContentProxyService
 from src.api.services.library import (
     LibraryService,
@@ -117,6 +117,27 @@ class TestTagCrud:
         fetched = await tag_service.get(tag.id, user.id, "vex", session=db_session)
         assert fetched is not None
         assert fetched.name == "sunset"
+
+    async def test_rename_returns_updated_tag(
+        self,
+        tag_service: LibraryTagService,
+        make_user: Callable[..., Coroutine[Any, Any, User]],
+        db_session: AsyncSession,
+    ) -> None:
+        user = await make_user(email=f"tagrenamesuccess-{uuid4().hex[:8]}@example.com")
+        created = await tag_service.create(user.id, "vex", "before", session=db_session)
+
+        updated = await tag_service.patch(
+            created.id,
+            LibraryTagPatch(name="after"),
+            user.id,
+            "vex",
+            session=db_session,
+        )
+
+        assert updated is not None
+        assert updated.name == "after"
+        assert updated.updated_at >= created.created_at
 
     async def test_case_insensitive_name_conflict_raises_409_error(
         self,

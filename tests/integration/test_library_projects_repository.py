@@ -18,6 +18,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import select
 
+from src.api.schemas.library import LibraryProjectPatch
 from src.api.services.library_project import LibraryProjectNameConflictError, LibraryProjectService
 from src.core.enums import LibrarySort
 from src.core.library_ref import LibraryAssetSource
@@ -249,6 +250,54 @@ class TestProjectCRUDIsolation:
     ) -> None:
         user = await make_user(email=f"pdelnone-{uuid4().hex[:8]}@example.com")
         assert await project_repo.delete(uuid4(), user_id=user.id, product_id="vex") is False
+
+
+class TestProjectPatch:
+    async def test_rename_returns_updated_project(
+        self,
+        project_service: LibraryProjectService,
+        make_user: Callable[..., Coroutine[Any, Any, User]],
+        db_session: AsyncSession,
+    ) -> None:
+        user = await make_user(email=f"prenamesuccess-{uuid4().hex[:8]}@example.com")
+        created = await project_service.create(user.id, "vex", "Old", "old", session=db_session)
+
+        updated = await project_service.patch(
+            created.id,
+            LibraryProjectPatch(name="New", description="d"),
+            user.id,
+            "vex",
+            session=db_session,
+        )
+
+        assert updated is not None
+        assert updated.name == "New"
+        assert updated.description == "d"
+        assert updated.updated_at >= created.created_at
+
+    async def test_description_only_patch(
+        self,
+        project_service: LibraryProjectService,
+        make_user: Callable[..., Coroutine[Any, Any, User]],
+        db_session: AsyncSession,
+    ) -> None:
+        user = await make_user(email=f"pdescpatch-{uuid4().hex[:8]}@example.com")
+        created = await project_service.create(
+            user.id, "vex", "Same Name", "old", session=db_session
+        )
+
+        updated = await project_service.patch(
+            created.id,
+            LibraryProjectPatch(description="new description"),
+            user.id,
+            "vex",
+            session=db_session,
+        )
+
+        assert updated is not None
+        assert updated.name == "Same Name"
+        assert updated.description == "new description"
+        assert updated.updated_at >= created.created_at
 
 
 class TestProjectNameConflict:
