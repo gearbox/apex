@@ -262,6 +262,14 @@ class FinalCutAssembler:
             nonlocal stage
             stage = value
 
+        def log_deadline_exceeded() -> None:
+            logger.warning(
+                "studio.final_cut.deadline_exceeded",
+                final_cut_id=str(cut.id),
+                stage=stage,
+                elapsed_ms=int((loop.time() - started) * 1000),
+            )
+
         try:
             with tempfile.TemporaryDirectory(
                 prefix="apex-final-cut-", ignore_cleanup_errors=True
@@ -272,21 +280,11 @@ class FinalCutAssembler:
             stage = "store_start"
             deadline.remaining()
         except (TimeoutError, MediaToolTimeoutError):
-            logger.warning(
-                "studio.final_cut.deadline_exceeded",
-                final_cut_id=str(cut.id),
-                stage=stage,
-                elapsed_ms=int((loop.time() - started) * 1000),
-            )
+            log_deadline_exceeded()
             raise
         except _AssemblyFailed as exc:
             if exc.code is StudioFinalCutErrorCode.ASSEMBLY_TIMEOUT:
-                logger.warning(
-                    "studio.final_cut.deadline_exceeded",
-                    final_cut_id=str(cut.id),
-                    stage=stage,
-                    elapsed_ms=int((loop.time() - started) * 1000),
-                )
+                log_deadline_exceeded()
             raise
         # Storage ingest is not cancelled: its cleanup only knows about objects already recorded
         # after upload, so cancellation mid-upload could orphan an object. The lease covers it.
