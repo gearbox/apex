@@ -742,6 +742,7 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 - `src/studio/planner/graphs/ask.py` — The "ask, and re-ask when the reply cannot be used" loop every planner graph shares.
 - `src/studio/planner/graphs/lyrics.py` — The `lyrics` graph: draft -> check -> (revise -> check)* -> done.
 - `src/studio/planner/graphs/plan.py` — The `plan` graph: draft -> validate -> (revise -> validate)* -> done.
+- `src/studio/planner/graphs/promo.py` — Promo graph: draft caption/story, freeze passing fields, and revise at most twice.
 - `src/studio/planner/graphs/revise_lyrics.py` — The `revise_lyrics` graph: revise -> check -> (fix -> check)* -> done.
 - `src/studio/planner/graphs/shot_prompt.py` — The shot-prompt graph: draft, validate, revise at most once (two model calls in all, S4b-11).
 - `src/studio/planner/graphs/storyboard.py` — Director graph. The worker saves the accepted document in its finish transaction.
@@ -761,6 +762,18 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 - `src/studio/planner/prompts/revise_lyrics_v1.py` — `revise-lyrics-v1`: the prompt that rewrites parts of existing lyrics.
 - `src/studio/planner/prompts/revise_lyrics_v2.py` — `revise-lyrics-v2`: `revise-lyrics-v1` plus artist memories.
 - `src/studio/planner/prompts/revise_lyrics_v3.py` — `revise-lyrics-v3`: keep the complete rendered song within Suno's lyrics box.
+
+## `src/studio/promo/`
+
+- `src/studio/promo/__init__.py` — Pure promo-run context, draft validation and prompt construction.
+- `src/studio/promo/checks.py` — Pure checks for promo text, using the same normalizers as the track PATCH.
+- `src/studio/promo/context.py` — The frozen plan, lyrics and text context a promo run may use.
+- `src/studio/promo/drafts.py` — Strict model reply shape for the promo graph.
+
+## `src/studio/promo/prompts/`
+
+- `src/studio/promo/prompts/__init__.py` — Versioned promo prompts.
+- `src/studio/promo/prompts/promo_v1.py` — The promo-v1 prompt and field-specific validation follow-up.
 
 ## `src/studio/renderers/`
 
@@ -812,6 +825,7 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 - `src/studio/services/run_kinds/intake.py` — The request side of a run kind: normalize the body, and resolve what the run works on.
 - `src/studio/services/run_kinds/lyrics.py` — `lyrics`: a plan version becomes a new lyrics version (the worker side).
 - `src/studio/services/run_kinds/plan.py` — `plan`: a brief becomes a new plan version (the worker side).
+- `src/studio/services/run_kinds/promo.py` — Worker handler for promo runs; it saves suggestions on the run without editing the track.
 - `src/studio/services/run_kinds/registry.py` — The worker-side handlers, one per run kind.
 - `src/studio/services/run_kinds/revise_lyrics.py` — `revise_lyrics`: part of a lyrics version is rewritten into a new lyrics version.
 - `src/studio/services/run_kinds/shot_prompt.py` — `shot_prompt`: the "AI" button of a take (S4b-11), the worker side.

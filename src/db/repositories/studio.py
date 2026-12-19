@@ -1637,9 +1637,9 @@ class StudioRunRepository:
     async def active_run_uses_version(self, track_id: UUID, version_id: UUID) -> bool:
         """Whether an active run of the track takes ``version_id`` as its plan or lyrics input.
 
-        At most one run is active per track (``uq_studio_runs_one_active_per_track``), so this reads
-        one row. The caller holds the track lock, as ``submit`` does, so no new run can slip in
-        between the answer and the action it guards.
+        Multiple runs may be active per track because promo and shot-prompt runs do not hold it;
+        this still needs only one matching row. The caller holds the track lock, as ``submit`` does,
+        so no new run can slip in between the answer and the action it guards.
         """
         needle = str(version_id)
         result = await self._session.execute(
@@ -1779,6 +1779,7 @@ class StudioRunRepository:
         result_lyrics_version_id: UUID | None,
         result_storyboard_id: UUID | None = None,
         result_text: str | None = None,
+        result_promo: Mapping[str, str | None] | None = None,
     ) -> StudioRun | None:
         """``running → succeeded``; a plan run sets the plan result, the others the lyrics one.
 
@@ -1795,6 +1796,7 @@ class StudioRunRepository:
                 result_lyrics_version_id=result_lyrics_version_id,
                 result_storyboard_id=result_storyboard_id,
                 result_text=result_text,
+                result_promo=result_promo,
                 warnings=[dict(w) for w in warnings],
                 llm_calls=llm_calls,
                 prompt_tokens=prompt_tokens,

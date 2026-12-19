@@ -114,6 +114,7 @@ __all__ = [
     "PROJECT_ARTWORK_HOLDER_KIND",
     "PROJECT_ARTWORK_HOLD_FK",
     "RUN_ONE_ACTIVE_PER_TRACK",
+    "RUN_ONE_ACTIVE_PROMO",
     "RUN_ONE_ACTIVE_SHOT_PROMPT",
     "RUN_USER_IDEMPOTENCY",
     "SHOT_PICK_HOLDER_KIND",
@@ -179,10 +180,13 @@ PROJECT_ARTWORK_HOLDER_KIND = "studio.project_artwork"
 TRACK_ARTWORK_HOLD_FK = "fk_studio_tracks_artwork_hold"
 PROJECT_ARTWORK_HOLD_FK = "fk_studio_project_profiles_artwork_hold"
 RUN_ONE_ACTIVE_PER_TRACK = "uq_studio_runs_one_active_per_track"
-"""Partial unique index: at most one queued/running run per track. The authority for 409."""
+"""Partial unique index: at most one queued/running run per track, except ``shot_prompt`` and
+``promo``. Those kinds have their own per-track active indexes. The authority for 409."""
 RUN_ONE_ACTIVE_SHOT_PROMPT = "uq_studio_runs_one_active_shot_prompt"
 """Partial unique index: at most one queued/running ``shot_prompt`` run per ``(track, storyboard,
 shot)``. Such runs do not hold the track (``RUN_ONE_ACTIVE_PER_TRACK`` leaves them out)."""
+RUN_ONE_ACTIVE_PROMO = "uq_studio_runs_one_active_promo"
+"""Partial unique index: at most one queued/running promo run per track."""
 RUN_USER_IDEMPOTENCY = "uq_studio_runs_user_idempotency"
 """``UNIQUE (user_id, idempotency_key)``: a replayed submit is the same run."""
 SUNO_GENERATION_USER_IDEMPOTENCY = "uq_studio_suno_generations_user_idempotency"
@@ -1377,6 +1381,10 @@ class StudioRun(Base):
     result_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     """The text a ``shot_prompt`` run wrote (<= 4,096): the rewritten video prompt. Set exactly for
     a succeeded run of that kind (the CHECKs), never for another kind."""
+    result_promo: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB(none_as_null=True), nullable=True
+    )
+    """The promo suggestion, set on success only; SQL NULL for every other run kind."""
     warnings: Mapped[list[dict[str, Any]]] = mapped_column(
         JSONB, nullable=False, server_default=text("'[]'::jsonb")
     )
@@ -1422,7 +1430,8 @@ class StudioRun(Base):
             "(kind = 'plan' OR result_plan_version_id IS NULL)"
             " AND (kind IN ('lyrics', 'revise_lyrics') OR result_lyrics_version_id IS NULL)"
             " AND (kind = 'storyboard' OR result_storyboard_id IS NULL)"
-            " AND (kind = 'shot_prompt' OR result_text IS NULL)",
+            " AND (kind = 'shot_prompt' OR result_text IS NULL)"
+            " AND (kind = 'promo' OR result_promo IS NULL)",
             name="ck_studio_runs_result_by_kind",
         ),
         CheckConstraint(
@@ -1433,13 +1442,23 @@ class StudioRun(Base):
             "result_text IS NULL OR char_length(result_text) BETWEEN 1 AND 4096",
             name="ck_studio_runs_result_text_length",
         ),
+        CheckConstraint(
+            "status <> 'succeeded' OR kind <> 'promo' OR result_promo IS NOT NULL",
+            name="ck_studio_runs_promo_result",
+        ),
+        CheckConstraint(
+            "result_promo IS NULL OR jsonb_typeof(result_promo) = 'object'",
+            name="ck_studio_runs_result_promo_shape",
+        ),
         # A shot-prompt run does not hold the track: the planner runs' one-active rule leaves it out
         # and its own rule, below, allows one per shot instead (S4b-11).
         Index(
             RUN_ONE_ACTIVE_PER_TRACK,
             "track_id",
             unique=True,
-            postgresql_where=text(f"status IN ({_ACTIVE_RUN_STATUSES}) AND kind <> 'shot_prompt'"),
+            postgresql_where=text(
+                f"status IN ({_ACTIVE_RUN_STATUSES}) AND kind NOT IN ('shot_prompt', 'promo')"
+            ),
         ),
         Index(
             RUN_ONE_ACTIVE_SHOT_PROMPT,
@@ -1448,6 +1467,12 @@ class StudioRun(Base):
             text("(inputs->>'shot_id')"),
             unique=True,
             postgresql_where=text(f"kind = 'shot_prompt' AND status IN ({_ACTIVE_RUN_STATUSES})"),
+        ),
+        Index(
+            RUN_ONE_ACTIVE_PROMO,
+            "track_id",
+            unique=True,
+            postgresql_where=text(f"kind = 'promo' AND status IN ({_ACTIVE_RUN_STATUSES})"),
         ),
         Index(
             "ix_studio_runs_queued",

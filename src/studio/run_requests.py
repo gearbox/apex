@@ -11,23 +11,26 @@ pointers are now.
 
 from __future__ import annotations
 
-from typing import Annotated, ClassVar, cast
+from typing import Annotated, ClassVar, Literal, cast
 from uuid import UUID
 
 import msgspec
 from msgspec import Meta, Struct
 
-from src.studio.constraints import collect_text_issues
+from src.studio.constraints import TRACK_CAPTION_MAX, TRACK_STORY_MAX, collect_text_issues
 from src.studio.documents import LanguageTag, SyllableRange
 from src.studio.errors import DocumentIssue, StudioDocumentInvalid
 from src.studio.storyboard import AspectRatio
-from src.studio.validation import normalize_block, normalize_tokens
+from src.studio.validation import normalize_block, normalize_text, normalize_tokens
 
 __all__ = [
     "AvoidWord",
     "LineTarget",
     "LyricsRunRequest",
     "PlanRunRequest",
+    "PromoField",
+    "PromoRunInputs",
+    "PromoRunRequest",
     "ResolvedRunInputs",
     "ReviseLyricsRunRequest",
     "ReviseTargets",
@@ -43,6 +46,8 @@ __all__ = [
 AvoidWord = Annotated[str, Meta(min_length=1, max_length=40)]
 _MEMORY_IDS = Annotated[tuple[UUID, ...], Meta(max_length=50)]
 _AVOID_WORDS = Annotated[tuple[AvoidWord, ...], Meta(max_length=30)]
+
+PromoField = Literal["caption", "story"]
 
 
 class PlanRunRequest(
@@ -148,12 +153,30 @@ class ShotPromptRunRequest(
     auto_fill: ClassVar[bool] = False
 
 
+class PromoRunRequest(
+    Struct, forbid_unknown_fields=True, kw_only=True, tag="promo", tag_field="kind"
+):
+    """Draft a track's caption and/or story. The suggestion is stored on the run."""
+
+    fields: Annotated[tuple[PromoField, ...], Meta(min_length=1, max_length=2)] = (
+        "caption",
+        "story",
+    )
+    instruction: Annotated[str, Meta(max_length=500)] | None = None
+    current_caption: Annotated[str, Meta(min_length=1, max_length=TRACK_CAPTION_MAX)] | None = None
+    current_story: Annotated[str, Meta(min_length=1, max_length=TRACK_STORY_MAX)] | None = None
+    language: LanguageTag | None = None
+    memory_ids: _MEMORY_IDS = ()
+    auto_fill: bool = True
+
+
 RunRequest = (
     PlanRunRequest
     | LyricsRunRequest
     | ReviseLyricsRunRequest
     | StoryboardRunRequest
     | ShotPromptRunRequest
+    | PromoRunRequest
 )
 """Tagged union decoded from the ``kind`` discriminant."""
 
@@ -187,7 +210,15 @@ class ShotPromptRunInputs(Struct, frozen=True, kw_only=True):
     audio_version_id: UUID
 
 
-type ResolvedRunInputs = RunInputs | StoryboardRunInputs | ShotPromptRunInputs
+class PromoRunInputs(Struct, frozen=True, kw_only=True):
+    """The current plan and lyrics, and language, fixed when a promo run is accepted."""
+
+    plan_version_id: UUID | None
+    lyrics_version_id: UUID | None
+    language: str
+
+
+type ResolvedRunInputs = RunInputs | StoryboardRunInputs | ShotPromptRunInputs | PromoRunInputs
 
 
 # -- normalization -----------------------------------------------------------------------------
@@ -268,6 +299,39 @@ def _normalized_shot_prompt(
     )
 
 
+def _normalized_promo(request: PromoRunRequest, issues: list[DocumentIssue]) -> PromoRunRequest:
+    seen: set[PromoField] = set()
+    for index, field in enumerate(request.fields):
+        if field in seen:
+            issues.append(DocumentIssue(f"fields[{index}]", "duplicate_field"))
+        seen.add(field)
+
+    current_caption = None
+    if request.current_caption is not None:
+        if "caption" not in request.fields:
+            issues.append(DocumentIssue("current_caption", "field_not_requested"))
+        normalized_caption = normalize_text(request.current_caption)
+        if not normalized_caption:
+            issues.append(DocumentIssue("current_caption", "empty_after_normalization"))
+        else:
+            current_caption = normalized_caption
+
+    current_story = None
+    if request.current_story is not None:
+        if "story" not in request.fields:
+            issues.append(DocumentIssue("current_story", "field_not_requested"))
+        current_story = normalize_block(request.current_story)
+        if current_story is None:
+            issues.append(DocumentIssue("current_story", "empty_after_normalization"))
+
+    return msgspec.structs.replace(
+        request,
+        instruction=normalize_block(request.instruction),
+        current_caption=current_caption,
+        current_story=current_story,
+    )
+
+
 def normalize_run_request[R: RunRequest](request: R) -> R:
     """The request as it is stored and hashed: text NFC-normalized, and re-checked (RD6).
 
@@ -289,6 +353,8 @@ def normalize_run_request[R: RunRequest](request: R) -> R:
         normalized = _normalized_lyrics(request, issues)
     elif isinstance(request, ShotPromptRunRequest):
         normalized = _normalized_shot_prompt(request, issues)
+    elif isinstance(request, PromoRunRequest):
+        normalized = _normalized_promo(request, issues)
     else:
         normalized = _normalized_revision(request, issues)
     collect_text_issues(normalized, issues)

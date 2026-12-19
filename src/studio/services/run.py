@@ -26,6 +26,7 @@ from src.core.uid import new_id
 from src.db.integrity import violated_constraint
 from src.db.models.studio import (
     RUN_ONE_ACTIVE_PER_TRACK,
+    RUN_ONE_ACTIVE_PROMO,
     RUN_ONE_ACTIVE_SHOT_PROMPT,
     RUN_USER_IDEMPOTENCY,
 )
@@ -67,7 +68,12 @@ logger = structlog.get_logger(__name__)
 
 _MAX_KEY_LENGTH: Final = 128
 _CONSTRAINTS: Final = frozenset(
-    {RUN_ONE_ACTIVE_PER_TRACK, RUN_ONE_ACTIVE_SHOT_PROMPT, RUN_USER_IDEMPOTENCY}
+    {
+        RUN_ONE_ACTIVE_PER_TRACK,
+        RUN_ONE_ACTIVE_SHOT_PROMPT,
+        RUN_ONE_ACTIVE_PROMO,
+        RUN_USER_IDEMPOTENCY,
+    }
 )
 
 
@@ -231,7 +237,11 @@ class StudioRunService:
             )
         except IntegrityError as exc:
             constraint = violated_constraint(exc, _CONSTRAINTS)
-            if constraint in (RUN_ONE_ACTIVE_PER_TRACK, RUN_ONE_ACTIVE_SHOT_PROMPT):
+            if constraint in (
+                RUN_ONE_ACTIVE_PER_TRACK,
+                RUN_ONE_ACTIVE_SHOT_PROMPT,
+                RUN_ONE_ACTIVE_PROMO,
+            ):
                 raise RunInProgress from None
             if constraint == RUN_USER_IDEMPOTENCY:
                 # The same key raced in on another track (a different request hash).

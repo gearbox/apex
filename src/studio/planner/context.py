@@ -28,6 +28,7 @@ from src.studio.director.context import (
     ShotPromptSnapshot,
 )
 from src.studio.director.cuts import CutPoint
+from src.studio.promo.context import PromoSnapshot
 
 __all__ = [
     "ArtistContext",
@@ -125,6 +126,7 @@ class RunContextSnapshot(Struct, frozen=True, kw_only=True):
     cuts: tuple[CutPoint, ...] = ()
     director: DirectorSnapshot | None = None
     shot_prompt: ShotPromptSnapshot | None = None
+    promo: PromoSnapshot | None = None
 
 
 @dataclass(frozen=True, slots=True)

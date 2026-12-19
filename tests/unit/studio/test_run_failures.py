@@ -149,13 +149,14 @@ def test_a_refusal_is_not_tied_to_the_kind_that_asked() -> None:
 
 def test_the_run_outcome_union_matches_the_variants_the_mapping_handles() -> None:
     from src.studio.planner import outcome
-    from src.studio.planner.outcome import LyricsReady, ShotPromptReady, StoryboardReady
+    from src.studio.planner.outcome import LyricsReady, PromoReady, ShotPromptReady, StoryboardReady
 
     assert set(outcome.RunOutcome.__value__.__args__) == {
         PlanReady,
         LyricsReady,
         StoryboardReady,
         ShotPromptReady,
+        PromoReady,
         PlanRefused,
         PlanRejected,
     }
@@ -182,4 +183,5 @@ def test_the_rejection_codes_are_the_ones_the_contract_names() -> None:
         StudioRunKind.REVISE_LYRICS: "lyrics_invalid",
         StudioRunKind.STORYBOARD: "storyboard_invalid",
         StudioRunKind.SHOT_PROMPT: "shot_prompt_invalid",
+        StudioRunKind.PROMO: "promo_invalid",
     }
