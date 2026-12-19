@@ -8,7 +8,7 @@ import pytest
 
 from src.api.dependencies.mcp import get_studio_catalog_service
 from src.api.mcp.principal import McpPrincipal
-from src.api.schemas.studio import ArtistCreate, MemoryCreate, ProjectProfilePut
+from src.api.schemas.studio import ArtistCreate, MemoryCreate, ProjectProfilePut, TrackPatch
 from src.api.services.mcp.errors import BadToolRequest
 from src.core.enums import StudioReleaseKind
 from src.studio.services.memory import MemoryService
@@ -108,3 +108,50 @@ async def test_search_kinds_snippets_current_lyrics_and_truncation(
         await service.search_studio(principal, "x")
     with pytest.raises(BadToolRequest):
         await service.search_studio(principal, "x" * 101)
+
+
+async def test_track_search_matches_caption_and_story_with_title_precedence(
+    studio: StudioWorld, db_session: AsyncSession
+) -> None:
+    world = studio
+    await world.enable()
+    caption_track = await world.new_track("Caption only")
+    story_track = await world.new_track("Story only")
+    priority_track = await world.new_track("PriorityNeedle title")
+    await world.tracks.patch(
+        caption_track,
+        world.user_id,
+        world.product_id,
+        TrackPatch(caption="A caption with CaptionNeedle only"),
+    )
+    await world.tracks.patch(
+        story_track,
+        world.user_id,
+        world.product_id,
+        TrackPatch(story="A story with StoryNeedle only"),
+    )
+    await world.tracks.patch(
+        priority_track,
+        world.user_id,
+        world.product_id,
+        TrackPatch(
+            caption="PriorityNeedle caption",
+            story="PriorityNeedle story",
+        ),
+    )
+    service = await get_studio_catalog_service(db_session)
+    principal = _principal(world)
+
+    caption = await service.search_studio(principal, "CaptionNeedle", kinds=["track"])
+    story = await service.search_studio(principal, "StoryNeedle", kinds=["track"])
+    priority = await service.search_studio(principal, "PriorityNeedle", kinds=["track"])
+
+    assert [(hit.track_id, hit.snippet) for hit in caption.hits] == [
+        (caption_track, "A caption with CaptionNeedle only")
+    ]
+    assert [(hit.track_id, hit.snippet) for hit in story.hits] == [
+        (story_track, "A story with StoryNeedle only")
+    ]
+    assert [(hit.track_id, hit.snippet) for hit in priority.hits] == [
+        (priority_track, "PriorityNeedle title")
+    ]

@@ -811,6 +811,7 @@ def test_the_request_side_never_loads_a_graph() -> None:
                 "run_kinds.lyrics",
                 "run_kinds.revise_lyrics",
                 "run_kinds.storyboard",
+                "run_kinds.promo",
             ):
                 assert not module.endswith(handler), (path.name, module)
             assert "run_kinds.registry" not in module, (path.name, module)

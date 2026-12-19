@@ -5,6 +5,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Final, cast
 from uuid import UUID
 
+import msgspec
+
 from src.api.schemas.studio import (
     ArtistOut,
     LyricsVersionDetail,
@@ -12,7 +14,7 @@ from src.api.schemas.studio import (
     PlanVersionDetail,
     VersionSummary,
 )
-from src.api.schemas.studio_runs import RunOut, RunWarningOut
+from src.api.schemas.studio_runs import PromoResultOut, RunOut, RunWarningOut
 from src.core.enums import (
     StudioDocumentKind,
     StudioDocumentOrigin,
@@ -272,6 +274,15 @@ def run_out(row: StudioRun) -> RunOut:
         result_lyrics_version_id=row.result_lyrics_version_id,
         result_storyboard_id=row.result_storyboard_id,
         result_text=row.result_text,
+        result_promo=(
+            msgspec.convert(row.result_promo, PromoResultOut)
+            if (
+                row.kind == StudioRunKind.PROMO.value
+                and row.status == StudioRunStatus.SUCCEEDED.value
+                and row.result_promo is not None
+            )
+            else None
+        ),
         cast_member_ids_used=[
             UUID(member["id"]) for member in (row.context_snapshot or {}).get("cast", ())
         ],

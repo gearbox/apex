@@ -185,6 +185,7 @@ class TestSubmit:
             "result_lyrics_version_id",
             "result_storyboard_id",
             "result_text",
+            "result_promo",
             "cast_member_ids_used",
             "warnings",
             "memory_ids_used",

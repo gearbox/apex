@@ -47,6 +47,8 @@ from src.studio.planner.memories import rendered_size
 from src.studio.run_requests import (
     LyricsRunRequest,
     PlanRunRequest,
+    PromoRunInputs,
+    PromoRunRequest,
     ResolvedRunInputs,
     ReviseLyricsRunRequest,
     RunInputs,
@@ -389,12 +391,39 @@ class ShotPromptIntake:
         )
 
 
+class PromoIntake:
+    """``promo``: the track's current plan and lyrics, plus its writing language."""
+
+    kind = StudioRunKind.PROMO
+
+    def normalize(self, request: RunRequest) -> RunRequest:
+        return normalize_run_request(request)
+
+    async def resolve_inputs(self, context: IntakeContext, request: RunRequest) -> PromoRunInputs:
+        if not isinstance(request, PromoRunRequest):
+            raise TypeError("promo intake given another kind's request")
+        track, plan_row, lyrics_row = await _read_track(context)
+        language = request.language
+        if language is None and lyrics_row is not None:
+            language = decode_lyrics(lyrics_row).language
+        if language is None:
+            language = await _artist_default_language(context, track)
+        if language is None:
+            raise StudioDocumentInvalid((DocumentIssue("language", "language_required"),))
+        return PromoRunInputs(
+            plan_version_id=plan_row.id if plan_row is not None else None,
+            lyrics_version_id=lyrics_row.id if lyrics_row is not None else None,
+            language=language,
+        )
+
+
 _INTAKES: dict[type, RunIntake] = {
     PlanRunRequest: PlanIntake(),
     LyricsRunRequest: LyricsIntake(),
     ReviseLyricsRunRequest: ReviseLyricsIntake(),
     StoryboardRunRequest: StoryboardIntake(),
     ShotPromptRunRequest: ShotPromptIntake(),
+    PromoRunRequest: PromoIntake(),
 }
 
 

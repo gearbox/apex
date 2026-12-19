@@ -37,6 +37,7 @@ __all__ = [
     "PlanOutcome",
     "PlanReady",
     "PlanRun",
+    "PromoReady",
     "RunOutcome",
     "RunRefused",
     "RunRejected",
@@ -220,8 +221,22 @@ class ShotPromptReady:
     prompt: str
 
 
+@dataclass(frozen=True, slots=True)
+class PromoReady:
+    """The requested caption and story passed validation; unrequested fields are ``None``."""
+
+    caption: str | None
+    story: str | None
+
+
 type RunOutcome = (
-    PlanReady | LyricsReady | StoryboardReady | ShotPromptReady | RunRefused | RunRejected
+    PlanReady
+    | LyricsReady
+    | StoryboardReady
+    | ShotPromptReady
+    | PromoReady
+    | RunRefused
+    | RunRejected
 )
 
 

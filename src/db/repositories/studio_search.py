@@ -90,11 +90,19 @@ def _project_statement(pattern: str, user_id: UUID, product_id: str) -> Select[*
 
 
 def _track_statement(pattern: str, user_id: UUID, product_id: str) -> Select[*tuple[Any, ...]]:
+    title_match = ilike_contains(StudioTrack.title, pattern)
+    caption_match = ilike_contains(StudioTrack.caption, pattern)
+    story_match = ilike_contains(StudioTrack.story, pattern)
+    matched = case(
+        (title_match, StudioTrack.title),
+        (caption_match, StudioTrack.caption),
+        else_=StudioTrack.story,
+    )
     return (
         select(
             StudioTrack.id.label("id"),
             StudioTrack.title.label("title"),
-            StudioTrack.title.label("matched_text"),
+            matched.label("matched_text"),
             StudioProjectProfile.artist_id.label("artist_id"),
             StudioTrack.library_project_id.label("project_id"),
             StudioTrack.id.label("track_id"),
@@ -110,7 +118,7 @@ def _track_statement(pattern: str, user_id: UUID, product_id: str) -> Select[*tu
         .where(
             StudioTrack.user_id == user_id,
             StudioTrack.product_id == product_id,
-            ilike_contains(StudioTrack.title, pattern),
+            title_match | caption_match | story_match,
         )
         .order_by(StudioTrack.created_at.desc(), StudioTrack.id.desc())
     )
