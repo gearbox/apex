@@ -41,7 +41,7 @@ from src.api.services.billing_errors import InsufficientBalanceError
 from src.api.services.legal.errors import LegalAcceptanceRequiredError
 from src.api.services.token_revocation import TokenRevocationService
 from src.core.product_registry import VEX_CONFIG
-from src.db.models.studio_chat import StudioArtistChat
+from src.db.models.studio_chat import StudioArtistChat, StudioMemoryDraft
 from src.studio.chat.draft import MemoryDraftDraft
 from src.studio.errors import StudioError
 from src.studio.services.chat import ChatService
@@ -52,6 +52,7 @@ from tests.legal_support import TEST_LEGAL_REGISTRY
 from tests.llm_support import FakeLlm
 from tests.studio_chat_support import reply
 from tests.studio_runs_support import SECRET
+from tests.studio_support import make_prices
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -106,6 +107,11 @@ def _build_app(world: ChatWorld, recorder: RecordingSupervisor) -> Litestar:
             session,
             billing=BillingService(),
             settings=world.settings,
+            prices=make_prices(
+                **{kind.value: price for kind, price in world.settings.studio_run_prices.items()},
+                chat_message=world.settings.studio_chat_message_price,
+                memory_draft=world.settings.studio_memory_draft_price,
+            ),
             events=StudioChatEvents(world.bus),  # type: ignore[arg-type]
             assembler=ArtistChatContextAssembler(),
             supervisor=recorder,  # type: ignore[arg-type]
@@ -116,6 +122,11 @@ def _build_app(world: ChatWorld, recorder: RecordingSupervisor) -> Litestar:
             session,
             billing=BillingService(),
             settings=world.settings,
+            prices=make_prices(
+                **{kind.value: price for kind, price in world.settings.studio_run_prices.items()},
+                chat_message=world.settings.studio_chat_message_price,
+                memory_draft=world.settings.studio_memory_draft_price,
+            ),
             events=StudioChatEvents(world.bus),  # type: ignore[arg-type]
             supervisor=recorder,  # type: ignore[arg-type]
         )
@@ -192,9 +203,11 @@ async def _send(
     chat_id: str,
     content: str = "Where did you grow up?",
     client_message_id: str | None = None,
+    expected_tokens: int | None = None,
 ) -> Any:
+    query = "" if expected_tokens is None else f"?expected_tokens={expected_tokens}"
     return await client.post(
-        f"{S}/chats/{chat_id}/messages",
+        f"{S}/chats/{chat_id}/messages{query}",
         headers=actor.headers,
         json={"client_message_id": client_message_id or str(uuid4()), "content": content},
     )
@@ -356,7 +369,7 @@ class TestSending:
             "message_count"
         ] == 2
 
-    async def test_a_resent_message_is_202_with_the_same_pair_and_no_second_job(
+    async def test_a_resent_message_is_200_with_the_same_pair_and_no_second_job(
         self,
         client: AsyncTestClient[Litestar],
         recorder: RecordingSupervisor,
@@ -365,10 +378,10 @@ class TestSending:
     ) -> None:
         chat_id = await _new_chat(client, actor)
         cid = str(uuid4())
-        first = await _send(client, actor, chat_id, "Hello", cid)
-        again = await _send(client, actor, chat_id, "Hello", cid)
+        first = await _send(client, actor, chat_id, "Hello", cid, expected_tokens=1)
+        again = await _send(client, actor, chat_id, "Hello", cid, expected_tokens=999)
 
-        assert (first.status_code, again.status_code) == (202, 202)
+        assert (first.status_code, again.status_code) == (202, 200)
         assert again.json()["artist_message"]["id"] == first.json()["artist_message"]["id"]
         assert len(recorder.replies) == 1
         assert await world.refunds_and_debits(actor) == (1, 0)
@@ -376,6 +389,43 @@ class TestSending:
         conflict = await _send(client, actor, chat_id, "Something else", cid)
         assert conflict.status_code == 409
         assert conflict.json()["error"] == "idempotency_conflict"
+
+    async def test_quote_guard_rejects_before_writing_a_message_pair_or_reservation(
+        self,
+        client: AsyncTestClient[Litestar],
+        world: ChatWorld,
+        recorder: RecordingSupervisor,
+        actor: Actor,
+    ) -> None:
+        chat_id = await _new_chat(client, actor)
+        balance = await world.balance(actor)
+
+        from structlog.testing import capture_logs
+
+        with capture_logs() as logs:
+            stale = await _send(client, actor, chat_id, expected_tokens=2)
+        assert (stale.status_code, stale.json()["error"]) == (409, "quote_changed")
+        assert stale.json()["detail"] == {"total_tokens": 1}
+        price_logs = [entry for entry in logs if entry["event"] == "studio.price.quote_changed"]
+        assert len(price_logs) == 1
+        assert {key: price_logs[0][key] for key in ("surface", "expected", "actual")} == {
+            "surface": "chat_message",
+            "expected": 2,
+            "actual": 1,
+        }
+        assert price_logs[0]["log_level"] == "info"
+        assert not {"text", "message", "content", "prompt"} & price_logs[0].keys()
+        assert await world.messages(UUID(chat_id)) == []
+        assert await world.usage(actor) == 0
+        assert await world.balance(actor) == balance
+        assert recorder.replies == []
+
+        negative = await _send(client, actor, chat_id, expected_tokens=-1)
+        assert negative.status_code == 400
+        assert await world.messages(UUID(chat_id)) == []
+
+        accepted = await _send(client, actor, chat_id, expected_tokens=1)
+        assert accepted.status_code == 202, accepted.text
 
     async def test_409_while_a_reply_is_pending(
         self, client: AsyncTestClient[Litestar], actor: Actor
@@ -599,6 +649,63 @@ class TestMemoryDrafts:
             json={"title": "Typed by hand", "body": "b"},
         )
         assert plain.json()["origin"] == "user"
+
+    async def test_memory_draft_quote_guard_and_replay_order(
+        self,
+        client: AsyncTestClient[Litestar],
+        world: ChatWorld,
+        recorder: RecordingSupervisor,
+        actor: Actor,
+    ) -> None:
+        chat_id = await _new_chat(client, actor)
+        sent = await _send(client, actor, chat_id)
+        message_id = sent.json()["user_message"]["id"]
+        balance = await world.balance(actor)
+        usage = await world.usage(actor)
+
+        from structlog.testing import capture_logs
+
+        with capture_logs() as logs:
+            stale = await client.post(
+                f"{S}/chat-messages/{message_id}/memory-draft?expected_tokens=2",
+                headers={**actor.headers, "Idempotency-Key": "draft-price"},
+            )
+        assert (stale.status_code, stale.json()["error"]) == (409, "quote_changed")
+        assert stale.json()["detail"] == {"total_tokens": 1}
+        price_logs = [entry for entry in logs if entry["event"] == "studio.price.quote_changed"]
+        assert len(price_logs) == 1
+        assert {key: price_logs[0][key] for key in ("surface", "expected", "actual")} == {
+            "surface": "memory_draft",
+            "expected": 2,
+            "actual": 1,
+        }
+        assert price_logs[0]["log_level"] == "info"
+        assert not {"text", "message", "content", "prompt"} & price_logs[0].keys()
+        assert await world.count(StudioMemoryDraft, actor) == 0
+        assert await world.usage(actor) == usage
+        assert await world.balance(actor) == balance
+        assert recorder.drafts == []
+
+        negative = await client.post(
+            f"{S}/chat-messages/{message_id}/memory-draft?expected_tokens=-1",
+            headers={**actor.headers, "Idempotency-Key": "draft-negative"},
+        )
+        assert negative.status_code == 400
+        assert await world.count(StudioMemoryDraft, actor) == 0
+
+        accepted = await client.post(
+            f"{S}/chat-messages/{message_id}/memory-draft?expected_tokens=1",
+            headers={**actor.headers, "Idempotency-Key": "draft-price"},
+        )
+        replay = await client.post(
+            f"{S}/chat-messages/{message_id}/memory-draft?expected_tokens=999",
+            headers={**actor.headers, "Idempotency-Key": "draft-price"},
+        )
+        assert (accepted.status_code, replay.status_code) == (202, 200)
+        assert replay.json()["id"] == accepted.json()["id"]
+        assert await world.count(StudioMemoryDraft, actor) == 1
+        assert await world.usage(actor) == usage + 1
+        assert len(recorder.drafts) == 1
 
     async def test_a_client_cannot_set_the_origin_directly(
         self, client: AsyncTestClient[Litestar], actor: Actor

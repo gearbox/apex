@@ -36,7 +36,8 @@ if TYPE_CHECKING:
 
 _ERRORS = {
     400: ResponseSpec(
-        data_container=ErrorEnvelope, description="idempotency_key_required (missing or invalid)."
+        data_container=ErrorEnvelope,
+        description="idempotency_key_required (missing or invalid), or invalid expected_tokens.",
     ),
     402: ResponseSpec(data_container=ErrorEnvelope, description="Insufficient token balance."),
     404: ResponseSpec(
@@ -50,7 +51,8 @@ _ERRORS = {
         data_container=ErrorEnvelope,
         description=(
             "run_in_progress, run_limit_reached, run_not_cancellable, idempotency_conflict, "
-            "plan_required (lyrics) or lyrics_required (revise_lyrics)."
+            "plan_required (lyrics), lyrics_required (revise_lyrics) or quote_changed "
+            "(detail.total_tokens)."
         ),
     ),
     422: ResponseSpec(
@@ -102,6 +104,16 @@ class StudioRunController(Controller):
                 ),
             ),
         ] = None,
+        expected_tokens: Annotated[
+            int | None,
+            Parameter(
+                query="expected_tokens",
+                ge=0,
+                required=False,
+                schema_extra={"minimum": 0},
+                description="The price the user saw; a different current price is 409 quote_changed.",
+            ),
+        ] = None,
     ) -> Response[RunOut]:
         """Queue a run (``plan``, ``lyrics`` or ``revise_lyrics``).
 
@@ -116,6 +128,7 @@ class StudioRunController(Controller):
             idempotency_key=idempotency_key_header,
             user_id=current_user_id,
             product_id=product_id,
+            expected_tokens=expected_tokens,
         )
         # Durable first: the event tells the client to fetch a row that must already exist.
         await session.commit()

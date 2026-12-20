@@ -46,6 +46,7 @@ from src.studio.errors import (
     RunRateLimited,
     StudioNotFound,
 )
+from src.studio.pricing import check_expected_price
 from src.studio.services.mappers import run_out
 from src.studio.services.run_kinds.intake import IntakeContext, check_memory_pins, intake_for
 
@@ -59,6 +60,7 @@ if TYPE_CHECKING:
     from src.core.config import Settings
     from src.core.enums import StudioRunKind
     from src.db.models.studio import StudioRun
+    from src.studio.pricing import StudioPriceBook
     from src.studio.run_requests import ResolvedRunInputs, RunRequest
     from src.studio.services.run_events import StudioRunEvents
 
@@ -116,11 +118,13 @@ class StudioRunService:
         *,
         billing: BillingService,
         settings: Settings,
+        prices: StudioPriceBook,
         events: StudioRunEvents,
     ) -> None:
         self._session = session
         self._billing = billing
         self._settings = settings
+        self._prices = prices
         self._events = events
         self._runs = StudioRunRepository(session)
         self._tracks = StudioTrackRepository(session)
@@ -136,6 +140,7 @@ class StudioRunService:
         idempotency_key: str | None,
         user_id: UUID,
         product_id: str,
+        expected_tokens: int | None = None,
     ) -> RunWrite:
         """Accept a run (or replay it): validate, resolve its inputs, check the limits, insert it
         ``queued``, reserve.
@@ -165,6 +170,7 @@ class StudioRunService:
                 valid today, a target that does not fit), or a pinned memory cannot be used
                 (``memory_ids``: no artist, unknown, archived, repeated, over the budget).
             IdempotencyConflict: The key belongs to a different request.
+            QuoteChanged: The confirmed price differs from the current price.
             StudioNotFound: The track is not the caller's.
             PlanRequired: ``lyrics`` without a plan to write for.
             PlanVersionNotFound: The named plan is not a plan version of this track.
@@ -193,6 +199,18 @@ class StudioRunService:
         if replay is not None:
             return replay
 
+        kind = intake.kind
+        price = self._prices.run(kind)
+        if expected_tokens is not None and expected_tokens != price:
+            logger.info(
+                "studio.price.quote_changed",
+                surface="run",
+                kind=kind.value,
+                expected=expected_tokens,
+                actual=price,
+            )
+        check_expected_price(expected_tokens, price)
+
         intake_context = IntakeContext(self._session, track_id, user_id, product_id)
         inputs = await intake.resolve_inputs(intake_context, normalized)
         # Pins are validated like every other input: now, with no charge (P2b-1).
@@ -215,13 +233,11 @@ class StudioRunService:
         ):
             raise RunLimitReached
 
-        kind = intake.kind
         model_key = model_key_for(
             kind,
             by_kind=self._settings.studio_llm_model_by_kind,
             default_key=self._settings.llm_default_model,
         )
-        price = self._settings.studio_run_prices[kind]
         try:
             return await self._insert_and_reserve(
                 track_id=track_id,

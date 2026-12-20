@@ -72,7 +72,6 @@ from src.studio.errors import (
     DocumentIssue,
     IdempotencyConflict,
     IdempotencyKeyRequired,
-    QuoteChanged,
     ShotNotFound,
     ShotPromptTooLong,
     ShotTakeLimit,
@@ -85,6 +84,7 @@ from src.studio.errors import (
     TakeNotReady,
     TakesQueueFull,
 )
+from src.studio.pricing import check_expected_price
 from src.studio.services.take_cast import load_cast_render_info
 from src.studio.services.track_audio import lock_owned_audio
 from src.studio.storyboard import decode_stored_storyboard
@@ -621,8 +621,7 @@ class StudioTakeService:
 
         prices = [await self._price(plan, normalized.resolution) for plan in plans]
         total = sum(prices)
-        if total != normalized.expected_tokens:
-            raise QuoteChanged(total)
+        check_expected_price(normalized.expected_tokens, total)
         account = await self._billing.resolve_account_for_user(user_id, session=self._session)
         # This is deliberately a non-locking pre-check: each take reserves tokens when the worker
         # submits it, and a later reservation failure follows the ordinary insufficient-token path.

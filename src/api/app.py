@@ -76,6 +76,7 @@ from src.api.routes.studio_cast import StudioCastController
 from src.api.routes.studio_chat import StudioChatController
 from src.api.routes.studio_final_cuts import StudioFinalCutController
 from src.api.routes.studio_memories import StudioMemoryController
+from src.api.routes.studio_prices import StudioPricesController
 from src.api.routes.studio_projects import StudioProjectController
 from src.api.routes.studio_runs import StudioRunController
 from src.api.routes.studio_storyboards import (
@@ -685,6 +686,7 @@ def create_app() -> Litestar:
             StudioChatController,
             StudioMemoryController,
             StudioProjectController,
+            StudioPricesController,
             StudioRunController,
             StudioSunoGenerationController,
             StudioTakeController,
