@@ -305,6 +305,7 @@ def _normalized_promo(request: PromoRunRequest, issues: list[DocumentIssue]) -> 
         if field in seen:
             issues.append(DocumentIssue(f"fields[{index}]", "duplicate_field"))
         seen.add(field)
+    fields = tuple(field for field in ("caption", "story") if field in request.fields)
 
     current_caption = None
     if request.current_caption is not None:
@@ -326,6 +327,7 @@ def _normalized_promo(request: PromoRunRequest, issues: list[DocumentIssue]) -> 
 
     return msgspec.structs.replace(
         request,
+        fields=fields,
         instruction=normalize_block(request.instruction),
         current_caption=current_caption,
         current_story=current_story,

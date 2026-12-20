@@ -1,4 +1,8 @@
-"""Pure checks for promo text, using the same normalizers as the track PATCH."""
+"""Pure promo checks reuse track PATCH normalizers and require complete source links verbatim.
+A link is any ``scheme://…``, ``www.…`` or scheme-less ``host.tld/path`` token; result links must
+equal a link from the field's starting text or instruction after identical trimming of trailing
+punctuation and unbalanced closing brackets.
+"""
 
 from __future__ import annotations
 
@@ -17,10 +21,22 @@ if TYPE_CHECKING:
     from src.studio.promo.drafts import PromoDraft
     from src.studio.run_requests import PromoField
 
-__all__ = ["URL_PATTERN", "PromoCheck", "check_promo"]
+__all__ = ["URL_PATTERN", "PromoCheck", "check_promo", "url_tokens"]
 
-URL_PATTERN: Final = re.compile(r"(?i)\bhttps?://\S+|\bwww\.\S+")
-_URL_TRAILING: Final = ".,;:!?)"
+_URL_STOP: Final = (
+    r"\s<>\"'`"
+    "\u201c\u201d\u2018\u2019\u00ab\u00bb\u2039\u203a\u300c\u300d\u300e\u300f"
+    "\u3010\u3011\u3008\u3009\u300a\u300b\uff08\uff09\u3002\uff0c\u3001\uff01"
+    "\uff1f\uff1b\uff1a\u2026"
+)
+URL_PATTERN: Final = re.compile(
+    rf"[a-z][a-z0-9+\-]*://[^{_URL_STOP}]+"
+    rf"|\bwww\.[^{_URL_STOP}]+"
+    rf"|\b(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{{2,63}}/[^{_URL_STOP}]*",
+    re.IGNORECASE | re.ASCII,
+)
+_TRAILING_PUNCTUATION: Final = ".,;:!?"
+_CLOSERS: Final = {")": "(", "]": "[", "}": "{"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,8 +48,26 @@ class PromoCheck:
     issues: tuple[DocumentIssue, ...]
 
 
-def _urls(value: str) -> tuple[str, ...]:
-    return tuple(match.group().rstrip(_URL_TRAILING) for match in URL_PATTERN.finditer(value))
+def _trim(token: str) -> str:
+    """Drop trailing punctuation and closers that have no opener inside the token."""
+    while token:
+        last = token[-1]
+        if last in _TRAILING_PUNCTUATION or (
+            last in _CLOSERS and token.count(last) > token.count(_CLOSERS[last])
+        ):
+            token = token[:-1]
+        else:
+            break
+    return token
+
+
+def url_tokens(value: str | None) -> frozenset[str]:
+    """Return complete link tokens using the same extraction and trimming rules for both sides."""
+    if not value:
+        return frozenset()
+    return frozenset(
+        token for token in (_trim(match.group()) for match in URL_PATTERN.finditer(value)) if token
+    )
 
 
 def _check_value(
@@ -50,8 +84,8 @@ def _check_value(
         issues.append(DocumentIssue(field, "invalid_character"))
 
     starting = snapshot.current_caption if field == "caption" else snapshot.current_story
-    sources = (starting or "", snapshot.instruction or "")
-    if any(not any(url in source for source in sources) for url in _urls(normalized)):
+    permitted = url_tokens(starting) | url_tokens(snapshot.instruction)
+    if url_tokens(normalized) - permitted:
         issues.append(DocumentIssue(field, "url_not_in_source"))
     return normalized, tuple(issues)
 

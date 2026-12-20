@@ -766,7 +766,7 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 ## `src/studio/promo/`
 
 - `src/studio/promo/__init__.py` — Pure promo-run context, draft validation and prompt construction.
-- `src/studio/promo/checks.py` — Pure checks for promo text, using the same normalizers as the track PATCH.
+- `src/studio/promo/checks.py` — Pure promo checks reuse track PATCH normalizers and require complete source links verbatim. A link is any `scheme://…`, `www.…` or scheme-less `host.tld/path`…
 - `src/studio/promo/context.py` — The frozen plan, lyrics and text context a promo run may use.
 - `src/studio/promo/drafts.py` — Strict model reply shape for the promo graph.
 

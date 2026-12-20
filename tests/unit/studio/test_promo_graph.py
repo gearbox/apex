@@ -78,6 +78,26 @@ async def test_a_passing_caption_is_frozen_and_only_story_is_reasked() -> None:
     assert "only these fields will be used: story" in llm.calls[1][-1].content
 
 
+async def test_a_truncated_source_link_reasks_caption_and_accepts_the_complete_link() -> None:
+    context = _context()
+    assert context.promo is not None
+    promo = msgspec.structs.replace(
+        context.promo,
+        current_caption="Listen at https://music.example.com/track/42",
+    )
+    context = msgspec.structs.replace(context, promo=promo)
+    llm = FakeLlm(
+        _draft("Out now https://music.example.com/track/4", "A good story"),
+        _draft("Out now https://music.example.com/track/42", "Ignored revised story"),
+    )
+
+    outcome, _ = await _run(llm, context)
+
+    assert outcome == PromoReady("Out now https://music.example.com/track/42", "A good story")
+    assert llm.call_count == 2
+    assert "only these fields will be used: caption" in llm.calls[1][-1].content
+
+
 async def test_three_bad_replies_are_rejected_with_promo_kind() -> None:
     llm = FakeLlm(_draft("", "story"), _draft("", "story"), _draft("", "story"))
     outcome, _ = await _run(llm)

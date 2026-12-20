@@ -705,7 +705,7 @@ The "AI" button of a take (§20). The model is shown the shot, its scene and the
 
 ```jsonc
 { "kind": "promo",
-  "fields": ["caption", "story"],       // optional; one or both, default both
+  "fields": ["caption", "story"],       // optional; one or both, default both; canonical order
   "instruction": "make it more intimate", // optional, ≤ 500 characters
   "current_caption": "…",                 // optional, 1–140 characters; requires caption in fields
   "current_story": "…",                   // optional, 1–4,000 characters; requires story in fields
@@ -714,7 +714,8 @@ The "AI" button of a take (§20). The model is shown the shot, its scene and the
 ```
 
 `fields` has one or two unique values, `caption` and/or `story`; each requested field gets one
-suggestion. Text is normalized with the same PATCH normalizers: captions use `normalize_text`
+suggestion. Stored and hashed requests order them as `caption`, then `story`. Text is normalized
+with the same PATCH normalizers: captions use `normalize_text`
 (one line), stories and instructions use `normalize_block` (line breaks are preserved). A blank
 starting value is `empty_after_normalization`; sending a `current_*` field without requesting that
 field is `field_not_requested`; repeats are `fields[i]` / `duplicate_field`. Limits are checked
@@ -729,8 +730,11 @@ or running promo pins those versions against deletion with `409 version_in_use_b
 At claim the model sees the track title, available plan and lyrics, artist and selected memories,
 language, requested fields, starting text for requested fields, and optional instruction. The
 starting text is the request's `current_caption` / `current_story` when supplied, otherwise that
-field's saved track value at claim. Only facts in those blocks may be used; the server also refuses
-a URL unless it appears verbatim in that field's starting text or the instruction (`url_not_in_source`).
+field's saved track value at claim. Only facts in those blocks may be used. A link is any
+`scheme://…`, `www.…` or `host.tld/path`. The result may contain one only if **the same complete link**
+appears in that field's starting text or in the instruction (`url_not_in_source`).
+Shortened, extended or re-spelled links are refused. A bare domain such as `soundcloud.com` is not
+treated as a link.
 
 - The result is `result_promo: { "caption": string | null, "story": string | null }`. Unrequested
   fields are `null`; the run never writes the track. **Accept** means put the suggestion in the

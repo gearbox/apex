@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from uuid import UUID
+
 import msgspec
 import pytest
 
 from src.studio.errors import StudioDocumentInvalid
 from src.studio.run_requests import PromoRunRequest, RunRequest, normalize_run_request
+from src.studio.services.run import _request_hash
 
 pytestmark = pytest.mark.unit
 
@@ -27,6 +30,14 @@ def test_fields_must_be_unique() -> None:
     assert _issues(PromoRunRequest(fields=("caption", "caption"))) == [
         ("fields[1]", "duplicate_field")
     ]
+
+
+def test_fields_are_canonicalized_before_the_request_is_hashed() -> None:
+    reverse_order = normalize_run_request(PromoRunRequest(fields=("story", "caption")))
+    default_order = normalize_run_request(PromoRunRequest(fields=("caption", "story")))
+
+    assert reverse_order.fields == ("caption", "story")
+    assert _request_hash(UUID(int=1), reverse_order) == _request_hash(UUID(int=1), default_order)
 
 
 def test_a_current_field_must_be_requested() -> None:

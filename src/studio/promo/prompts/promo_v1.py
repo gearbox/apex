@@ -62,10 +62,8 @@ def _user_blocks(context: RunContextSnapshot, promo: PromoSnapshot) -> tuple[str
     blocks = [block("track", f"title: {clean(context.track_title)}")]
     if promo.plan is not None:
         blocks.append(plan_block(promo.plan))
-    if promo.lyrics is not None and promo.plan is not None:
-        lyrics = lyrics_block(promo.lyrics, promo.plan)
-        if lyrics != "<lyrics>\n\n</lyrics>":
-            blocks.append(lyrics)
+    if promo.lyrics is not None and promo.plan is not None and promo.lyrics.sections:
+        blocks.append(lyrics_block(promo.lyrics, promo.plan))
     if context.artist is not None:
         blocks.append(block("artist", artist_lines(context.artist)))
     if memories := memories_block(context.memories):

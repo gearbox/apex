@@ -71,6 +71,14 @@ def test_context_blocks_have_a_fixed_order_and_reuse_plan_and_lyrics_projections
     assert "Never name real artists" in system.content
 
 
+def test_empty_lyrics_sections_do_not_render_a_lyrics_block() -> None:
+    from src.studio.documents import LyricsDocument
+
+    _, user = build_messages(_context(lyrics=LyricsDocument(language="en", sections=())))
+
+    assert "<lyrics>" not in user.content
+
+
 def test_memory_rule_and_block_only_appear_when_memories_are_present() -> None:
     system, user = build_messages(_context(memories=()))
     assert "<artist_memories>" not in system.content
