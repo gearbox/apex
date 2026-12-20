@@ -597,7 +597,7 @@ Other statuses: `404` (not your track, any product mismatch, studio off), `400` 
 
 ## 11. Planner runs
 
-A **run** is an asynchronous LLM job on a track. There are five kinds in the wire union on `kind`:
+A **run** is an asynchronous LLM job on a track. There are six kinds in the wire union on `kind`:
 
 | `kind` | What it does | Result |
 |---|---|---|
@@ -606,14 +606,15 @@ A **run** is an asynchronous LLM job on a track. There are five kinds in the wir
 | `revise_lyrics` | the model rewrites whole sections and/or single lines of existing lyrics, following an instruction | a new **lyrics** version |
 | `storyboard` | the director cuts a music video to an audio version and complete timeline (§19) | a new **storyboard** version |
 | `shot_prompt` | the model rewrites the video prompt of **one storyboard shot** for a take (§20) | **text**: `RunOut.result_text` (no version) |
+| `promo` | the model drafts a track's caption and/or behind-the-track story | **text**: `RunOut.result_promo` (no version) |
 
-For the first four kinds the server validates what the model returns **exactly as it would validate a document typed by the user**, and saves it as an **ordinary version** (`origin: "llm"`, never made current). A `shot_prompt` run saves nothing but its text on the run itself, and does not hold the track (see its subsection).
+For `plan`, `lyrics`, `revise_lyrics` and `storyboard`, the server validates what the model returns **exactly as it would validate a document typed by the user**, and saves it as an **ordinary version** (`origin: "llm"`, never made current). A `shot_prompt` or `promo` run saves only its text on the run itself and does not hold the track (see their subsections).
 
-> **Privacy — tell the user.** What a run sends to the **configured LLM provider**: the track title, the project concept, the artist (name, persona, voice notes, style tags, things to avoid, aesthetic references) and the **artist memories the run uses** (title, date, salience, themes, imagery and body: §12); for `plan` the brief and a short summary of the track's current plan; for `lyrics` the **whole plan** (title, idea, tempo, tags, every section with its delivery, tags and notes), the optional brief and the avoid words; for `revise_lyrics` the plan, the **current lyrics**, the targets, the instruction and the avoid words. A `storyboard` run also sends audio timing and analysis summaries, the requested aspect ratio, and the selected cast's text fields (§19). A `shot_prompt` run sends the shot (its description, camera, the scene's setting, the storyboard's style), the shot's cast (names, appearance notes, the look's name), the lyric lines sung during the shot, the prompt it starts from and the optional instruction (§20). Nothing else leaves the server; a run is never traced to any third-party observability service. The server never logs any of it.
+> **Privacy — tell the user.** What a run sends to the **configured LLM provider**: the track title, the project concept, the artist (name, persona, voice notes, style tags, things to avoid, aesthetic references) and the **artist memories the run uses** (title, date, salience, themes, imagery and body: §12); for `plan` the brief and a short summary of the track's current plan; for `lyrics` the **whole plan** (title, idea, tempo, tags, every section with its delivery, tags and notes), the optional brief and the avoid words; for `revise_lyrics` the plan, the **current lyrics**, the targets, the instruction and the avoid words. A `storyboard` run also sends audio timing and analysis summaries, the requested aspect ratio, and the selected cast's text fields (§19). A `shot_prompt` run sends the shot (its description, camera, the scene's setting, the storyboard's style), the shot's cast (names, appearance notes, the look's name), the lyric lines sung during the shot, the prompt it starts from and the optional instruction (§20). A `promo` run sends the track's current plan and lyrics when present, the artist and selected memories, the language, requested fields, any starting caption/story and optional instruction. Nothing else leaves the server; a run is never traced to any third-party observability service. The server never logs any of it.
 
 ### Gating
 
-Runs sit behind **their own switch**, because they spend money: `STUDIO_RUNS_ENABLED` (default off) **and** the studio gate of §1. While either is off, **all four** run routes answer `404 {"error": "not_found"}` (before authentication). A `404` on `POST …/runs` therefore means "planner runs are off" — hide the "Plan with AI" action; the rest of the studio keeps working. A user never chooses the model; the operator configures it: the shared model registry (`LLM_MODELS` / `LLM_DEFAULT_MODEL`, used by every feature that calls a model) and, per run kind, the studio's own routing (`STUDIO_LLM_MODEL_BY_KIND`).
+Runs sit behind **their own switch**, because they spend money: `STUDIO_RUNS_ENABLED` (default off) **and** the studio gate of §1. While either is off, all run routes answer `404 {"error": "not_found"}` (before authentication). A `404` on `POST …/runs` therefore means "planner runs are off" — hide the "Plan with AI" action; the rest of the studio keeps working. A user never chooses the model; the operator configures it: the shared model registry (`LLM_MODELS` / `LLM_DEFAULT_MODEL`, used by every feature that calls a model) and, per run kind, the studio's own routing (`STUDIO_LLM_MODEL_BY_KIND`).
 
 ### Endpoints
 
@@ -642,7 +643,7 @@ Content-Type: application/json
 
 - `brief`: 1–4000 characters. It is NFC-normalized like every studio string, and the 4000 limit is re-checked **after** normalization (`422 document_invalid`, issue `brief` `too_long_after_normalization`; a blank brief is `empty_after_normalization`).
 - `memory_ids` (≤ 50) and `auto_fill` exist on **every** kind and mean the same everywhere; see "Artist memories in a run" below and §12.
-- Unknown fields are refused (`400`) in every kind. `kind` is the discriminant: `plan`, `lyrics`, `revise_lyrics`, `storyboard` (§19) or `shot_prompt` (below). `shot_prompt` takes no `memory_ids` or `auto_fill`: it uses no artist memories.
+- Unknown fields are refused (`400`) in every kind. `kind` is the discriminant: `plan`, `lyrics`, `revise_lyrics`, `storyboard` (§19), `shot_prompt` or `promo` (below). `shot_prompt` takes no `memory_ids` or `auto_fill`: it uses no artist memories.
 - The response is a **`RunOut`** (below) with `status: "queued"`, `revision: 1`. `202` means "accepted"; the work happens in the background.
 
 #### `kind: "lyrics"` — write lyrics for a plan
@@ -696,9 +697,57 @@ The "AI" button of a take (§20). The model is shown the shot, its scene and the
 - The result is **text**: a succeeded run has `result_text` set (and no `result_*_version_id`, no storyboard). **Nothing is saved and no take is queued**: the user reads it and sends it as the prompt of a take with `prompt_source: "ai"`.
 - **Image names survive.** Every `Image N` / `Image N–M` name of the starting prompt must appear, unchanged in meaning, in the result: the numbers tell the video model which reference picture is whom. The server checks that (dashes and spacing do not matter); a prompt that dropped one, is empty, is over the limit or holds U+0000 is sent back **once** with the issues. A second failure ends the run `failed` / `shot_prompt_invalid` (refunded); `error_detail` is `{ "issues": [{ "path": "prompt", "code": "image_marker_missing" | "too_long" | "empty_after_normalization" | "invalid_character" }] }` (or `{ "path": "", "code": "invalid_draft" }` when the model never produced a usable reply). At most **2** model calls.
 - A content-policy refusal is `content_policy_refused` (refunded), as for every kind.
-- **It does not hold the track.** A `shot_prompt` run does not count toward "one active run per track": it can run beside a planner or director run. Instead there is **one active `shot_prompt` run per shot of a storyboard** (a second for the same shot is `409 run_in_progress`); runs on different shots of one track run at the same time. It still counts toward the user's active-run limit and the hourly limit, and its price is `STUDIO_RUN_PRICES["shot_prompt"]` (default 1).
+- **It does not hold the track.** A `shot_prompt` run does not count toward the track-wide active-run limit: it can run beside a planner or director run. Instead there is **one active `shot_prompt` run per shot of a storyboard** (a second for the same shot is `409 run_in_progress`); runs on different shots of one track run at the same time. It still counts toward the user's active-run limit and the hourly limit, and its price is `STUDIO_RUN_PRICES["shot_prompt"]` (default 1). A `promo` run also leaves the track-wide limit, with its own one-active-per-track limit below.
 - While such a run is active, its storyboard cannot be deleted (`409 storyboard_in_use_by_run`) nor its audio version (`409 audio_in_use_by_run`, §19), and its track cannot be deleted (`409 run_in_progress`).
 - Errors at submit: `404 storyboard_not_found` (unknown, another user's, or **another track's** storyboard), `404 shot_not_found` (the storyboard has no such shot). Nothing is charged for either.
+
+#### `kind: "promo"` — draft caption and story copy
+
+```jsonc
+{ "kind": "promo",
+  "fields": ["caption", "story"],       // optional; one or both, default both; canonical order
+  "instruction": "make it more intimate", // optional, ≤ 500 characters
+  "current_caption": "…",                 // optional, 1–140 characters; requires caption in fields
+  "current_story": "…",                   // optional, 1–4,000 characters; requires story in fields
+  "language": "en",                       // optional; default: current lyrics, then artist
+  "memory_ids": [], "auto_fill": true }
+```
+
+`fields` has one or two unique values, `caption` and/or `story`; each requested field gets one
+suggestion. Stored and hashed requests order them as `caption`, then `story`. Text is normalized
+with the same PATCH normalizers: captions use `normalize_text`
+(one line), stories and instructions use `normalize_block` (line breaks are preserved). A blank
+starting value is `empty_after_normalization`; sending a `current_*` field without requesting that
+field is `field_not_requested`; repeats are `fields[i]` / `duplicate_field`. Limits are checked
+again after NFC normalization, and U+0000 is refused.
+
+The language is the request's value, else the language of the current lyrics, else the project's
+artist default. With none, submit fails `422 document_invalid`, issue `language` /
+`language_required`, before a run or charge is written. The current plan and lyrics ids are fixed at
+submit; either or both may be absent, including on an instrumental track with no lyrics. A queued
+or running promo pins those versions against deletion with `409 version_in_use_by_run`.
+
+At claim the model sees the track title, available plan and lyrics, artist and selected memories,
+language, requested fields, starting text for requested fields, and optional instruction. The
+starting text is the request's `current_caption` / `current_story` when supplied, otherwise that
+field's saved track value at claim. Only facts in those blocks may be used. A link is any
+`scheme://…`, `www.…` or `host.tld/path`. The result may contain one only if **the same complete link**
+appears in that field's starting text or in the instruction (`url_not_in_source`).
+Shortened, extended or re-spelled links are refused. A bare domain such as `soundcloud.com` is not
+treated as a link.
+
+- The result is `result_promo: { "caption": string | null, "story": string | null }`. Unrequested
+  fields are `null`; the run never writes the track. **Accept** means put the suggestion in the
+  form and save it through the existing `PATCH`.
+- A failing field is re-asked at most twice while passing fields stay frozen. After three model
+  calls, any remaining issue fails `promo_invalid` and refunds the run; `error_detail.issues`
+  carries only paths and codes (`empty_after_normalization`, `too_long`, `invalid_character`,
+  `url_not_in_source`, or a blank path with `invalid_draft`). A content-policy refusal is
+  `content_policy_refused`, refunded, with any named memory ids.
+- A promo does not hold the track and may run beside a plan, lyrics, storyboard or shot-prompt run.
+  There is at most one active promo per track; a second gets `409 run_in_progress`. It still counts
+  toward active and hourly user limits and track deletion refusal. Its price is
+  `STUDIO_RUN_PRICES["promo"]` (default 1 token).
 
 #### What a run works on is fixed when it is accepted
 
@@ -718,10 +767,11 @@ A version that a **queued or running** run takes as input cannot be deleted (`40
 | `revise_lyrics`: a section target is not a section of the lyrics' plan | `422` — `targets.sections[i]` / `unknown_section` |
 | `revise_lyrics`: a section target is an instrumental section | `422` — `targets.sections[i]` / `instrumental_section` |
 | `revise_lyrics`: a line target's section has no lines, or `line` is past its last line | `422` — `targets.lines[i]` / `line_out_of_range` |
+| `promo`: request has no language, current lyrics language or artist default | `422 document_invalid` — `language` / `language_required` |
 
 All target problems are reported together in one `422`.
 
-**Language** (`lyrics`): the request's `language`, else the language of the track's **current lyrics**, else the project artist's default language; with none of them the request is `422 language_required`.
+**Language** (`lyrics`, `promo`): the request's `language`, else the language of the track's **current lyrics**, else the project artist's default language; with none of them the request is `422 language_required`.
 **Reservation.** The run's price (default **1 token**, configured per kind) is **reserved when the run is accepted**, in the same transaction that creates it: a `402` leaves no run and no ledger row. The price is **refunded in full** when the run ends `failed` or `cancelled`, and kept when it `succeeded`. A price of `0` writes no ledger rows at all. Balance changes arrive as ordinary `balance.updated` events.
 
 #### Artist memories in a run
@@ -757,10 +807,11 @@ The same `Idempotency-Key` with the same body returns the **same run** with `200
 | `404` | `plan_version_not_found` / `lyrics_version_not_found` | the named input is not a version of this track and kind |
 | `404` | `storyboard_not_found` / `shot_not_found` | `shot_prompt`: the storyboard is not this track's, or has no such shot |
 | `409` | `plan_required` / `lyrics_required` | `lyrics` / `revise_lyrics` with nothing to work on |
-| `409` | `run_in_progress` | the track already has a `queued` or `running` run (**one active run per track**; a `shot_prompt` run is the exception: one per storyboard shot, and it does not hold the track) |
+| `409` | `run_in_progress` | an active track-wide run already exists, or the one-active-per-shot / one-active-promo limit was reached; `shot_prompt` and `promo` do not hold the track |
 | `409` | `run_limit_reached` | you already have 3 active runs (configurable) |
 | `409` | `idempotency_conflict` | see above |
 | `422` | `document_invalid` | the body is invalid after normalization, an input cannot be used (the table above), or a pinned memory cannot be used (the memories table above) — `detail.issues` |
+| `422` | `promo_invalid` | a `promo` result still fails its server checks after at most two revisions; refunded, with issue paths and codes only |
 | `429` | `run_rate_limited` | more than 30 runs accepted in the last hour (configurable). Every **accepted** run counts, however it ends (finished, failed, cancelled, refunded) and **whatever happens to it later: deleting the track, which removes its runs, does not give the allowance back** (a usage ledger the deletes do not reach). A replay of the same `Idempotency-Key` and a `402` count nothing |
 
 `409 run_in_progress` is also what `DELETE /v1/studio/tracks/{id}` answers while the track has an active run (a finished run never blocks a delete; deleting the track removes its runs). A Suno generation in progress blocks the delete with its own code, `suno_generation_in_progress` (§18).
@@ -769,7 +820,7 @@ The same `Idempotency-Key` with the same body returns the **same run** with `200
 
 ```jsonc
 { "id": "…", "track_id": "…",
-  "kind": "plan | lyrics | revise_lyrics | storyboard | shot_prompt",
+  "kind": "plan | lyrics | revise_lyrics | storyboard | shot_prompt | promo",
   "status": "queued | running | succeeded | failed | cancelled",
   "stage": null,                      // running only: "context" | "drafting" | "validating" | "revising" | "saving"
   "revision": 1,                      // strictly increases with every status or stage change
@@ -778,12 +829,13 @@ The same `Idempotency-Key` with the same body returns the **same run** with `200
   "result_lyrics_version_id": null,   // set when a lyrics / revise_lyrics run succeeded
   "result_storyboard_id": null,       // set when a storyboard run succeeded
   "result_text": null,                // set when a shot_prompt run succeeded: the rewritten prompt (≤ 4,096 characters; the owner's own text)
+  "result_promo": null,               // succeeded promo only: {"caption": string | null, "story": string | null}
   "cast_member_ids_used": [],         // set from the director's cast snapshot at claim
   "warnings": [],                     // [{ "code", "path", "count" }] (path / count null when they do not apply)
   "memory_ids_used": [],              // artist memories the model was given, in prompt order — ids only
   "error_code": null,                 // set when failed (table below)
   "error_detail": null,               // failed: issue paths and codes, or `memory_ids` — never model or user text
-  "llm_calls": 0,                     // model calls made (plan ≤ 3, lyrics ≤ 5, revise_lyrics ≤ 3)
+  "llm_calls": 0,                     // model calls made (promo ≤ 3; plan ≤ 3, lyrics ≤ 5, revise_lyrics ≤ 3)
   "created_at": "…", "started_at": null, "finished_at": null }
 ```
 
@@ -799,7 +851,7 @@ queued ──claim──▶ running ──▶ succeeded
 
 - A run is **terminal once**: `succeeded`, `failed` and `cancelled` never change again. `finished_at` is set exactly when the run is terminal.
 - `running` carries a `stage`: `context` (the worker froze what the model will be told) → `drafting` (first model call) → `validating` → `revising` ↔ `validating` (at most twice) → `saving`. Stages are informational; `status` is authoritative.
-- **Budget:** a `shot_prompt` run makes at most **2** model calls (the rewrite and one revision). A `plan` run makes at most **3** model calls (the first draft and two revisions), a `lyrics` run at most **5** (the draft and three fix rounds), a `revise_lyrics` run at most **3** (the revision and two fix rounds). A reply that is not valid JSON for the schema, or that answers lines nobody asked about, is re-asked inside the same budget. A fix round asks the model for replacements of exactly the lines that were rejected, one for one — every accepted line is frozen — or, when something structural is wrong (a missing section), for the whole reply again. The whole run has a **180 s** deadline; a run whose worker died is failed `run_timeout` and refunded — it is never executed twice.
+- **Budget:** a `shot_prompt` run makes at most **2** model calls (the rewrite and one revision). A `promo` run makes at most **3** (the draft and two revisions; passing fields stay frozen). A `plan` run makes at most **3** model calls (the first draft and two revisions), a `lyrics` run at most **5** (the draft and three fix rounds), a `revise_lyrics` run at most **3** (the revision and two fix rounds). A reply that is not valid JSON for the schema, or that answers lines nobody asked about, is re-asked inside the same budget. A fix round asks the model for replacements of exactly the lines that were rejected, one for one — every accepted line is frozen — or, when something structural is wrong (a missing section), for the whole reply again. The whole run has a **180 s** deadline; a run whose worker died is failed `run_timeout` and refunded — it is never executed twice.
 - **Cancel** works only while `queued`: `POST …/cancel` → `200` with `status: "cancelled"` and a full refund. A `running` or finished run answers `409 run_not_cancellable` (no free spend by start-and-cancel). Another user's run is `404`.
 
 #### `error_code` of a `failed` run

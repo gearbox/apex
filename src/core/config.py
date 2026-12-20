@@ -1102,10 +1102,12 @@ class Settings(BaseSettings):
             StudioRunKind.REVISE_LYRICS: 1,
             StudioRunKind.STORYBOARD: 1,
             StudioRunKind.SHOT_PROMPT: 1,
+            StudioRunKind.PROMO: 1,
         },
         description=(
             "Tokens charged per run kind (env STUDIO_RUN_PRICES, a JSON object). Reserved when the "
-            "run is accepted; refunded in full when it fails or is cancelled. 0 writes no ledger rows."
+            "run is accepted; a map without storyboard, shot_prompt or promo gets 1 for each. "
+            "Refunded in full when it fails or is cancelled. 0 writes no ledger rows."
         ),
     )
     studio_run_deadline_seconds: int = Field(
@@ -2834,9 +2836,10 @@ class Settings(BaseSettings):
         never an environment value (the API key itself is looked up when the registry is built,
         see ``src/llm/registry.py``).
         """
-        # Existing deployments can supply a prices map from before Storyboard / ShotPrompt existed.
+        # Existing deployments can supply a prices map from before Storyboard / ShotPrompt / Promo existed.
         self.studio_run_prices.setdefault(StudioRunKind.STORYBOARD, 1)
         self.studio_run_prices.setdefault(StudioRunKind.SHOT_PROMPT, 1)
+        self.studio_run_prices.setdefault(StudioRunKind.PROMO, 1)
         if missing_prices := set(StudioRunKind) - self.studio_run_prices.keys():
             raise ValueError(
                 "studio_run_prices must price every run kind (missing: "

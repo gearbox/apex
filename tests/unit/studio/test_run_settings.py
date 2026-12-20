@@ -136,11 +136,24 @@ class TestRunSettings:
             StudioRunKind.REVISE_LYRICS: 1,
             StudioRunKind.STORYBOARD: 1,
             StudioRunKind.SHOT_PROMPT: 1,
+            StudioRunKind.PROMO: 1,
         }
         assert settings.studio_run_deadline_seconds == 180
         assert settings.studio_run_max_concurrent == 4
         assert settings.studio_run_max_active_per_user == 3
         assert settings.studio_runs_per_user_per_hour == 30
+
+    def test_a_legacy_price_map_gets_the_promo_default(self) -> None:
+        settings = _settings(
+            studio_run_prices={
+                StudioRunKind.PLAN: 1,
+                StudioRunKind.LYRICS: 1,
+                StudioRunKind.REVISE_LYRICS: 1,
+                StudioRunKind.STORYBOARD: 1,
+                StudioRunKind.SHOT_PROMPT: 1,
+            }
+        )
+        assert settings.studio_run_prices[StudioRunKind.PROMO] == 1
 
 
 class TestTracingGuard:

@@ -20,6 +20,7 @@ from src.core.enums import (
 from src.studio.run_requests import (
     LyricsRunRequest,
     PlanRunRequest,
+    PromoRunRequest,
     ReviseLyricsRunRequest,
     RunRequest,
     ShotPromptRunRequest,
@@ -29,6 +30,8 @@ from src.studio.run_requests import (
 __all__ = [
     "LyricsRunRequest",
     "PlanRunRequest",
+    "PromoResultOut",
+    "PromoRunRequest",
     "ReviseLyricsRunRequest",
     "RunOut",
     "RunRequest",
@@ -45,6 +48,13 @@ class RunWarningOut(msgspec.Struct, kw_only=True):
     code: str
     path: str | None = None
     count: int | None = None
+
+
+class PromoResultOut(msgspec.Struct, forbid_unknown_fields=True, kw_only=True):
+    """The requested caption and/or story suggestion on a succeeded promo run."""
+
+    caption: str | None
+    story: str | None
 
 
 class RunOut(msgspec.Struct, kw_only=True):
@@ -65,6 +75,8 @@ class RunOut(msgspec.Struct, kw_only=True):
     result_text: str | None
     """The rewritten prompt of a succeeded ``shot_prompt`` run (<= 4,096 characters, the owner's
     own text); ``null`` for every other kind and for a run that did not succeed."""
+    result_promo: PromoResultOut | None
+    """The caption/story suggestion of a succeeded ``promo`` run; null for other states/kinds."""
     cast_member_ids_used: list[UUID]
     warnings: list[RunWarningOut]
     memory_ids_used: list[UUID]

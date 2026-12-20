@@ -23,6 +23,7 @@ from src.studio.errors import ParentVersionNotFound, StudioNotFound, VersionUnch
 from src.studio.planner.errors import PlannerStateError
 from src.studio.planner.outcome import RunWarning
 from src.studio.run_requests import (
+    PromoRunInputs,
     ResolvedRunInputs,
     RunInputs,
     RunRequest,
@@ -121,6 +122,8 @@ class SavedRun:
     result_storyboard_id: UUID | None = None
     result_text: str | None = None
     """What a ``shot_prompt`` run wrote: text, saved on the run itself (no version)."""
+    result_promo: Mapping[str, str | None] | None = None
+    """Caption/story suggestion stored on a succeeded promo run, never on the track."""
     warnings: tuple[RunWarning, ...] = ()
 
 
@@ -203,6 +206,8 @@ def require_inputs(run: StudioRun) -> ResolvedRunInputs:
         return msgspec.convert(run.inputs, StoryboardRunInputs)
     if run.kind == StudioRunKind.SHOT_PROMPT.value:
         return msgspec.convert(run.inputs, ShotPromptRunInputs)
+    if run.kind == StudioRunKind.PROMO.value:
+        return msgspec.convert(run.inputs, PromoRunInputs)
     return msgspec.convert(run.inputs, RunInputs)
 
 

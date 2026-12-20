@@ -1362,6 +1362,9 @@ class StudioRunKind(StrEnum):
     """A rewrite of one storyboard shot's video prompt (S4b-11). Its result is text
     (``result_text``), never a version, and it does not hold the track: one may run per shot of a
     storyboard, beside the track's own one active run."""
+    PROMO = "promo"
+    """Draft a track's caption and story as ``result_promo``, never a version. It does not hold
+    the track: one active promo may run beside the track's other runs."""
 
 
 class StudioRunStatus(StrEnum):

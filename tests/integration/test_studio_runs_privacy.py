@@ -21,6 +21,8 @@ import pytest
 from src.core.enums import StudioRunStage
 from src.llm.factory import LlmClientFactory
 from src.llm.port import LlmOutputInvalid, LlmUnavailable
+from src.studio.promo.drafts import PromoDraft
+from src.studio.run_requests import PromoRunRequest
 from src.studio.services.mappers import run_out
 from tests.llm_support import FakeLlm
 from tests.studio_llm import make_draft, make_section_draft
@@ -34,6 +36,11 @@ PERSONA = "SECRET-PERSONA"
 CONCEPT = "SECRET-CONCEPT"
 OUTPUT = "MODEL-OUTPUT-SECRET"
 SECRETS = (BRIEF, PERSONA, CONCEPT, OUTPUT, "neon noir", "SECRET-KEY-VALUE")
+PROMO_CAPTION = "PROMO-CAPTION-PRIVATE"
+PROMO_STORY = "PROMO-STORY-PRIVATE"
+PROMO_INSTRUCTION = "PROMO-INSTRUCTION-PRIVATE"
+PROMO_CURRENT = "PROMO-STARTING-TEXT-PRIVATE"
+PROMO_MEMORY = "PROMO-MEMORY-PRIVATE"
 
 
 def _records_text(caplog: pytest.LogCaptureFixture) -> str:
@@ -74,6 +81,37 @@ class TestLogs:
         text = _records_text(caplog)
         assert "studio.run.finished" in text  # the run was logged ...
         _assert_clean(text)  # ... without any of its text
+
+    async def test_a_promo_run_logs_no_promo_or_memory_text(
+        self, run_world: RunWorld, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        actor, track_id = await _world_with_artist(run_world)
+        await run_world.add_memory(actor, title="Promo memory", body=PROMO_MEMORY)
+        request = PromoRunRequest(
+            language="en",
+            instruction=PROMO_INSTRUCTION,
+            current_caption=PROMO_CURRENT,
+            current_story=PROMO_CURRENT,
+        )
+        await run_world.submit(actor, track_id, request=request)
+        draft = PromoDraft(
+            refusal=None,
+            refusal_memories=[],
+            caption=PROMO_CAPTION,
+            story=PROMO_STORY,
+        )
+        await run_world.drive(FakeLlm(draft))
+
+        text = _records_text(caplog)
+        assert "studio.run.finished" in text
+        for secret in (
+            PROMO_CAPTION,
+            PROMO_STORY,
+            PROMO_INSTRUCTION,
+            PROMO_CURRENT,
+            PROMO_MEMORY,
+        ):
+            assert secret not in text
 
     @pytest.mark.parametrize(
         "script",
