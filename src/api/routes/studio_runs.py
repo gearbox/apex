@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.api.dependencies.auth import get_current_user_id
 from src.api.schemas.errors import ErrorEnvelope
 from src.api.schemas.pagination import CursorPage
+from src.api.schemas.studio_prices import ExpectedTokensQuery
 from src.api.schemas.studio_runs import RunOut, RunRequest
 from src.api.security import auth_guard
 from src.api.security.studio import studio_feature_guard, studio_runs_guard
@@ -104,16 +105,7 @@ class StudioRunController(Controller):
                 ),
             ),
         ] = None,
-        expected_tokens: Annotated[
-            int | None,
-            Parameter(
-                query="expected_tokens",
-                ge=0,
-                required=False,
-                schema_extra={"minimum": 0},
-                description="The price the user saw; a different current price is 409 quote_changed.",
-            ),
-        ] = None,
+        expected_tokens: ExpectedTokensQuery = None,
     ) -> Response[RunOut]:
         """Queue a run (``plan``, ``lyrics`` or ``revise_lyrics``).
 

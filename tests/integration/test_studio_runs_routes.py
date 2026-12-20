@@ -17,6 +17,7 @@ from litestar.di import Provide
 from litestar.exceptions import HTTPException
 from litestar.testing import AsyncTestClient
 from sqlalchemy.ext.asyncio import AsyncSession  # noqa: TC002 - runtime: Litestar DI annotation
+from structlog.testing import capture_logs
 
 from src.api.app import (
     global_exception_handler,
@@ -228,8 +229,6 @@ class TestSubmit:
         track_id = await world.new_track(actor)
         balance = await world.balance(actor)
         ledger = [row.id for row in await world.ledger(actor)]
-
-        from structlog.testing import capture_logs
 
         with capture_logs() as logs:
             stale = await _post(client, actor, track_id, expected_tokens=2)

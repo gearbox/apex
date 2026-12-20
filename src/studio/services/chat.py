@@ -58,7 +58,7 @@ from src.studio.errors import (
     MessageNotFound,
     StudioDocumentInvalid,
 )
-from src.studio.pricing import check_expected_price
+from src.studio.pricing import PriceSurface, check_expected_price
 from src.studio.services.chat_mappers import chat_out, message_out
 from src.studio.validation import normalize_block, normalize_text
 
@@ -358,14 +358,7 @@ class ChatService:
         if replay is not None:
             return replay
         price = self._prices.chat_message()
-        if expected_tokens is not None and expected_tokens != price:
-            logger.info(
-                "studio.price.quote_changed",
-                surface="chat_message",
-                expected=expected_tokens,
-                actual=price,
-            )
-        check_expected_price(expected_tokens, price)
+        check_expected_price(expected_tokens, price, surface=PriceSurface.CHAT_MESSAGE)
         if await self._messages.has_pending_reply(chat_id, user_id=user_id, product_id=product_id):
             raise ChatReplyInProgress
         if chat.message_count + 2 > MAX_MESSAGES_PER_CHAT:

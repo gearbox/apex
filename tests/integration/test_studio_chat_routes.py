@@ -19,6 +19,7 @@ from litestar.di import Provide
 from litestar.exceptions import HTTPException
 from litestar.testing import AsyncTestClient
 from sqlalchemy.ext.asyncio import AsyncSession  # noqa: TC002 - runtime: Litestar DI annotation
+from structlog.testing import capture_logs
 
 from src.api.app import (
     global_exception_handler,
@@ -400,8 +401,6 @@ class TestSending:
         chat_id = await _new_chat(client, actor)
         balance = await world.balance(actor)
 
-        from structlog.testing import capture_logs
-
         with capture_logs() as logs:
             stale = await _send(client, actor, chat_id, expected_tokens=2)
         assert (stale.status_code, stale.json()["error"]) == (409, "quote_changed")
@@ -662,8 +661,6 @@ class TestMemoryDrafts:
         message_id = sent.json()["user_message"]["id"]
         balance = await world.balance(actor)
         usage = await world.usage(actor)
-
-        from structlog.testing import capture_logs
 
         with capture_logs() as logs:
             stale = await client.post(

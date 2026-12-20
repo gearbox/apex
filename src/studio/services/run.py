@@ -46,7 +46,7 @@ from src.studio.errors import (
     RunRateLimited,
     StudioNotFound,
 )
-from src.studio.pricing import check_expected_price
+from src.studio.pricing import PriceSurface, check_expected_price
 from src.studio.services.mappers import run_out
 from src.studio.services.run_kinds.intake import IntakeContext, check_memory_pins, intake_for
 
@@ -201,15 +201,7 @@ class StudioRunService:
 
         kind = intake.kind
         price = self._prices.run(kind)
-        if expected_tokens is not None and expected_tokens != price:
-            logger.info(
-                "studio.price.quote_changed",
-                surface="run",
-                kind=kind.value,
-                expected=expected_tokens,
-                actual=price,
-            )
-        check_expected_price(expected_tokens, price)
+        check_expected_price(expected_tokens, price, surface=PriceSurface.RUN, kind=kind)
 
         intake_context = IntakeContext(self._session, track_id, user_id, product_id)
         inputs = await intake.resolve_inputs(intake_context, normalized)

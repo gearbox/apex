@@ -7,8 +7,11 @@ its prices. The API composition root builds the settings-backed value.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import StrEnum
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
+
+import structlog
 
 from src.core.enums import StudioRunKind
 from src.studio.errors import QuoteChanged
@@ -16,7 +19,19 @@ from src.studio.errors import QuoteChanged
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-__all__ = ["FixedStudioPrices", "StudioPriceBook", "check_expected_price"]
+__all__ = ["FixedStudioPrices", "PriceSurface", "StudioPriceBook", "check_expected_price"]
+
+logger = structlog.get_logger(__name__)
+
+
+class PriceSurface(StrEnum):
+    """Studio request surface that confirmed a price quote."""
+
+    RUN = "run"
+    CHAT_MESSAGE = "chat_message"
+    MEMORY_DRAFT = "memory_draft"
+    TAKES = "takes"
+    FINAL_CUT = "final_cut"
 
 
 @runtime_checkable
@@ -68,7 +83,21 @@ class FixedStudioPrices:
         return self.memory_draft_tokens
 
 
-def check_expected_price(expected: int | None, actual: int) -> None:
-    """Raise ``QuoteChanged(actual)`` when the caller confirmed another price."""
-    if expected is not None and expected != actual:
-        raise QuoteChanged(actual)
+def check_expected_price(
+    expected: int | None,
+    actual: int,
+    *,
+    surface: PriceSurface,
+    kind: StudioRunKind | None = None,
+) -> None:
+    """Raise ``QuoteChanged(actual)`` after one info log when the caller confirmed another price."""
+    if expected is None or expected == actual:
+        return
+    logger.info(
+        "studio.price.quote_changed",
+        surface=surface.value,
+        expected=expected,
+        actual=actual,
+        **({"kind": kind.value} if kind is not None else {}),
+    )
+    raise QuoteChanged(actual)

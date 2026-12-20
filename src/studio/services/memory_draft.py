@@ -48,7 +48,7 @@ from src.studio.errors import (
     MessageNotComplete,
     MessageNotFound,
 )
-from src.studio.pricing import check_expected_price
+from src.studio.pricing import PriceSurface, check_expected_price
 from src.studio.services.chat_mappers import draft_out
 from src.studio.services.mappers import artist_snapshot
 
@@ -155,14 +155,7 @@ class MemoryDraftService:
         if replay is not None:
             return replay
         price = self._prices.memory_draft()
-        if expected_tokens is not None and expected_tokens != price:
-            logger.info(
-                "studio.price.quote_changed",
-                surface="memory_draft",
-                expected=expected_tokens,
-                actual=price,
-            )
-        check_expected_price(expected_tokens, price)
+        check_expected_price(expected_tokens, price, surface=PriceSurface.MEMORY_DRAFT)
         message = await self._messages.get(message_id, user_id=user_id, product_id=product_id)
         if message is None:
             raise MessageNotFound

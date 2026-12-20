@@ -50,6 +50,7 @@ from src.api.schemas.studio_chat import (
     MessageOut,
     SendOut,
 )
+from src.api.schemas.studio_prices import ExpectedTokensQuery
 from src.api.security import auth_guard
 from src.api.security.studio import studio_chat_guard, studio_feature_guard
 from src.studio.services.chat import ChatService
@@ -195,16 +196,7 @@ class StudioChatController(Controller):
         data: MessageCreate,
         session: AsyncSession,
         studio_chat_service: ChatService,
-        expected_tokens: Annotated[
-            int | None,
-            Parameter(
-                query="expected_tokens",
-                ge=0,
-                required=False,
-                schema_extra={"minimum": 0},
-                description="The price the user saw; a different current price is 409 quote_changed.",
-            ),
-        ] = None,
+        expected_tokens: ExpectedTokensQuery = None,
     ) -> Response[SendOut]:
         """Send a message to the artist (at most 4,000 characters; ``client_message_id`` makes a
         retry idempotent).
@@ -274,16 +266,7 @@ class StudioChatController(Controller):
                 ),
             ),
         ] = None,
-        expected_tokens: Annotated[
-            int | None,
-            Parameter(
-                query="expected_tokens",
-                ge=0,
-                required=False,
-                schema_extra={"minimum": 0},
-                description="The price the user saw; a different current price is 409 quote_changed.",
-            ),
-        ] = None,
+        expected_tokens: ExpectedTokensQuery = None,
     ) -> Response[MemoryDraftOut]:
         """Turn one complete message (either role) into a draft memory. Nothing is saved: the
         client edits the draft and creates the memory with ``from_draft_id``.

@@ -5,11 +5,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
+from structlog.testing import capture_logs
 
 from src.core.config import Settings
 from src.core.enums import StudioRunKind
 from src.studio.errors import QuoteChanged
-from src.studio.pricing import FixedStudioPrices, check_expected_price
+from src.studio.pricing import FixedStudioPrices, PriceSurface, check_expected_price
 from tests.studio_support import make_prices
 
 if TYPE_CHECKING:
@@ -74,14 +75,37 @@ def test_prices_from_settings_maps_every_configured_value() -> None:
 
 @pytest.mark.parametrize("expected", [None, 3])
 def test_matching_or_missing_expected_price_passes(expected: int | None) -> None:
-    check_expected_price(expected, 3)
+    with capture_logs() as logs:
+        check_expected_price(expected, 3, surface=PriceSurface.RUN)
+
+    assert logs == []
 
 
-def test_stale_expected_price_raises_quote_changed_with_current_total() -> None:
-    with pytest.raises(QuoteChanged) as caught:
-        check_expected_price(2, 3)
+@pytest.mark.parametrize(
+    ("surface", "kind"),
+    [(PriceSurface.RUN, StudioRunKind.PLAN), (PriceSurface.CHAT_MESSAGE, None)],
+)
+def test_stale_expected_price_logs_once_and_raises_quote_changed(
+    surface: PriceSurface, kind: StudioRunKind | None
+) -> None:
+    with capture_logs() as logs, pytest.raises(QuoteChanged) as caught:
+        check_expected_price(2, 3, surface=surface, kind=kind)
 
     assert caught.value.detail == {"total_tokens": 3}
+    assert len(logs) == 1
+    entry = logs[0]
+    assert entry["event"] == "studio.price.quote_changed"
+    assert entry["log_level"] == "info"
+    assert entry["surface"] == surface.value
+    assert entry["expected"] == 2
+    assert entry["actual"] == 3
+    expected_keys = {"event", "log_level", "surface", "expected", "actual"}
+    if kind is not None:
+        assert entry["kind"] == kind.value
+        expected_keys.add("kind")
+    else:
+        assert "kind" not in entry
+    assert set(entry) == expected_keys
 
 
 def test_test_prices_default_to_one_and_allow_overrides() -> None:

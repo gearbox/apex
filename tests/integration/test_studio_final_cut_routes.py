@@ -12,6 +12,7 @@ from litestar import Litestar  # noqa: TC002 - a fixture annotation resolved by 
 from litestar.di import Provide
 from litestar.testing import AsyncTestClient
 from sqlalchemy.ext.asyncio import AsyncSession  # noqa: TC002 - Litestar resolves the hint
+from structlog.testing import capture_logs
 
 from src.api.app import insufficient_balance_handler
 from src.api.routes.studio_final_cuts import StudioFinalCutController
@@ -117,8 +118,18 @@ async def test_quote_request_replay_list_read_and_delete(
     for body_ in ({"expected_tokens": -1}, {"expected_tokens": 1, "extra": True}, {}):
         bad = await client.post(url, headers=_headers(owner, "bad"), json=body_)
         assert bad.status_code == 400, (body_, bad.text)
-    changed = await client.post(url, headers=_headers(owner, "price"), json={"expected_tokens": 9})
+    with capture_logs() as logs:
+        changed = await client.post(
+            url, headers=_headers(owner, "price"), json={"expected_tokens": 9}
+        )
     assert (changed.status_code, changed.json()["error"]) == (409, "quote_changed")
+    price_logs = [entry for entry in logs if entry["event"] == "studio.price.quote_changed"]
+    assert len(price_logs) == 1
+    assert {key: price_logs[0][key] for key in ("surface", "expected", "actual")} == {
+        "surface": "final_cut",
+        "expected": 9,
+        "actual": 1,
+    }
 
     first = await client.post(url, headers=_headers(owner, "one"), json={"expected_tokens": 1})
     assert first.status_code == 202, first.text
