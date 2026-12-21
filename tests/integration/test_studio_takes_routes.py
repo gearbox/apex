@@ -12,6 +12,7 @@ from litestar import Litestar  # noqa: TC002 - a fixture annotation resolved by 
 from litestar.di import Provide
 from litestar.testing import AsyncTestClient
 from sqlalchemy.ext.asyncio import AsyncSession  # noqa: TC002 - Litestar resolves the hint
+from structlog.testing import capture_logs
 
 from src.api.app import insufficient_balance_handler
 from src.api.routes.library import LibraryController
@@ -142,14 +143,22 @@ async def test_the_balance_error_is_402_and_a_stale_quote_is_409_with_the_new_to
     client: AsyncTestClient[Litestar], take_world: TakeWorld
 ) -> None:
     total = await _total(client, take_world)
-    stale = await client.post(
-        f"{_base(take_world)}/takes",
-        headers=_headers(take_world, "stale"),
-        json={"scope": "missing", "expected_tokens": total + 1},
-    )
+    with capture_logs() as logs:
+        stale = await client.post(
+            f"{_base(take_world)}/takes",
+            headers=_headers(take_world, "stale"),
+            json={"scope": "missing", "expected_tokens": total + 1},
+        )
     assert stale.status_code == 409
     assert stale.json()["error"] == "quote_changed"
     assert stale.json()["detail"] == {"total_tokens": total}
+    price_logs = [entry for entry in logs if entry["event"] == "studio.price.quote_changed"]
+    assert len(price_logs) == 1
+    assert {key: price_logs[0][key] for key in ("surface", "expected", "actual")} == {
+        "surface": "takes",
+        "expected": total + 1,
+        "actual": total,
+    }
 
 
 async def test_a_missing_or_bad_idempotency_key_is_400(

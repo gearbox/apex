@@ -143,6 +143,7 @@ from src.db.repositories import (
 from src.llm.registry import LlmModelRegistry
 from src.studio.chat.supervisor import ChatTaskSupervisor
 from src.studio.constraints import SUNO_SONGS_PER_GENERATION
+from src.studio.pricing import FixedStudioPrices, StudioPriceBook
 from src.studio.services.artist import ArtistService
 from src.studio.services.artwork import ArtworkService
 from src.studio.services.cast import CastService
@@ -1048,6 +1049,20 @@ def get_suno_song_keep_service(
     )
 
 
+def prices_from_settings(settings: Settings) -> FixedStudioPrices:
+    """Build the immutable Studio price book from its existing settings."""
+    return FixedStudioPrices(
+        runs=settings.studio_run_prices,
+        chat_message_tokens=settings.studio_chat_message_price,
+        memory_draft_tokens=settings.studio_memory_draft_price,
+    )
+
+
+def get_studio_price_book(settings: Settings) -> StudioPriceBook:
+    """Provide a request-scoped view of the configured Studio prices."""
+    return prices_from_settings(settings)
+
+
 def get_studio_run_service(session: AsyncSession, settings: Settings) -> StudioRunService:
     """Provide the studio StudioRunService per-request (commit-free; the route commits, then publishes).
 
@@ -1060,6 +1075,7 @@ def get_studio_run_service(session: AsyncSession, settings: Settings) -> StudioR
         session,
         billing=get_billing_service(),
         settings=settings,
+        prices=prices_from_settings(settings),
         events=StudioRunEvents(_services.event_bus),
     )
 
@@ -1077,6 +1093,7 @@ def get_studio_chat_service(session: AsyncSession, settings: Settings) -> ChatSe
         session,
         billing=get_billing_service(),
         settings=settings,
+        prices=prices_from_settings(settings),
         events=StudioChatEvents(_services.event_bus),
         assembler=ArtistChatContextAssembler(),
         supervisor=get_studio_chat_supervisor(),
@@ -1091,6 +1108,7 @@ def get_studio_memory_draft_service(
         session,
         billing=get_billing_service(),
         settings=settings,
+        prices=prices_from_settings(settings),
         events=StudioChatEvents(_services.event_bus),
         supervisor=get_studio_chat_supervisor(),
     )
@@ -2684,6 +2702,7 @@ dependencies = {
     "studio_version_service": Provide(get_studio_version_service, sync_to_thread=False),
     "studio_export_service": Provide(get_studio_export_service, sync_to_thread=False),
     "studio_suno_import_service": Provide(get_suno_import_service, sync_to_thread=False),
+    "studio_price_book": Provide(get_studio_price_book, sync_to_thread=False),
     "studio_run_service": Provide(get_studio_run_service, sync_to_thread=False),
     # Suno link: only reachable behind SUNO_LINK_ENABLED (the Suno stack exists then). The
     # closure is also used by account closure, which works with the link switched off.

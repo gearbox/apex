@@ -26,11 +26,16 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Annotated
 from uuid import UUID
 
-from litestar import Controller, delete, get, patch, post
+from litestar import Controller, Response, delete, get, patch, post
 from litestar.di import Provide
 from litestar.openapi.datastructures import ResponseSpec
 from litestar.params import Parameter
-from litestar.status_codes import HTTP_201_CREATED, HTTP_202_ACCEPTED, HTTP_204_NO_CONTENT
+from litestar.status_codes import (
+    HTTP_200_OK,
+    HTTP_201_CREATED,
+    HTTP_202_ACCEPTED,
+    HTTP_204_NO_CONTENT,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.dependencies.auth import get_current_user_id
@@ -45,6 +50,7 @@ from src.api.schemas.studio_chat import (
     MessageOut,
     SendOut,
 )
+from src.api.schemas.studio_prices import ExpectedTokensQuery
 from src.api.security import auth_guard
 from src.api.security.studio import studio_chat_guard, studio_feature_guard
 from src.studio.services.chat import ChatService
@@ -57,7 +63,7 @@ if TYPE_CHECKING:
 _ERRORS = {
     400: ResponseSpec(
         data_container=ErrorEnvelope,
-        description="idempotency_key_required (memory-draft) or invalid_cursor.",
+        description="idempotency_key_required (memory-draft), invalid_cursor or invalid expected_tokens.",
     ),
     402: ResponseSpec(data_container=ErrorEnvelope, description="Insufficient token balance."),
     404: ResponseSpec(
@@ -71,7 +77,8 @@ _ERRORS = {
         data_container=ErrorEnvelope,
         description=(
             "chat_limit_reached, chat_full, chat_reply_in_progress, chat_busy, "
-            "memory_draft_in_progress or idempotency_conflict."
+            "memory_draft_in_progress, idempotency_conflict or quote_changed "
+            "(detail.total_tokens)."
         ),
     ),
     422: ResponseSpec(
@@ -171,7 +178,16 @@ class StudioChatController(Controller):
             chat_id, current_user_id, product_id, before=before, limit=limit
         )
 
-    @post("/chats/{chat_id:uuid}/messages", status_code=HTTP_202_ACCEPTED, responses=_ERRORS)
+    @post(
+        "/chats/{chat_id:uuid}/messages",
+        status_code=HTTP_202_ACCEPTED,
+        responses={
+            **_ERRORS,
+            HTTP_200_OK: ResponseSpec(
+                data_container=SendOut, description="The client message id replays an earlier send."
+            ),
+        },
+    )
     async def send_message(
         self,
         current_user_id: UUID,
@@ -180,7 +196,8 @@ class StudioChatController(Controller):
         data: MessageCreate,
         session: AsyncSession,
         studio_chat_service: ChatService,
-    ) -> SendOut:
+        expected_tokens: ExpectedTokensQuery = None,
+    ) -> Response[SendOut]:
         """Send a message to the artist (at most 4,000 characters; ``client_message_id`` makes a
         retry idempotent).
 
@@ -189,14 +206,23 @@ class StudioChatController(Controller):
         ``GET /v1/studio/chat-messages/{id}``. The price is reserved now and refunded when there is
         no reply. The message and the artist's context go to the configured LLM provider.
         """
-        write = await studio_chat_service.send(chat_id, current_user_id, product_id, data)
+        write = await studio_chat_service.send(
+            chat_id,
+            current_user_id,
+            product_id,
+            data,
+            expected_tokens=expected_tokens,
+        )
         # Durable first: the events tell the client to fetch rows that must already exist, and the
         # reply task finishes its row in a transaction of its own.
         await session.commit()
         await studio_chat_service.dispatch(write)
-        return SendOut(
-            user_message=message_out(write.user_message),
-            artist_message=message_out(write.artist_message),
+        return Response(
+            content=SendOut(
+                user_message=message_out(write.user_message),
+                artist_message=message_out(write.artist_message),
+            ),
+            status_code=HTTP_202_ACCEPTED if write.changed else HTTP_200_OK,
         )
 
     @get("/chat-messages/{message_id:uuid}", responses=_ERRORS)
@@ -215,7 +241,13 @@ class StudioChatController(Controller):
     @post(
         "/chat-messages/{message_id:uuid}/memory-draft",
         status_code=HTTP_202_ACCEPTED,
-        responses=_ERRORS,
+        responses={
+            **_ERRORS,
+            HTTP_200_OK: ResponseSpec(
+                data_container=MemoryDraftOut,
+                description="The idempotency key replays an earlier draft request.",
+            ),
+        },
     )
     async def create_memory_draft(
         self,
@@ -234,7 +266,8 @@ class StudioChatController(Controller):
                 ),
             ),
         ] = None,
-    ) -> MemoryDraftOut:
+        expected_tokens: ExpectedTokensQuery = None,
+    ) -> Response[MemoryDraftOut]:
         """Turn one complete message (either role) into a draft memory. Nothing is saved: the
         client edits the draft and creates the memory with ``from_draft_id``.
 
@@ -247,10 +280,14 @@ class StudioChatController(Controller):
             idempotency_key=idempotency_key_header,
             user_id=current_user_id,
             product_id=product_id,
+            expected_tokens=expected_tokens,
         )
         await session.commit()
         await studio_memory_draft_service.dispatch(write)
-        return draft_out(write.draft)
+        return Response(
+            content=draft_out(write.draft),
+            status_code=HTTP_202_ACCEPTED if write.changed else HTTP_200_OK,
+        )
 
     @get("/memory-drafts/{draft_id:uuid}", responses=_ERRORS)
     async def get_memory_draft(

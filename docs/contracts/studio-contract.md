@@ -595,6 +595,26 @@ Other statuses: `404` (not your track, any product mismatch, studio off), `400` 
 
 ---
 
+### Prices
+
+`GET /v1/studio/prices` returns the configured prices the client should show before starting Studio
+work. The response is cached privately for five minutes. Disabled feature prices are omitted: no
+`runs` when planner runs are off, and no `chat_message` or `memory_draft` when artist chat is off.
+
+```json
+{ "runs": { "plan": 1, "lyrics": 1, "revise_lyrics": 1, "storyboard": 1,
+            "shot_prompt": 1, "promo": 1 },
+  "chat_message": 1,
+  "memory_draft": 1 }
+```
+
+Run prices are keyed by the run's `kind`. Send the displayed price as the optional
+`?expected_tokens=<integer ≥ 0>` query parameter when submitting a run, chat message or memory
+draft. If the price changed, the request answers `409 quote_changed` with
+`detail.total_tokens` set to the current price, and writes or charges nothing. Omitting
+`expected_tokens` keeps the existing request behaviour. Takes and final cuts have their own quote
+routes because their prices depend on the storyboard, resolution and duration.
+
 ## 11. Planner runs
 
 A **run** is an asynchronous LLM job on a track. There are six kinds in the wire union on `kind`:
@@ -801,7 +821,7 @@ The same `Idempotency-Key` with the same body returns the **same run** with `200
 | Status | `error` | When |
 |---|---|---|
 | `400` | `idempotency_key_required` | header missing, blank or longer than 128 characters |
-| `400` | *(validation)* | malformed body, unknown field, `brief` empty or over 4000 as sent |
+| `400` | *(validation)* | malformed body, unknown field, `brief` empty or over 4000 as sent, or negative / non-integer `expected_tokens` |
 | `402` | `insufficient_balance` | the account cannot cover the price — nothing was written |
 | `404` | `not_found` | runs disabled, or the track is not yours |
 | `404` | `plan_version_not_found` / `lyrics_version_not_found` | the named input is not a version of this track and kind |
@@ -810,6 +830,7 @@ The same `Idempotency-Key` with the same body returns the **same run** with `200
 | `409` | `run_in_progress` | an active track-wide run already exists, or the one-active-per-shot / one-active-promo limit was reached; `shot_prompt` and `promo` do not hold the track |
 | `409` | `run_limit_reached` | you already have 3 active runs (configurable) |
 | `409` | `idempotency_conflict` | see above |
+| `409` | `quote_changed` | the current price differs from `expected_tokens`; `detail.total_tokens` |
 | `422` | `document_invalid` | the body is invalid after normalization, an input cannot be used (the table above), or a pinned memory cannot be used (the memories table above) — `detail.issues` |
 | `422` | `promo_invalid` | a `promo` result still fails its server checks after at most two revisions; refunded, with issue paths and codes only |
 | `429` | `run_rate_limited` | more than 30 runs accepted in the last hour (configurable). Every **accepted** run counts, however it ends (finished, failed, cancelled, refunded) and **whatever happens to it later: deleting the track, which removes its runs, does not give the allowance back** (a usage ledger the deletes do not reach). A replay of the same `Idempotency-Key` and a `402` count nothing |
@@ -961,7 +982,7 @@ Published on the user's SSE channel after **every committed status or stage chan
 - Treat `202` and `200` the same way ("here is the run"); generate a fresh `Idempotency-Key` per *user action* (not per retry).
 - While a track's run is `queued` or `running`, disable "Plan with AI" for that track (`run_in_progress` is the server-side guard) and show `stage`.
 - A `failed` run has been refunded already — say so. Offer "try again" with a new key.
-- Show the privacy note (above) next to the brief / instruction field, and the price (`price_tokens`) before submitting.
+- Show the privacy note (above) next to the brief / instruction field. Show `GET /v1/studio/prices` → `runs[kind]` before submitting, and send it as `?expected_tokens=`; on `409 quote_changed`, show `detail.total_tokens` and ask again.
 - For `revise_lyrics`, let the user pick targets from the lyrics they are looking at (section ids from the plan, 0-based line numbers). If the input lyrics are no longer valid (`422` with `lyrics.`-prefixed issues), send the user to fix them first.
 - After a `lyrics` / `revise_lyrics` success, show the warnings on the lines they point at, and offer the result as a new version — never switch the current lyrics for the user.
 - A result with `revision_incomplete` is a complete, valid version: offer it like any other, show the soft warnings that remain, and let the user run again if they want those lines improved. A `lyrics_invalid` or `run_timeout` failure never has a result to offer, whatever the run did before it failed.
@@ -1078,9 +1099,9 @@ All under `/v1/studio`.
 | `PATCH` | `/chats/{chat_id}` | `200` `Chat` — body `{title}` (the only editable field) |
 | `DELETE` | `/chats/{chat_id}` | `204` — its messages and memory drafts go with it. `409 chat_busy` while a reply or a memory draft of the chat is `pending` (deleting the **artist** is refused the same way, `409 artist_busy`: see below) |
 | `GET` | `/chats/{chat_id}/messages` | `200` page, **newest first** by `position`; `?before=<position>` keyset (only older messages), `?limit=1..50` (30). A page's `next_cursor` is the last item's `position`: pass it as `before`. |
-| `POST` | `/chats/{chat_id}/messages` | **`202`** `{user_message, artist_message}` — see below |
+| `POST` | `/chats/{chat_id}/messages` | **`202`** `{user_message, artist_message}` · `200` replay — see below |
 | `GET` | `/chat-messages/{message_id}` | `200` `Message` — **how you read a reply** (the stored text) |
-| `POST` | `/chat-messages/{message_id}/memory-draft` | **`202`** `MemoryDraft` (header `Idempotency-Key` required) |
+| `POST` | `/chat-messages/{message_id}/memory-draft` | **`202`** `MemoryDraft` · `200` replay (header `Idempotency-Key` required) |
 | `GET` | `/memory-drafts/{draft_id}` | `200` `MemoryDraft` |
 
 Another user's (or another product's, or an unknown) chat, message or draft is the same `404`: `chat_not_found`, `message_not_found`, `memory_draft_not_found` (`artist_not_found` for the artist-scoped list and create).
@@ -1090,9 +1111,11 @@ Another user's (or another product's, or an unknown) chat, message or draft is t
 ### Sending a message
 
 `POST /chats/{chat_id}/messages` with `{"client_message_id": "<uuid you generate>", "content": "…"}`.
+The optional query parameter `expected_tokens` confirms the current `chat_message` price from
+`GET /v1/studio/prices`.
 
 - **`202`** with the stored pair: your message (`complete`) and the artist's **`pending`** message that will hold the reply. **The reply is not in this response**: it is written in the background and streamed to you (next section). The price (1 token by default) is **reserved now**.
-- **Idempotent through `client_message_id`** (unique per chat): sending the same id with the same content again — a retry after a lost response — returns the **same pair** with `202`, charges nothing more and starts nothing. The same id with other content is `409 idempotency_conflict`. Generate one id per user action, not per retry.
+- **Idempotent through `client_message_id`** (unique per chat): sending the same id with the same content again — a retry after a lost response — returns the **same pair** with `200`, charges nothing more and starts nothing. The same id with other content is `409 idempotency_conflict`. Generate one id per user action, not per retry.
 - **One reply at a time** per chat: while the previous message is `pending`, a new one is `409 chat_reply_in_progress`. Wait for `studio.chat.message.updated`, or `GET` the message.
 - `409 chat_full` at 200 messages; `429 chat_rate_limited` when you have 3 replies and memory drafts `pending` at once, or have started more than 120 messages and drafts in the last hour (both counted on the server); `402` when the balance cannot cover the reservation — and then **nothing** is written: no message, no charge.
 - **The hourly limit counts what was accepted, not what is still there.** Every accepted message and memory draft is recorded in a usage ledger that no delete reaches, so deleting a chat (or the artist) does **not** give the allowance back, whatever the price is (the limit exists to cap provider spend, and a price of 0 bills nothing). A replay (same `client_message_id` / `Idempotency-Key`) and a `402` are not accepted jobs and count nothing. The allowance is a rolling hour: each request counts only what was accepted in the last 60 minutes.
@@ -1136,15 +1159,24 @@ A reply you stopped *listening* to is **not** a failure: it completes and is cha
 
 ### Memory drafts: from a chat to the artist's memories
 
-`POST /chat-messages/{message_id}/memory-draft` turns **one complete message** (the artist's *or yours* — in a diary-style interview you often tell the story) into a **draft** memory. It is an asynchronous, priced job like a reply, with a **required `Idempotency-Key`** (1–128 characters): the same key for the same message returns the same draft (no second charge); for another message `409 idempotency_conflict`. Errors: `422 message_not_complete` (a `pending` or `failed` message), `409 memory_draft_in_progress` (a draft of this message is already being written), `429 chat_rate_limited`, `402`.
+`POST /chat-messages/{message_id}/memory-draft` turns **one complete message** (the artist's *or yours* — in a diary-style interview you often tell the story) into a **draft** memory. It is an asynchronous, priced job like a reply, with a **required `Idempotency-Key`** (1–128 characters): the same key for the same message returns the same draft with `200` (no second charge); for another message `409 idempotency_conflict`. Errors: `422 message_not_complete` (a `pending` or `failed` message), `409 memory_draft_in_progress` (a draft of this message is already being written), `429 chat_rate_limited`, `402`.
+The optional `expected_tokens` query parameter confirms the `memory_draft` price from
+`GET /v1/studio/prices`.
 
 `MemoryDraft`: `{id, chat_id, source_message_id, status, draft, error_code, revision, created_at, finished_at}`. `status`: `pending` → `complete` | `failed`. `draft` is `null` until `complete`, then `{title, body, themes, imagery}` — already normalized and within the memory limits of §12. `studio.memory_draft.updated` (`{draft_id, chat_id, source_message_id, status, revision}`, ids only) announces each change; `GET /memory-drafts/{id}` reads it. Failure codes are those above plus `memory_draft_invalid` (the model's draft was not a valid memory even after one correction); a failed draft is refunded in full.
 
 **A draft creates nothing.** Show it, let the user edit it, and save it with the normal create — `POST /artists/{artist_id}/memories` with the edited fields **and `from_draft_id`** (§12) — which makes the memory `origin: "chat"`. From then on it is an ordinary memory: runs and later chats use it, and it can be edited, archived or deleted like any other.
 
+### Paid request errors
+
+| Status | `error` | When |
+|---|---|---|
+| `400` | *(validation)* | `expected_tokens` is negative or not an integer |
+| `409` | `quote_changed` | the current `chat_message` or `memory_draft` price differs from `expected_tokens`; `detail.total_tokens` |
+
 ### Notes for the UI
 
-- Show the privacy note and the price next to the message box. Disable *Send* while a message of the chat is `pending` (`chat_reply_in_progress` is the guard).
+- Show `GET /v1/studio/prices` → `chat_message` next to the message box and send it as `?expected_tokens=`. For a memory draft, show and send `memory_draft` the same way. On `409 quote_changed`, show `detail.total_tokens` and ask again. Disable *Send* while a message of the chat is `pending` (`chat_reply_in_progress` is the guard).
 - Render the artist's bubble from the deltas as they arrive; when `studio.chat.message.updated` says `complete`, replace it with `GET` if you saw a gap. Mark `truncated` replies.
 - "Make this a track idea" is **client-only**: put the excerpt into the brief of a normal run (§11); there is no endpoint.
 - The artist has **no style field**: its voice comes from its voice notes and its own lyrics.

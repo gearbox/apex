@@ -17,6 +17,7 @@ from litestar.di import Provide
 from litestar.exceptions import HTTPException
 from litestar.testing import AsyncTestClient
 from sqlalchemy.ext.asyncio import AsyncSession  # noqa: TC002 - runtime: Litestar DI annotation
+from structlog.testing import capture_logs
 
 from src.api.app import (
     global_exception_handler,
@@ -45,6 +46,7 @@ from tests.library_holds_support import provide_track_service
 from tests.llm_support import FakeLlm
 from tests.studio_llm import make_draft
 from tests.studio_runs_support import SECRET, RunWorld
+from tests.studio_support import make_prices
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable
@@ -83,6 +85,11 @@ def _build_app(world: RunWorld) -> Litestar:
             session,
             billing=BillingService(),
             settings=world.settings,
+            prices=make_prices(
+                **{kind.value: price for kind, price in world.settings.studio_run_prices.items()},
+                chat_message=world.settings.studio_chat_message_price,
+                memory_draft=world.settings.studio_memory_draft_price,
+            ),
             events=StudioRunEvents(world.bus),  # type: ignore[arg-type]
         )
 
@@ -140,11 +147,15 @@ async def _post(
     *,
     key: str | None = "k-1",
     body: dict[str, Any] | None = None,
+    expected_tokens: int | None = None,
 ) -> Any:
     headers = dict(actor.headers)
     if key is not None:
         headers[KEY] = key
-    return await client.post(f"{S}/tracks/{track_id}/runs", headers=headers, json=body or _body())
+    query = "" if expected_tokens is None else f"?expected_tokens={expected_tokens}"
+    return await client.post(
+        f"{S}/tracks/{track_id}/runs{query}", headers=headers, json=body or _body()
+    )
 
 
 class TestSubmit:
@@ -204,12 +215,46 @@ class TestSubmit:
     ) -> None:
         actor = await world.add_actor()
         track_id = await world.new_track(actor)
-        first = await _post(client, actor, track_id)
-        second = await _post(client, actor, track_id)
+        first = await _post(client, actor, track_id, expected_tokens=1)
+        second = await _post(client, actor, track_id, expected_tokens=999)
 
         assert (first.status_code, second.status_code) == (202, 200)
         assert second.json()["id"] == first.json()["id"]
         assert await world.refunds_and_debits(actor) == (1, 0)
+
+    async def test_quote_guard_rejects_before_writing_any_run_or_charge(
+        self, client: AsyncTestClient[Litestar], world: RunWorld
+    ) -> None:
+        actor = await world.add_actor()
+        track_id = await world.new_track(actor)
+        balance = await world.balance(actor)
+        ledger = [row.id for row in await world.ledger(actor)]
+
+        with capture_logs() as logs:
+            stale = await _post(client, actor, track_id, expected_tokens=2)
+        assert (stale.status_code, stale.json()["error"]) == (409, "quote_changed")
+        assert stale.json()["detail"] == {"total_tokens": 1}
+        price_logs = [entry for entry in logs if entry["event"] == "studio.price.quote_changed"]
+        assert len(price_logs) == 1
+        assert {key: price_logs[0][key] for key in ("surface", "kind", "expected", "actual")} == {
+            "surface": "run",
+            "kind": "plan",
+            "expected": 2,
+            "actual": 1,
+        }
+        assert price_logs[0]["log_level"] == "info"
+        assert not {"text", "message", "content", "prompt"} & price_logs[0].keys()
+        assert await world.count_runs(actor) == 0
+        assert await world.usage(actor) == 0
+        assert [row.id for row in await world.ledger(actor)] == ledger
+        assert await world.balance(actor) == balance
+
+        negative = await _post(client, actor, track_id, key="negative", expected_tokens=-1)
+        assert negative.status_code == 400
+        assert await world.count_runs(actor) == 0
+
+        accepted = await _post(client, actor, track_id, key="matching", expected_tokens=1)
+        assert accepted.status_code == 202, accepted.text
 
     async def test_409_when_the_key_is_reused_with_another_body(
         self, client: AsyncTestClient[Litestar], world: RunWorld

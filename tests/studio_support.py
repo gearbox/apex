@@ -8,7 +8,7 @@ from uuid import UUID
 
 import msgspec
 
-from src.core.enums import StudioSectionKind
+from src.core.enums import StudioRunKind, StudioSectionKind
 from src.core.uid import new_id
 from src.studio.documents import (
     LyricLine,
@@ -18,6 +18,7 @@ from src.studio.documents import (
     PlanSection,
     StyleSpec,
 )
+from src.studio.pricing import FixedStudioPrices
 from src.studio.renderers.base import ArtistRenderInput
 from src.studio.validation import normalize_lyrics, normalize_plan
 
@@ -27,6 +28,16 @@ if TYPE_CHECKING:
 
 DEFAULT_SECTION_ID = UUID("00000000-0000-7000-8000-000000000001")
 """Id of the section ``make_plan`` adds when given none — so equal calls build equal plans."""
+
+
+def make_prices(**overrides: int) -> FixedStudioPrices:
+    """Build a complete test price book, defaulting every Studio price to one token."""
+    runs = {kind: overrides.get(kind.value, 1) for kind in StudioRunKind}
+    return FixedStudioPrices(
+        runs=runs,
+        chat_message_tokens=overrides.get("chat_message", 1),
+        memory_draft_tokens=overrides.get("memory_draft", 1),
+    )
 
 
 def make_section(

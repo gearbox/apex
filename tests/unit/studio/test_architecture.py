@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import inspect
 import re
 from pathlib import Path
 
@@ -301,7 +302,7 @@ def test_every_studio_controller_runs_the_feature_guard_first() -> None:
         for path in SRC.glob("api/routes/studio_*.py")
         if path.name != "studio_artwork_responses.py"
     )
-    assert len(controllers) == 14  # 14: final cuts
+    assert len(controllers) == 15  # includes the shared prices route
     for path in controllers:
         text = path.read_text()
         if path.name == "studio_runs.py":  # the run switch sits between the feature guard and auth
@@ -967,3 +968,39 @@ def test_the_memory_lock_order_is_documented_where_the_locks_are_taken() -> None
     assert "StudioArtist." not in section  # no artist join: the memory row carries its scope
     assert "_owned_by" not in section
     assert "with_for_update(of=StudioArtistMemory)" in section
+
+
+def test_studio_prices_have_one_settings_boundary() -> None:
+    names = (
+        "studio_run_prices",
+        "studio_chat_message_price",
+        "studio_memory_draft_price",
+    )
+    allowed = {"src/core/config.py", "src/api/dependencies/common.py"}
+    offenders = {
+        path.relative_to(ROOT).as_posix()
+        for base in (SRC / "studio", SRC / "api" / "services")
+        for path in base.rglob("*.py")
+        if any(name in path.read_text() for name in names)
+    }
+    assert offenders <= allowed
+
+    imports = _imported_modules(SRC / "studio" / "pricing.py")
+    assert not {
+        module
+        for module in imports
+        if module == "src.api"
+        or module.startswith(("src.api.", "src.db."))
+        or module == "src.core.config"
+    }
+
+
+def test_paid_studio_services_require_a_price_book() -> None:
+    from src.studio.services.chat import ChatService
+    from src.studio.services.memory_draft import MemoryDraftService
+    from src.studio.services.run import StudioRunService
+
+    for service in (StudioRunService, ChatService, MemoryDraftService):
+        parameter = inspect.signature(service).parameters["prices"]
+        assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+        assert parameter.default is inspect.Parameter.empty

@@ -124,6 +124,10 @@ _ALLOWED_FIELDS = frozenset(
         "finish_reason",
         "delivered",
         "attempt",
+        # quote-change logs carry only the priced surface and numeric token counts
+        "surface",
+        "expected",
+        "actual",
     }
 )
 

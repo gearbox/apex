@@ -32,6 +32,7 @@ from src.studio.services.chat_events import StudioChatEvents
 from src.studio.services.memory_draft import DraftWrite, MemoryDraftService
 from tests.llm_support import FakeLlm
 from tests.studio_runs_support import PRODUCT, Actor, RunWorld, make_settings
+from tests.studio_support import make_prices
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Sequence
@@ -202,6 +203,11 @@ class ChatWorld(RunWorld):
             session,
             billing=BillingService(),
             settings=self.settings,
+            prices=make_prices(
+                **{kind.value: price for kind, price in self.settings.studio_run_prices.items()},
+                chat_message=self.settings.studio_chat_message_price,
+                memory_draft=self.settings.studio_memory_draft_price,
+            ),
             events=StudioChatEvents(self.bus),  # type: ignore[arg-type]
             assembler=ArtistChatContextAssembler(),
             supervisor=supervisor or self.supervisor,
@@ -212,6 +218,11 @@ class ChatWorld(RunWorld):
             session,
             billing=BillingService(),
             settings=self.settings,
+            prices=make_prices(
+                **{kind.value: price for kind, price in self.settings.studio_run_prices.items()},
+                chat_message=self.settings.studio_chat_message_price,
+                memory_draft=self.settings.studio_memory_draft_price,
+            ),
             events=StudioChatEvents(self.bus),  # type: ignore[arg-type]
             supervisor=self.supervisor,
         )

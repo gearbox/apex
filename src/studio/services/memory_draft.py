@@ -48,6 +48,7 @@ from src.studio.errors import (
     MessageNotComplete,
     MessageNotFound,
 )
+from src.studio.pricing import PriceSurface, check_expected_price
 from src.studio.services.chat_mappers import draft_out
 from src.studio.services.mappers import artist_snapshot
 
@@ -62,6 +63,7 @@ if TYPE_CHECKING:
     from src.db.models.studio_chat import StudioMemoryDraft
     from src.studio.chat.ports import ChatEvents
     from src.studio.chat.supervisor import ChatTaskSupervisor
+    from src.studio.pricing import StudioPriceBook
 
 __all__ = ["DraftWrite", "MemoryDraftService"]
 
@@ -91,12 +93,14 @@ class MemoryDraftService:
         *,
         billing: BillingService,
         settings: Settings,
+        prices: StudioPriceBook,
         events: ChatEvents,
         supervisor: ChatTaskSupervisor,
     ) -> None:
         self._session = session
         self._billing = billing
         self._settings = settings
+        self._prices = prices
         self._events = events
         self._supervisor = supervisor
         self._artists = StudioArtistRepository(session)
@@ -112,6 +116,7 @@ class MemoryDraftService:
         idempotency_key: str | None,
         user_id: UUID,
         product_id: str,
+        expected_tokens: int | None = None,
     ) -> DraftWrite:
         """Accept a draft request (or replay it): check, reserve, insert ``pending``.
 
@@ -131,6 +136,7 @@ class MemoryDraftService:
             MessageNotComplete: The message is still being written, or failed.
             MemoryDraftInProgress: A draft of this message is already being written.
             ChatRateLimited: Too many replies and drafts pending, or too many in the last hour.
+            QuoteChanged: The confirmed price differs from the current price.
             InsufficientBalanceError: The reservation was refused (``402``); nothing is written.
         """
         key = self._valid_key(idempotency_key)
@@ -148,6 +154,8 @@ class MemoryDraftService:
         replay = await self._replay(key, message_id, user_id, product_id)
         if replay is not None:
             return replay
+        price = self._prices.memory_draft()
+        check_expected_price(expected_tokens, price, surface=PriceSurface.MEMORY_DRAFT)
         message = await self._messages.get(message_id, user_id=user_id, product_id=product_id)
         if message is None:
             raise MessageNotFound
@@ -174,7 +182,6 @@ class MemoryDraftService:
             rating=get_product_config_by_slug(product_id).content_policy.rating,
         )
         model_key = self._settings.studio_memory_draft_model_key
-        price = self._settings.studio_memory_draft_price
         try:
             draft, balance_event = await self._insert_and_reserve(
                 draft_id=new_id(),

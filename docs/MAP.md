@@ -90,6 +90,7 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 - `src/api/routes/studio_chat.py` — Studio artist chat - "interview your artist" (`/v1/studio`, contract §13).
 - `src/api/routes/studio_final_cuts.py` — Studio final cut - the picked takes and the song assembled into one music video (S4c).
 - `src/api/routes/studio_memories.py` — Studio artist memories - episodes of an artist's fictional life (`/v1/studio`).
+- `src/api/routes/studio_prices.py` — Read-only prices for the Studio's enabled paid features.
 - `src/api/routes/studio_projects.py` — Studio projects — the studio profile of a library project, and its tracks.
 - `src/api/routes/studio_runs.py` — Studio planner runs - submit, read, list and cancel an LLM job.
 - `src/api/routes/studio_storyboards.py` — Storyboard versions and the audio analysis that can inform them.
@@ -136,6 +137,7 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 - `src/api/schemas/studio.py` — Request / response DTOs for `/v1/studio` (msgspec; see `docs/contracts/studio-contract.md`).
 - `src/api/schemas/studio_chat.py` — Request / response DTOs of the studio artist chat (`docs/contracts/studio-contract.md` §13).
 - `src/api/schemas/studio_final_cuts.py` — Request / response DTOs for studio final cuts (`docs/contracts/studio-contract.md`).
+- `src/api/schemas/studio_prices.py` — Read-only Studio price response (`docs/contracts/studio-contract.md`).
 - `src/api/schemas/studio_runs.py` — Request / response DTOs for studio planner runs (`docs/contracts/studio-contract.md` §11).
 - `src/api/schemas/studio_storyboards.py` — Wire types for the storyboard and audio-analysis routes.
 - `src/api/schemas/studio_suno.py` — Request and response schemas of Suno generation (S2b; see studio-contract §18).
@@ -668,6 +670,7 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 - `src/studio/documents.py` — Versioned studio documents: the *shape* of a Plan and of Lyrics.
 - `src/studio/errors.py` — Studio domain errors.
 - `src/studio/final_cut.py` — The pure core of the final cut: the frame plan, the output sizes, the plan's identity, readiness.
+- `src/studio/pricing.py` — Studio prices and the shared stale-quote check.
 - `src/studio/release_links.py` — Pure validation helpers for a track release's label, URL, and destination rules.
 - `src/studio/run_failures.py` — Why a run failed: the one place errors and outcomes become a run's `error_code`.
 - `src/studio/run_requests.py` — Request bodies of `POST /v1/studio/tracks/{id}/runs` (a tagged union on `kind`).

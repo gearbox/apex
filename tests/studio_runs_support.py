@@ -43,6 +43,7 @@ from src.studio.services.track import TrackService
 from src.studio.services.version import DocumentVersionService
 from tests.legal_support import TEST_LEGAL_DIGEST
 from tests.library_holds_support import make_holds
+from tests.studio_support import make_prices
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncEngine
@@ -246,10 +247,16 @@ class RunWorld:
     # -- services ----------------------------------------------------------------------------
 
     def service(self, session: AsyncSession, **overrides: Any) -> StudioRunService:
+        settings = overrides.pop("settings", self.settings)
         return StudioRunService(
             session,
             billing=BillingService(),
-            settings=overrides.pop("settings", self.settings),
+            settings=settings,
+            prices=make_prices(
+                **{kind.value: price for kind, price in settings.studio_run_prices.items()},
+                chat_message=settings.studio_chat_message_price,
+                memory_draft=settings.studio_memory_draft_price,
+            ),
             events=StudioRunEvents(self.bus),  # type: ignore[arg-type]
         )
 

@@ -58,6 +58,7 @@ from src.studio.errors import (
     MessageNotFound,
     StudioDocumentInvalid,
 )
+from src.studio.pricing import PriceSurface, check_expected_price
 from src.studio.services.chat_mappers import chat_out, message_out
 from src.studio.validation import normalize_block, normalize_text
 
@@ -78,6 +79,7 @@ if TYPE_CHECKING:
     from src.db.models.studio_chat import StudioArtistChatMessage
     from src.studio.chat.ports import ChatEvents
     from src.studio.chat.supervisor import ChatTaskSupervisor
+    from src.studio.pricing import StudioPriceBook
     from src.studio.services.chat_context import ArtistChatContextAssembler
 
 __all__ = ["ChatService", "ChatWrite"]
@@ -110,6 +112,7 @@ class ChatService:
         *,
         billing: BillingService,
         settings: Settings,
+        prices: StudioPriceBook,
         events: ChatEvents,
         assembler: ArtistChatContextAssembler,
         supervisor: ChatTaskSupervisor,
@@ -117,6 +120,7 @@ class ChatService:
         self._session = session
         self._billing = billing
         self._settings = settings
+        self._prices = prices
         self._events = events
         self._assembler = assembler
         self._supervisor = supervisor
@@ -313,7 +317,13 @@ class ChatService:
         return message_out(message)
 
     async def send(
-        self, chat_id: UUID, user_id: UUID, product_id: str, data: MessageCreate
+        self,
+        chat_id: UUID,
+        user_id: UUID,
+        product_id: str,
+        data: MessageCreate,
+        *,
+        expected_tokens: int | None = None,
     ) -> ChatWrite:
         """Send a message: write the pair (the user's, the artist's ``pending``), reserve, and
         assemble the context - one transaction; the reply itself is written by a task.
@@ -336,6 +346,7 @@ class ChatService:
             ChatReplyInProgress: The previous message has not been answered yet.
             ChatFull: The chat holds 200 messages.
             ChatRateLimited: Too many replies and drafts pending, or too many in the last hour.
+            QuoteChanged: The confirmed price differs from the current price.
             InsufficientBalanceError: The reservation was refused (``402``); nothing is written.
         """
         content = self._normalized_content(data)
@@ -346,6 +357,8 @@ class ChatService:
         replay = await self._replay(chat_id, data.client_message_id, content, user_id, product_id)
         if replay is not None:
             return replay
+        price = self._prices.chat_message()
+        check_expected_price(expected_tokens, price, surface=PriceSurface.CHAT_MESSAGE)
         if await self._messages.has_pending_reply(chat_id, user_id=user_id, product_id=product_id):
             raise ChatReplyInProgress
         if chat.message_count + 2 > MAX_MESSAGES_PER_CHAT:
@@ -355,7 +368,6 @@ class ChatService:
         context = await self._assembler.assemble(
             self._session, chat=chat, new_message=content, new_position=chat.next_position
         )
-        price = self._settings.studio_chat_message_price
         model_key = self._settings.studio_chat_model_key(product_id)
         try:
             user_message, artist_message, balance_event = await self._write_pair(

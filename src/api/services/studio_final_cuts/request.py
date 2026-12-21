@@ -50,7 +50,6 @@ from src.studio.errors import (
     FinalCutTooLarge,
     IdempotencyConflict,
     IdempotencyKeyRequired,
-    QuoteChanged,
     StoryboardIncomplete,
     StoryboardNotFound,
 )
@@ -66,6 +65,7 @@ from src.studio.final_cut import (
     plan_to_json,
     readiness,
 )
+from src.studio.pricing import PriceSurface, check_expected_price
 from src.studio.services.track_audio import lock_owned_audio
 from src.studio.storyboard import decode_stored_storyboard
 from src.studio.takes import iter_shots
@@ -385,8 +385,7 @@ class StudioFinalCutService:
         if kept >= per_audio:
             raise FinalCutLimit(per_audio)
         price = self._settings.studio_final_cut_price_tokens
-        if data.expected_tokens != price:
-            raise QuoteChanged(price)
+        check_expected_price(data.expected_tokens, price, surface=PriceSurface.FINAL_CUT)
 
         cut_id = new_id()
         balance_event: BalanceEvent | None = None
