@@ -59,6 +59,7 @@ class EventType(StrEnum):
     STUDIO_SUNO_GENERATION_UPDATED = "studio.suno_generation.updated"
     STUDIO_TAKE_UPDATED = "studio.take.updated"
     STUDIO_FINAL_CUT_UPDATED = "studio.final_cut.updated"
+    STUDIO_AUDIO_ANALYSIS_UPDATED = "studio.audio_analysis.updated"
 
 
 # --- Payloads ---
@@ -185,6 +186,22 @@ class StudioFinalCutUpdatedPayload(msgspec.Struct, kw_only=True):
     error_code: str | None = None
     video_id: UUID | None = None
     """The library upload, once ``completed``."""
+
+
+class StudioAudioAnalysisUpdatedPayload(msgspec.Struct, kw_only=True):
+    """Emitted after every committed status change of an audio-analysis job.
+
+    Ids, a status and a code only: no storage key and no analysis content. Delivery is lossy:
+    ``GET /v1/studio/audio-analysis-jobs/{id}`` is the fallback.
+    """
+
+    job_id: UUID
+    audio_version_id: UUID | None
+    """The audio version the job was requested from; ``null`` once that version is deleted."""
+    status: str
+    error_code: str | None = None
+    analysis_id: UUID | None = None
+    """The stored analysis, once ``succeeded``."""
 
 
 class StudioChatDeltaPayload(msgspec.Struct, kw_only=True):

@@ -60,6 +60,7 @@ from src.api.services.library_holds import (
 )
 from src.api.services.library_media import build_media_object
 from src.core.enums import (
+    AudioAnalysisSource,
     ExternalProvider,
     MediaKind,
     StudioDocumentKind,
@@ -73,6 +74,7 @@ from src.db.models.studio import (
     TRACK_AUDIO_LYRICS_FK,
     TRACK_AUDIO_PLAN_FK,
 )
+from src.db.repositories.library_audio_analysis import LibraryAudioAnalysisRepository
 from src.db.repositories.output import OutputRepository
 from src.db.repositories.studio import (
     StudioDocumentVersionRepository,
@@ -87,6 +89,7 @@ from src.db.repositories.studio_track_release import StudioTrackReleaseRepositor
 from src.db.repositories.user_image import UserImageRepository
 from src.studio.constraints import MAX_AUDIO_VERSIONS_PER_TRACK, collect_text_issues
 from src.studio.errors import (
+    AnalysisSourceNotFound,
     AudioHasTimelines,
     AudioInUseByRun,
     AudioVersionIsCurrent,
@@ -234,6 +237,11 @@ async def build_audio_outs(
             current_storyboard_id=row.current_storyboard_id,
             storyboard_count=row.storyboard_count,
             timeline_complete=row.timeline_complete,
+            analysis_source=(
+                AudioAnalysisSource(row.analysis_source)
+                if row.analysis_source is not None
+                else None
+            ),
             created_at=row.created_at,
             updated_at=row.updated_at,
         )
@@ -410,7 +418,11 @@ class TrackAudioService:
     async def patch(
         self, audio_id: UUID, user_id: UUID, product_id: str, data: TrackAudioPatch
     ) -> TrackAudioOut:
-        """Change the label and / or the realized-version links. The asset is immutable.
+        """Change the label, the realized-version links and / or the chosen analysis.
+
+        The asset is immutable. ``analysis_source`` (``null`` is automatic) names the analysis
+        every consumer reads through ``read_audio_analysis``; it needs no timeline check, as it
+        is not a link.
 
         Raises:
             AudioVersionNotFound: No such audio version for the caller.
@@ -418,6 +430,7 @@ class TrackAudioService:
             AudioHasTimelines: A link would change, and the version has timelines (S3-5).
             VersionNotFound: A link is not a version of this track.
             VersionKindMismatch: A link names a version of the other kind.
+            AnalysisSourceNotFound: The chosen source has no analysis of this audio's file.
         """
         issues: list[DocumentIssue] = []
         label: str | msgspec.UnsetType | None = data.label
@@ -464,10 +477,18 @@ class TrackAudioService:
             plan_version_id=plan_version_id,
             lyrics_version_id=lyrics_version_id,
         )
+        # Under the locks, so the answer stays true; a choice with nothing behind it would
+        # silently read as "no analysis".
+        chosen = data.analysis_source
+        if isinstance(chosen, AudioAnalysisSource) and not await LibraryAudioAnalysisRepository(
+            self._session
+        ).exists(AssetRef(current.source, current.asset_id), chosen):
+            raise AnalysisSourceNotFound
         if (
             isinstance(label, msgspec.UnsetType)
             and isinstance(data.plan_version_id, msgspec.UnsetType)
             and isinstance(data.lyrics_version_id, msgspec.UnsetType)
+            and isinstance(data.analysis_source, msgspec.UnsetType)
         ):
             return await self._out(audio_id, user_id, product_id)
         try:
@@ -479,6 +500,9 @@ class TrackAudioService:
                     label=label,
                     plan_version_id=data.plan_version_id,
                     lyrics_version_id=data.lyrics_version_id,
+                    analysis_source=chosen.value
+                    if isinstance(chosen, AudioAnalysisSource)
+                    else chosen,
                 )
         except IntegrityError as exc:
             self._raise_link_conflict(exc)

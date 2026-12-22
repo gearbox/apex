@@ -72,6 +72,10 @@ from src.api.routes.push import PushController
 from src.api.routes.sse import SSEController
 from src.api.routes.storage import StorageController
 from src.api.routes.studio_artists import StudioArtistController
+from src.api.routes.studio_audio_analysis import (
+    StudioAudioAnalysesController,
+    StudioAudioAnalysisJobController,
+)
 from src.api.routes.studio_cast import StudioCastController
 from src.api.routes.studio_chat import StudioChatController
 from src.api.routes.studio_final_cuts import StudioFinalCutController
@@ -694,6 +698,8 @@ def create_app() -> Litestar:
             StudioTimelineController,
             StudioStoryboardController,
             SunoAnalysisImportController,
+            StudioAudioAnalysisJobController,
+            StudioAudioAnalysesController,
             StudioTrackAudioController,
             StudioTrackReleaseController,
             StudioTrackController,

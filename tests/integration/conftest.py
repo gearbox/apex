@@ -39,6 +39,7 @@ from src.db.repositories.output import OutputRepository
 from src.db.repositories.push_subscription import PushSubscriptionRepository
 from src.db.repositories.user import UserRepository
 from src.db.repositories.user_image import UserImageRepository
+from tests.audio_analysis_support import AnalysisWorld
 from tests.library_holds_support import HoldWorld
 from tests.studio_chat_support import ChatWorld, make_chat_settings
 from tests.studio_final_cut_support import CutWorld
@@ -536,6 +537,17 @@ async def hold_world(db_engine: AsyncEngine) -> AsyncGenerator[HoldWorld]:
         yield world
     finally:
         await world.cleanup()
+
+
+@pytest_asyncio.fixture
+async def analysis_world(
+    hold_world: HoldWorld, db_engine: AsyncEngine
+) -> AsyncGenerator[AnalysisWorld]:
+    """Committed songs with a real WAV behind them, for the audio-analysis tests (S4-BTa).
+
+    Removed with the hold world's users (jobs and analyses cascade).
+    """
+    yield AnalysisWorld(world=hold_world, engine=db_engine)
 
 
 @pytest_asyncio.fixture

@@ -108,9 +108,12 @@ class TestLifecycleOverHttp:
             "timeline_complete",
             "current_storyboard_id",
             "storyboard_count",
+            # S4-BT: the analysis the user chose (null: automatic)
+            "analysis_source",
             "created_at",
             "updated_at",
         }
+        assert created["analysis_source"] is None
         assert created["current_timeline_id"] is None
         assert created["timeline_count"] == 0
         assert created["timeline_complete"] is None

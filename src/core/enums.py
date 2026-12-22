@@ -1209,6 +1209,46 @@ class AudioAnalysisSource(StrEnum):
     APEX = "apex"
 
 
+class AudioAnalysisJobKind(StrEnum):
+    """What an audio-analysis job computes (``audio_analysis_jobs.kind``).
+
+    Only ``musical`` (beats, bar positions, downbeats, tempo, meter, key) exists. A later kind
+    (mastering) adds a value here and its own analyzer; it does not widen this one.
+    """
+
+    MUSICAL = "musical"
+
+
+class AudioAnalysisJobStatus(StrEnum):
+    """An analysis job's life: ``queued -> running -> succeeded | failed``, terminal once.
+
+    A swept lease can take ``running`` back to ``queued`` while attempts remain.
+    """
+
+    QUEUED = "queued"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+
+    @classmethod
+    def active(cls) -> tuple[AudioAnalysisJobStatus, ...]:
+        """Not finished: at most one such job exists per asset and kind."""
+        return (cls.QUEUED, cls.RUNNING)
+
+
+class AudioAnalysisErrorCode(StrEnum):
+    """Why an analysis job failed (``audio_analysis_jobs.error_code``). Nothing is charged."""
+
+    INPUT_MISSING = "input_missing"
+    DECODE_FAILED = "decode_failed"
+    AUDIO_TOO_LONG = "audio_too_long"
+    NO_BEATS_FOUND = "no_beats_found"
+    TIMEOUT = "timeout"
+    ANALYSIS_FAILED = "analysis_failed"
+    ATTEMPTS_EXHAUSTED = "attempts_exhausted"
+    ANALYZER_UNAVAILABLE = "analyzer_unavailable"
+
+
 class StudioStoryboardOrigin(StrEnum):
     USER = "user"
     DIRECTOR = "director"

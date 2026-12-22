@@ -326,6 +326,7 @@ async def test_track_detail_optional_sections_use_the_exporter_and_limit_songs(
             id=uuid4(),
             upload_id=upload.id,
             source=AudioAnalysisSource.APEX.value,
+            analyzer="fake/v1+key/kk-v1",  # an apex row always names its analyzer (a CHECK)
             bpm=123.45,
             time_signature=4,
             key="Am",

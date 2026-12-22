@@ -2008,7 +2008,8 @@ its normalized contents change.
 
 ```ts
 interface AudioAnalysis {
-  source: "suno" | "apex";  // S4-BT will add Apex as a writer
+  source: "suno" | "apex";  // label "apex" with the product brand (Synthara, vex), never "Apex"
+  analyzer: string | null;  // "<beat tracker>+<key estimator>" for "apex"; null for "suno"
   bpm: number | null;
   time_signature: number | null;  // beats per bar
   key: string | null;
@@ -2017,13 +2018,21 @@ interface AudioAnalysis {
   dropped_beats: number;
   dropped_sections: number;
   partial: boolean;
-  created_at: ISODateTime;
+  created_at: ISODateTime;  // when the current content was stored; unchanged by an identical upsert
 }
 ```
 
-Times are rounded to milliseconds. Beats must increase strictly. Beats outside the audio and
-sections with out-of-range or empty spans are dropped and counted. Section labels are limited to
-40 characters. A downbeat has `bar == 1`, regardless of meter.
+Times are rounded to milliseconds. `created_at` is refreshed when a re-import or re-analysis
+replaces the stored content, while an identical upsert leaves it unchanged. Beats must increase
+strictly. Beats outside the audio and sections with out-of-range or empty spans are dropped and
+counted. Section labels are limited to 40 characters. A downbeat has `bar == 1`, regardless of
+meter. `bar = 0` means "position unknown":
+an analysis made by Synthara can have beats before its first downbeat, and they carry `bar = 0`.
+
+`GET /v1/studio/audio/{audio_id}/analysis` returns the **effective** analysis: the one the user
+chose for the audio version, or, when none is chosen, a complete analysis before a partial one and
+Suno's before Synthara's. A chosen source is the only candidate: if it has no analysis, the answer
+is `404 analysis_not_found`, never the other source's.
 
 Suno computes the beats (with the tempo, meter and key) and the sections (with the song's
 duration) separately, and serves each as soon as it is ready. When Suno is still processing but
@@ -2042,6 +2051,84 @@ with `partial: false`.
 | `suno_analysis_mismatch` | 422 | Suno reports a duration more than 1 s from the file's. Nothing is stored |
 
 Shared Suno errors and retry headers are as in §17.
+
+#### Analyze beats (Synthara's own analysis)
+
+Any audio version can be analyzed by Synthara itself, from its file, without a Suno account. An
+analyzer runs as a separate process and finds the beats, the bar positions, the tempo, the meter
+and the key. It makes no sections. An analysis is free: no tokens are reserved or charged.
+
+| Method | Path | Success |
+|---|---|---|
+| POST | `/v1/studio/audio/{audio_id}/analysis/jobs` | `202` a new job, `200` the job already active for this audio file |
+| GET | `/v1/studio/audio-analysis-jobs/{job_id}` | `200` |
+| GET | `/v1/studio/audio/{audio_id}/analyses` | `200` |
+| PATCH | `/v1/studio/audio/{audio_id}` | `200`, with `analysis_source` (below) |
+
+The job routes need Studio, **`AUDIO_ANALYSIS_ENABLED`** and authentication, in that order: while the
+feature is off they answer `404` before authentication. Reading the analyses and choosing between
+them need only Studio. Every response of these routes sends `Cache-Control: no-store`. The POST has
+no body and no `Idempotency-Key`: a request for an audio file that already has a queued or running
+job returns that job (`200`, with no new event), and this holds across audio versions that share
+the file.
+
+```ts
+interface AudioAnalysisJob {
+  id: UUID;
+  audio_version_id: UUID | null;   // null once that audio version is deleted
+  kind: "musical";
+  status: "queued" | "running" | "succeeded" | "failed";
+  error_code: AudioAnalysisErrorCode | null;   // set exactly when failed
+  analyzer: string | null;         // set once succeeded
+  analysis_id: UUID | null;        // the stored analysis, once succeeded
+  created_at: ISODateTime;
+  started_at: ISODateTime | null;
+  finished_at: ISODateTime | null;
+}
+
+interface AudioAnalyses {
+  selected_source: "suno" | "apex" | null;   // the user's choice; null is automatic
+  effective: AudioAnalysis | null;           // what storyboards and the director read
+  analyses: AudioAnalysis[];                 // newest first, at most one per source
+  latest_job: AudioAnalysisJob | null;       // the newest job of this audio file
+}
+```
+
+**Choosing.** `PATCH /v1/studio/audio/{audio_id}` accepts `analysis_source: "suno" | "apex" | null`
+next to the other editable fields: omitted keeps the choice, `null` returns to automatic, and
+a source needs an analysis from that source (otherwise `422 analysis_not_found`: the code the
+read above answers with `404`, here as a validation error of the request). The choice
+belongs to the audio version, not to the file, and `TrackAudio.analysis_source` shows it.
+
+**Progress.** A job is `queued`, then `running`, then `succeeded` or `failed`. The server publishes
+`studio.audio_analysis.updated` to the owner after every committed change, with
+`{ job_id, audio_version_id, status, error_code, analysis_id }`: ids, a status and a code only.
+Delivery is lossy, so refetch the job (or `GET …/analyses`) on the event, on a reconnect and when
+the page opens. Without an analyzer a queued job fails `analyzer_unavailable` after the queue
+timeout; an analysis that stops answering is taken back and tried once more.
+
+| Error | Status | Condition |
+|---|---|---|
+| `audio_version_not_found` | 404 | The audio version is missing or outside the caller's scope |
+| `audio_analysis_job_not_found` | 404 | The job is missing or outside the caller's scope |
+| `audio_too_long_for_analysis` | 422 | The audio is longer than `detail.max_seconds` |
+| `audio_analysis_rate_limited` | 429 | `detail.reason` is `active` (too many queued or running jobs) or `hourly`; `detail.limit` is the limit |
+| `analysis_not_found` | 422 | `analysis_source` names a source that has no analysis for this audio version |
+
+`error_code` of a failed job: `input_missing` (the file is gone), `decode_failed`, `audio_too_long`
+(the decoded file is longer than the limit), `no_beats_found`, `timeout`, `analysis_failed`,
+`attempts_exhausted` (its analyzer died on every attempt) and `analyzer_unavailable` (nothing took
+the job).
+
+**Notes for the UI.**
+
+- Name the source of an `apex` analysis with the product brand, never "Apex".
+- Offer "Analyze beats" for any audio version; show `latest_job` while it is active, and offer a
+  retry after a failure. Say that it is free.
+- With both analyses present, say which one is in use (`effective.source`) and let the user choose.
+  Automatic prefers a complete analysis, then Suno's: a Synthara analysis has no sections and is
+  `partial: true` when no downbeat was found.
+- A beat with `bar = 0` has an unknown position in the bar: do not number it.
 
 ### The document
 

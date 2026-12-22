@@ -8,13 +8,12 @@ from typing import TYPE_CHECKING
 
 import msgspec
 
-from src.api.schemas.studio_storyboards import AudioAnalysisOut
+from src.api.services.audio_analysis.views import audio_analysis_out
 from src.core.audio_analysis import AudioAnalysis, AudioAnalysisSection, AudioBeat
 from src.core.enums import AudioAnalysisSource, ExternalProvider, StudioTrackAudioOrigin
 from src.core.library_ref import AssetRef
 from src.db.repositories.library_audio_analysis import (
     LibraryAudioAnalysisRepository,
-    analysis_content,
 )
 from src.db.repositories.studio_audio_analysis import read_audio_analysis
 from src.db.repositories.studio_track_audio import StudioTrackAudioRepository
@@ -33,8 +32,8 @@ if TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from src.api.schemas.studio_storyboards import AudioAnalysisOut
     from src.api.services.external_accounts.service import ExternalAccountService
-    from src.db.models.library import LibraryAudioAnalysis
     from src.integrations.suno.port import SunoAnalysis, SunoClientPort
 
 _MAX_PART_BYTES = 262144
@@ -96,14 +95,6 @@ def normalize_analysis(analysis: SunoAnalysis, duration_ms: int) -> AudioAnalysi
     )
 
 
-def _out(row: LibraryAudioAnalysis) -> AudioAnalysisOut:
-    return AudioAnalysisOut(
-        **msgspec.structs.asdict(analysis_content(row)),
-        source=AudioAnalysisSource(row.source),
-        created_at=row.created_at,
-    )
-
-
 async def get_audio_analysis(
     session: AsyncSession, audio_id: UUID, user_id: UUID, product_id: str
 ) -> AudioAnalysisOut:
@@ -112,7 +103,7 @@ async def get_audio_analysis(
         raise AudioVersionNotFound
     if analysis is None:
         raise AnalysisNotFound
-    return _out(analysis)
+    return audio_analysis_out(analysis)
 
 
 class SunoAnalysisImportService:
@@ -182,6 +173,6 @@ class SunoAnalysisImportService:
         if await self._audio.lock(audio_id, user_id=user_id, product_id=product_id) is None:
             raise AudioVersionNotFound
         row, created = await self._analyses.upsert(
-            AssetRef(audio.source, audio.asset_id), AudioAnalysisSource.SUNO, content
+            AssetRef(audio.source, audio.asset_id), AudioAnalysisSource.SUNO, content, analyzer=None
         )
-        return _out(row), created
+        return audio_analysis_out(row), created

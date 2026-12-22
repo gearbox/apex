@@ -80,6 +80,7 @@ if TYPE_CHECKING:
     from src.api.schemas.studio import TimelineOut
     from src.api.schemas.studio_storyboards import StoryboardOut
     from src.api.services.external_accounts.service import ExternalAccountService
+    from src.studio.director.context import AnalysisSummary
     from tests.library_holds_support import HoldWorld
     from tests.studio_runs_support import Actor, RunWorld
     from tests.timeline_support import Song
@@ -363,7 +364,12 @@ async def test_analysis_routes_share_one_asset_cache(
     )
     suno_fake.analysis = complete
     replaced = await client.post(post, headers=headers)
-    assert (replaced.status_code, replaced.json()) == (200, body)
+    replaced_body = replaced.json()
+    assert replaced.status_code == 200
+    assert {key: value for key, value in replaced_body.items() if key != "created_at"} == {
+        key: value for key, value in body.items() if key != "created_at"
+    }
+    assert replaced_body["created_at"] > body["created_at"]
     async with hold_world.factory() as session:
         assert (
             await session.scalar(
@@ -1339,6 +1345,7 @@ async def test_director_uses_asset_analysis_and_the_default_performer(
             AssetRef(row.source, row.asset_id),
             AudioAnalysisSource.APEX,
             analysis,
+            analyzer="test/v1+key/test",
         )
         member = await StudioCastMemberRepository(session).insert(
             user_id=actor.user_id,
@@ -1433,3 +1440,93 @@ async def test_director_cuts_on_the_downbeats_of_a_beats_only_import(
     assert "No audio analysis or downbeat grid" not in llm.calls[0][1].content
     finished = await run_world.run(job.run.id)
     assert finished.status == "succeeded", (finished.error_code, finished.error_detail)
+
+
+async def _drive_over_two_analyses(
+    run_world: RunWorld,
+    director_inputs: tuple[Actor, Song, TimelineOut],
+    *,
+    chosen: str | None,
+) -> AnalysisSummary:
+    """Run the director on a file that has a partial ``suno`` and a complete ``apex`` analysis.
+
+    Automatic prefers the complete one (``apex``), so ``chosen = "suno"`` is only honoured if the
+    run reads the user's choice.
+    """
+    from src.core.enums import AudioAnalysisSource
+    from src.core.library_ref import AssetRef
+    from src.db.repositories.library_audio_analysis import LibraryAudioAnalysisRepository
+    from src.db.repositories.studio_track_audio import StudioTrackAudioRepository
+
+    actor, song, timeline = director_inputs
+    beats = (AudioBeat(t_ms=9000, bar=1), AudioBeat(t_ms=14000, bar=5))
+
+    def analysis(bpm: float, *, partial: bool) -> AudioAnalysis:
+        return AudioAnalysis(
+            bpm=bpm,
+            time_signature=4,
+            key=None,
+            beats=beats,
+            sections=(),
+            dropped_beats=0,
+            dropped_sections=0,
+            partial=partial,
+        )
+
+    async with run_world.factory() as session, session.begin():
+        audio = StudioTrackAudioRepository(session)
+        row = await audio.get(song.audio_id, user_id=actor.user_id, product_id=PRODUCT)
+        assert row is not None
+        analyses = LibraryAudioAnalysisRepository(session)
+        asset = AssetRef(row.source, row.asset_id)
+        await analyses.upsert(
+            asset, AudioAnalysisSource.SUNO, analysis(90.0, partial=True), analyzer=None
+        )
+        await analyses.upsert(
+            asset,
+            AudioAnalysisSource.APEX,
+            analysis(68.1, partial=False),
+            analyzer="test/v1+key/test",
+        )
+        if chosen is not None:
+            await audio.update(
+                song.audio_id, user_id=actor.user_id, product_id=PRODUCT, analysis_source=chosen
+            )
+
+    await run_world.submit(
+        actor,
+        song.track_id,
+        request=StoryboardRunRequest(
+            brief="Storyboard",
+            audio_version_id=song.audio_id,
+            timeline_id=timeline.id,
+            cast_member_ids=(),
+        ),
+    )
+    menu = _director_menu(song, timeline, analysis(68.1, partial=False))
+    llm = FakeLlm(_draft_at(menu, 20_000, 40_000, 60_000))
+    (claimed,) = await run_world.drive(llm)
+    assert claimed.context.analysis is not None
+    return claimed.context.analysis
+
+
+async def test_without_a_choice_the_director_reads_the_complete_analysis(
+    run_world: RunWorld,
+    director_inputs: tuple[Actor, Song, TimelineOut],
+) -> None:
+    from src.core.enums import AudioAnalysisSource
+
+    summary = await _drive_over_two_analyses(run_world, director_inputs, chosen=None)
+
+    assert (summary.source, summary.bpm) == (AudioAnalysisSource.APEX, 68.1)
+
+
+async def test_the_director_reads_the_analysis_the_user_chose(
+    run_world: RunWorld,
+    director_inputs: tuple[Actor, Song, TimelineOut],
+) -> None:
+    from src.core.enums import AudioAnalysisSource
+
+    summary = await _drive_over_two_analyses(run_world, director_inputs, chosen="suno")
+
+    assert (summary.source, summary.bpm) == (AudioAnalysisSource.SUNO, 90.0)

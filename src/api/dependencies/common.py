@@ -21,6 +21,12 @@ from src.api.middleware.rate_limit import init_rate_limiter
 from src.api.security import JWTConfig, JWTService, PasswordService
 from src.api.services.admin_notifications import AdminNotificationService
 from src.api.services.age_verification import AgeVerificationService
+from src.api.services.audio_analysis.events import AudioAnalysisEvents
+from src.api.services.audio_analysis.request import (
+    AudioAnalysisLimits,
+    AudioAnalysisRequestService,
+)
+from src.api.services.audio_analysis.sweep import AudioAnalysisSweeper, SweepSettings
 from src.api.services.auth import AuthService
 from src.api.services.billing import BillingService
 from src.api.services.bundle_index import BundleIndexService
@@ -169,6 +175,7 @@ from src.studio.services.track_audio import TrackAudioService
 from src.studio.services.track_release import TrackReleaseService
 from src.studio.services.version import DocumentVersionService
 from src.workers.aisha_job_poller import AishaJobPoller, AishaPollerConfig
+from src.workers.audio_analysis_sweep import AudioAnalysisSweepWorker
 from src.workers.content_retention import ContentRetentionWorker
 from src.workers.mcp_oauth_sweep import McpOAuthSweepWorker
 from src.workers.payment_currency_sync import PaymentCurrencySyncWorker
@@ -252,6 +259,7 @@ class ServiceContainer:
     suno_generation_worker: SunoGenerationWorker | None = None
     studio_take_worker: StudioTakeWorker | None = None
     studio_final_cut_worker: StudioFinalCutWorker | None = None
+    audio_analysis_sweep_worker: AudioAnalysisSweepWorker | None = None
     content_retention_worker: ContentRetentionWorker | None = None
     media_ingestor: MediaIngestService | None = None
     provider_video_ingestor: MediaIngestService | None = None
@@ -959,6 +967,21 @@ def get_studio_final_cut_service(
     )
 
 
+def get_audio_analysis_request_service(
+    session: AsyncSession, settings: Settings
+) -> AudioAnalysisRequestService:
+    """Provide the audio-analysis request side per-request (it queues; it never analyzes)."""
+    return AudioAnalysisRequestService(
+        session,
+        limits=AudioAnalysisLimits(
+            max_duration_seconds=settings.audio_analysis_max_duration_seconds,
+            active_jobs_per_user=settings.audio_analysis_active_jobs_per_user,
+            jobs_per_user_per_hour=settings.audio_analysis_jobs_per_user_per_hour,
+        ),
+        events=AudioAnalysisEvents(_services.event_bus),
+    )
+
+
 def get_suno_analysis_import_service(session: AsyncSession) -> SunoAnalysisImportService:
     stack = suno_wiring.get_suno_stack()
     return SunoAnalysisImportService(session, accounts=stack.accounts, suno=stack.client)
@@ -1434,6 +1457,29 @@ async def _start_studio_final_cut_worker(
     )
     await worker.start()
     logger.info("studio_final_cut_worker.started")
+    return worker
+
+
+async def _start_audio_analysis_sweep_worker(
+    settings: Settings, *, redis_enabled: bool
+) -> AudioAnalysisSweepWorker:
+    """Build and start the sweep of the audio-analysis queue (the analyzer is another process)."""
+    from src.core.redis import get_operational_redis_client
+
+    if _services.db_manager is None:
+        raise RuntimeError("the audio analysis sweep needs the database")
+    worker = AudioAnalysisSweepWorker(
+        sweeper=AudioAnalysisSweeper(
+            sessions=_services.db_manager.session_factory,
+            events=AudioAnalysisEvents(_services.event_bus),
+            settings=SweepSettings.from_settings(settings),
+        ),
+        interval_seconds=settings.audio_analysis_sweep_interval_seconds,
+        redis_enabled=redis_enabled,
+        redis_client_factory=get_operational_redis_client,
+    )
+    await worker.start()
+    logger.info("audio_analysis_sweep_worker.started")
     return worker
 
 
@@ -2247,6 +2293,13 @@ async def init_services(settings: Settings) -> JWTService:
             settings, _services.r2_storage, redis_enabled=redis_enabled
         )
 
+    # Audio analysis: the sweeps run here so that queued jobs still fail, and expired leases are
+    # still taken back, while no analyzer is up. The analyzer itself is another process.
+    if settings.audio_analysis_active and workers_enabled:
+        _services.audio_analysis_sweep_worker = await _start_audio_analysis_sweep_worker(
+            settings, redis_enabled=redis_enabled
+        )
+
     # Initialize Web Push (requires VAPID keys + Redis — see Settings.push_enabled)
     if settings.push_enabled:
         if settings.vapid_private_key is None or settings.vapid_subject is None:
@@ -2444,6 +2497,7 @@ async def init_services(settings: Settings) -> JWTService:
             _services.suno_generation_worker,
             _services.studio_take_worker,
             _services.studio_final_cut_worker,
+            _services.audio_analysis_sweep_worker,
             _services.content_retention_worker,
             _services.aisha_job_poller,
             _services.gpu_provisioning_worker,
@@ -2532,6 +2586,9 @@ async def shutdown_services() -> None:
     # Gives a running assembly the drain budget; a cancelled one is claimed again after its lease.
     if _services.studio_final_cut_worker is not None:
         await _services.studio_final_cut_worker.stop()
+
+    if _services.audio_analysis_sweep_worker is not None:
+        await _services.audio_analysis_sweep_worker.stop()
 
     # In-flight chat replies are failed and refunded (server_shutdown) while the pool and the HTTP
     # client are still open; then the sweep worker stops.
@@ -2693,6 +2750,9 @@ dependencies = {
     "studio_storyboard_service": Provide(get_studio_storyboard_service, sync_to_thread=False),
     "studio_take_service": Provide(get_studio_take_service, sync_to_thread=False),
     "studio_final_cut_service": Provide(get_studio_final_cut_service, sync_to_thread=False),
+    "audio_analysis_request_service": Provide(
+        get_audio_analysis_request_service, sync_to_thread=False
+    ),
     "suno_analysis_import_service": Provide(get_suno_analysis_import_service, sync_to_thread=False),
     "studio_timeline_service": Provide(get_studio_timeline_service, sync_to_thread=False),
     "studio_memory_service": Provide(get_studio_memory_service, sync_to_thread=False),

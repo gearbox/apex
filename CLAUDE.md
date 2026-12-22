@@ -102,6 +102,7 @@ Line length 100; Ruff (including isort) and `ruff format`; `mypy --strict src`; 
 | Studio chat | `src/studio/chat/CLAUDE.md` | `src/studio/chat/**`; routes, services, worker pointer |
 | Studio planner | `src/studio/planner/CLAUDE.md` | `src/studio/planner/**`; run and memory routes/worker pointer |
 | Studio final cut | `src/api/services/studio_final_cuts/CLAUDE.md` | `src/api/services/studio_final_cuts/**`; pure core, routes, repository, worker pointer |
+| Audio analysis | `src/audio_analysis/CLAUDE.md` | `src/audio_analysis/**`; services, routes, job repository, workers pointer |
 | Library | `docs/agents/library.md` | library routes, services, models, retention worker pointer |
 
 ## Maintaining these docs
