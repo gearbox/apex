@@ -14,7 +14,7 @@ an existing SSH session open while changing the firewall.
 ```bash
 sudo apt update
 sudo apt install -y sudo git curl ca-certificates ufw unattended-upgrades systemd-timesyncd \
-  util-linux python3 gnupg
+  util-linux python3
 sudo ufw allow OpenSSH
 sudo ufw enable
 sudo ufw status verbose
@@ -27,13 +27,22 @@ Allow inbound SSH only. Do not install a separate nftables ruleset: Docker does 
 custom nftables firewall rules on its host, and its port publishing can bypass ufw's normal
 filtering. The production stack therefore exposes no ports.
 
+Remove any conflicting Docker packages before installing Docker Engine:
+
+```bash
+for package in docker.io docker-compose podman-docker containerd runc; do
+  if dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null | grep -qx installed; then
+    sudo apt remove -y "$package"
+  fi
+done
+```
+
 Install Docker Engine from Docker's official Debian repository, using suite `trixie` (not
 Debian's `docker.io` package and not Docker's Ubuntu repository):
 
 ```bash
 sudo install -m 0755 -d /etc/apt/keyrings
-curl -fsSL https://download.docker.com/linux/debian/gpg |
-  sudo gpg --dearmor -o /etc/apt/keyrings/docker.asc
+sudo curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
 sudo chmod a+r /etc/apt/keyrings/docker.asc
 echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian trixie stable" |
   sudo tee /etc/apt/sources.list.d/docker.list >/dev/null
@@ -113,20 +122,31 @@ file; the secrets-repository validator rejects `CHANGE_ME` and secret-looking ke
 
 ## 5. Check out both repositories
 
-Clone the Apex application over HTTPS to `/opt/apex`. Clone the private secrets repository as
-root using a read-only deploy key. For example, with the private key at
-`/root/.ssh/apex-secrets-deploy`:
+Create a root-owned SSH key for a read-only deploy key on the private secrets repository. Add the
+printed public key as a deploy key on `gearbox/apex-secrets`:
+
+```bash
+sudo install -d -m 0700 /root/.ssh
+sudo ssh-keygen -t ed25519 -N '' -C 'apex-prod-secrets' -f /root/.ssh/apex-secrets-deploy
+sudo cat /root/.ssh/apex-secrets-deploy.pub
+```
+
+Clone the Apex application over HTTPS and the secrets repository over SSH. At the first SSH host
+key prompt, compare GitHub's displayed fingerprint with its published host key fingerprint before
+accepting it:
 
 ```bash
 sudo git clone https://github.com/gearbox/apex.git /opt/apex
-sudo env GIT_SSH_COMMAND='ssh -i /root/.ssh/apex-secrets-deploy -o IdentitiesOnly=yes' \
-  git clone git@github.com:gearbox/apex-secrets.git /opt/apex-secrets
-sudo chown -R root:root /opt/apex-secrets
+sudo git clone \
+  -c core.sshCommand='ssh -i /root/.ssh/apex-secrets-deploy -o IdentitiesOnly=yes' \
+  git@github.com:gearbox/apex-secrets.git /opt/apex-secrets
 sudo chmod 0700 /opt/apex-secrets
+sudo git -C /opt/apex-secrets pull --ff-only
 ```
 
-The deploy key must have read-only access. Keep `/opt` root-owned and not writable by untrusted
-users.
+The repository-local `core.sshCommand` setting keeps this SSH identity for later pulls by
+`deploy.sh`. The deploy key must have read-only access. Keep `/opt` root-owned and not writable by
+untrusted users.
 
 If the GHCR image package is private, authenticate Docker as root with a token limited to
 `read:packages`. The deploy script uses the image that CI already built and staging ran; it does

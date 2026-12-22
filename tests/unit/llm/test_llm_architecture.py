@@ -116,6 +116,7 @@ def test_only_wiring_and_the_executor_see_the_registry_and_the_factory() -> None
     wiring_only = {"src.llm.registry", "src.llm.factory", "src.llm.openai_compatible"}
     allowed = {
         "api/dependencies/common.py",
+        "cli/preflight.py",  # repeats the wiring's startup check before a deploy
         "studio/services/run_executor.py",  # the registry type, for the model id of a claimed run
     }
     importers = {

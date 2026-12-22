@@ -15,6 +15,14 @@ import pytest
 _ROOT = Path(__file__).resolve().parents[2]
 _DEPLOY = _ROOT / "deploy"
 _DEPLOY_SHA = "a" * 40
+# What the scripts themselves read; a developer may have any of these exported.
+_WRAPPER_ENV = (
+    "APEX_SECRETS",
+    "APEX_SECRETS_DIR",
+    "APEX_STATE_DIR",
+    "SOPS_AGE_KEY_FILE",
+    "API_IMAGE",
+)
 _SECRETS_REV = "b" * 64
 _SECRET_KEYS = (
     "POSTGRES_PASSWORD",
@@ -41,7 +49,7 @@ def _secret_repo(root: Path, keys: tuple[str, ...] = _SECRET_KEYS) -> Path:
 
 
 def _path_env(bin_dir: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
-    env = os.environ.copy()
+    env = {name: value for name, value in os.environ.items() if name not in _WRAPPER_ENV}
     env["PATH"] = os.pathsep.join(
         [str(bin_dir), str(Path(sys.executable).parent), "/usr/bin", "/bin"]
     )
@@ -50,10 +58,10 @@ def _path_env(bin_dir: Path, extra: dict[str, str] | None = None) -> dict[str, s
     return env
 
 
-def _stub_sops(bin_dir: Path) -> None:
+def _stub_sops(bin_dir: Path, *, shell: str = "/bin/sh") -> None:
     _write_executable(
         bin_dir / "sops",
-        '#!/bin/sh\nexec /bin/sh -c "$4"\n',
+        f'#!/bin/sh\nexec {shell} -c "$4"\n',
     )
 
 
@@ -69,14 +77,30 @@ def _run(script: Path, *args: str, env: dict[str, str]) -> subprocess.CompletedP
     )
 
 
-def test_with_secrets_preserves_argv_exactly(tmp_path: Path) -> None:
+@pytest.mark.parametrize("shell", ["/bin/sh", "/bin/dash"])
+def test_with_secrets_preserves_argv_exactly(tmp_path: Path, shell: str) -> None:
+    if not Path(shell).exists():
+        pytest.skip(f"{shell} is unavailable")
     secrets = _secret_repo(tmp_path)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    _stub_sops(bin_dir)
+    _stub_sops(bin_dir, shell=shell)
     capture = tmp_path / "capture.py"
     capture.write_text("import json, sys; print(json.dumps(sys.argv[1:]))\n", encoding="utf-8")
-    args = ("a value with spaces", "$HOME", "a'single'quote", "")
+    args = (
+        "a value with spaces",
+        "$HOME",
+        "a'single'quote",
+        "",
+        "line1\nline2",
+        "a\tb",
+        "trailing\n\n",
+        "back\\slash",
+        "a\\nb",
+        "$(id) `id`",
+        "*",
+        "é č 日本",
+    )
 
     result = _run(
         _DEPLOY / "with-secrets.sh",

@@ -26,6 +26,12 @@ document="${APEX_SECRETS_DIR:-$root/../apex-secrets}/environments/$env_name/apex
 [ -f "$document" ] || die "no secrets document at $document (set APEX_SECRETS_DIR)"
 command -v sops >/dev/null || die "sops is not installed"
 
-# sops runs its argument through `sh -c`, so the argv is quoted back into one string.
-printf -v quoted '%q ' "$@"
-exec sops exec-env --same-process "$document" "exec $quoted"
+# sops runs its argument through `sh -c`, so the argv is quoted back into one string. That sh is
+# dash on Debian: `printf %q` is not an option, its $'...' form is a bash extension.
+squote="'"
+escaped_squote="'\\''"
+quoted=""
+for argument in "$@"; do
+  quoted="$quoted '${argument//$squote/$escaped_squote}'"
+done
+exec sops exec-env --same-process "$document" "exec$quoted"

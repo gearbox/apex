@@ -57,6 +57,8 @@ def _clean_environment(paths: tuple[Path, ...], extra: dict[str, str]) -> dict[s
     for path in paths:
         for name in _VARIABLE.findall(path.read_text(encoding="utf-8")):
             env.pop(name, None)
+    for name in ("APEX_SECRETS", "APEX_SECRETS_DIR"):
+        env.pop(name, None)
     env.update(extra)
     return env
 
