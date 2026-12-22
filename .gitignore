@@ -44,3 +44,15 @@ Thumbs.db
 
 # Other
 ___*
+
+# --- Claude Code ------------------------------------------------------------
+# Shared and committed: CLAUDE.md files, .claude/settings.json, .claude/rules/,
+# .claude/skills/, .claude/agents/, .claude/commands/, .claude/output-styles/,
+# .claude/workflows/, .claude/agent-memory/, .mcp.json, .worktreeinclude.
+# Only personal and machine-local files are ignored, so a new shared file shows
+# up in `git status` instead of being dropped silently.
+**/.claude/settings.local.json
+**/CLAUDE.local.md
+/.claude/worktrees/
+/.claude/agent-memory-local/
+/.claude/projects/
