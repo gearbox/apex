@@ -458,9 +458,9 @@ class TestFailures:
         process = asyncio.create_task(runner.process(claimed))
         try:
             await wait_until_blocked(world.engine, await asyncio.wait_for(blocked_pid, 10))
-            release_delete.set()
-            deleted = await racer.outcome()
             with capture_logs() as logs:
+                release_delete.set()
+                deleted = await racer.outcome()
                 await process
         finally:
             release_delete.set()

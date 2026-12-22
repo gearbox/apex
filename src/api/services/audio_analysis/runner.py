@@ -318,8 +318,8 @@ class AudioAnalysisRunner:
                         analyzer=result.analyzer,
                     )
             except IntegrityError:
-                # The asset is locked until commit, so a foreign-key failure means a table limit
-                # or another invalid analysis value.
+                # The asset is locked until commit, so its foreign key cannot fail here: the
+                # analysis broke a limit of the table. No row was written.
                 failed = await jobs.fail_running(
                     job.id, lease_token, error_code=AudioAnalysisErrorCode.ANALYSIS_FAILED
                 )
