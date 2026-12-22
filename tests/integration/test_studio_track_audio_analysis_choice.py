@@ -252,11 +252,11 @@ class TestReading:
         await _store(world, song, APEX, bpm=120.0)
         assert await _effective(world, song) == (True, "apex", 120.0)  # automatic
 
-        await _patch(client, song.user, song.audio_id, {"analysis_source": "suno"})
-        assert await _effective(world, song) == (True, "suno", 90.0)
-
         await _patch(client, song.user, song.audio_id, {"analysis_source": "apex"})
         assert await _effective(world, song) == (True, "apex", 120.0)
+
+        await _patch(client, song.user, song.audio_id, {"analysis_source": "suno"})
+        assert await _effective(world, song) == (True, "suno", 90.0)
 
         await _patch(client, song.user, song.audio_id, {"analysis_source": None})
         assert await _effective(world, song) == (True, "apex", 120.0)

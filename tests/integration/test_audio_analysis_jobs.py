@@ -266,6 +266,35 @@ def _asset_of(job: AudioAnalysisJob) -> AssetRef:
     return AssetRef(LibraryAssetSource.UPLOAD, job.upload_id)
 
 
+class TestRequestQueries:
+    async def test_hour_window_uses_the_database_clock(self, analysis_world: AnalysisWorld) -> None:
+        world = analysis_world
+        song = await world.song()
+        job = (await world.request(song)).row
+
+        await world.sql(
+            "UPDATE audio_analysis_jobs SET created_at = now() - interval '59 minutes' "
+            "WHERE id = :id",
+            id=job.id,
+        )
+        async with world.factory() as session:
+            count = await AudioAnalysisJobRepository(session).count_created_within(
+                timedelta(hours=1), user_id=song.user.id, product_id=song.user.product_id
+            )
+        assert count == 1
+
+        await world.sql(
+            "UPDATE audio_analysis_jobs SET created_at = now() - interval '61 minutes' "
+            "WHERE id = :id",
+            id=job.id,
+        )
+        async with world.factory() as session:
+            count = await AudioAnalysisJobRepository(session).count_created_within(
+                timedelta(hours=1), user_id=song.user.id, product_id=song.user.product_id
+            )
+        assert count == 0
+
+
 class TestJobConstraints:
     """C14: the table refuses a row that contradicts itself."""
 
@@ -434,6 +463,7 @@ class TestAnalysisCache:
 
         assert (inserted, inserted_again) == (True, False)
         assert again.id == created.id
+        assert again.created_at == created.created_at
         assert await self._xmin(world, created.id) == before
 
     async def test_another_analyzer_replaces_the_row_in_place(
@@ -442,6 +472,14 @@ class TestAnalysisCache:
         world = analysis_world
         song = await world.song()
         created, _ = await self._upsert(world, song, _analysis(), analyzer="a/v1")
+        await world.sql(
+            "UPDATE library_audio_analyses SET created_at = now() - interval '30 days' "
+            "WHERE id = :id",
+            id=created.id,
+        )
+        async with world.factory() as session:
+            aged = await session.get(LibraryAudioAnalysis, created.id, populate_existing=True)
+        assert aged is not None
         before = await self._xmin(world, created.id)
 
         replaced, inserted = await self._upsert(world, song, _analysis(), analyzer="a/v2")
@@ -449,6 +487,7 @@ class TestAnalysisCache:
         assert inserted is False
         assert replaced.id == created.id
         assert replaced.analyzer == "a/v2"
+        assert replaced.created_at > aged.created_at
         assert await self._xmin(world, created.id) != before
         assert len(await self._stored(world, song)) == 1
 

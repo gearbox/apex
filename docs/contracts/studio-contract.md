@@ -2018,13 +2018,15 @@ interface AudioAnalysis {
   dropped_beats: number;
   dropped_sections: number;
   partial: boolean;
-  created_at: ISODateTime;
+  created_at: ISODateTime;  // when the current content was stored; unchanged by an identical upsert
 }
 ```
 
-Times are rounded to milliseconds. Beats must increase strictly. Beats outside the audio and
-sections with out-of-range or empty spans are dropped and counted. Section labels are limited to
-40 characters. A downbeat has `bar == 1`, regardless of meter. `bar = 0` means "position unknown":
+Times are rounded to milliseconds. `created_at` is refreshed when a re-import or re-analysis
+replaces the stored content, while an identical upsert leaves it unchanged. Beats must increase
+strictly. Beats outside the audio and sections with out-of-range or empty spans are dropped and
+counted. Section labels are limited to 40 characters. A downbeat has `bar == 1`, regardless of
+meter. `bar = 0` means "position unknown":
 an analysis made by Synthara can have beats before its first downbeat, and they carry `bar = 0`.
 
 `GET /v1/studio/audio/{audio_id}/analysis` returns the **effective** analysis: the one the user

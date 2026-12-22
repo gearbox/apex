@@ -9,9 +9,8 @@
       "Bash(make test-integration)",
       "Bash(make test-all)",
       "Bash(make migrate)",
-      "Bash(uv run ruff check)",
-      "Bash(uv run --frozen pytest *)",
-      "Bash(python -m pytest *)"
+      "Bash(uv run --frozen ruff check)",
+      "Bash(uv run --frozen pytest *)"
     ],
     "ask": [
       "Bash(make *migrate-reset*)",

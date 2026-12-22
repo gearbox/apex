@@ -4,9 +4,10 @@ A request only queues: the analyzer process runs the job. It is explicit and **f
 reserved, charged or refunded. The audio version is locked (track, then audio version, the
 studio's order), and then:
 
-* an active job of the same asset and kind answers with it (an idempotent repeat, ``200``);
-* otherwise the limits are checked and a job is inserted (``202``). A race on the partial unique
-  index (two audio versions of one asset) is caught in a savepoint and answered with the winner.
+* the owner's quota lock is taken before looking for an active job, so a repeat is returned before
+  the limits are checked (``200``);
+* otherwise the limits are checked and a job is inserted (``202``). Partial unique indexes remain
+  the database backstop for one active job per asset and kind.
 
 The one active job per asset and kind, and the per-user limits, are counted under the owner's
 advisory lock so they are hard.
@@ -15,18 +16,16 @@ advisory lock so they are hard.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import TYPE_CHECKING, Final
 
 import structlog
-from sqlalchemy.exc import IntegrityError
 
 from src.api.schemas.studio_audio_analysis import AudioAnalysesOut, AudioAnalysisJobOut
 from src.api.services.audio_analysis.views import audio_analysis_out, job_out
 from src.core.enums import AudioAnalysisJobKind, AudioAnalysisSource
 from src.core.library_ref import AssetRef
-from src.db.integrity import violated_constraint
-from src.db.repositories.audio_analysis_jobs import ACTIVE_JOB_INDEXES, AudioAnalysisJobRepository
+from src.db.repositories.audio_analysis_jobs import AudioAnalysisJobRepository
 from src.db.repositories.library_audio_analysis import LibraryAudioAnalysisRepository
 from src.db.repositories.studio_audio_analysis import read_audio_analysis
 from src.db.repositories.studio_track_audio import StudioTrackAudioRepository
@@ -108,6 +107,9 @@ class AudioAnalysisRequestService:
             raise AudioVersionNotFound
         asset = AssetRef(audio.source, audio.asset_id)
 
+        # Every job insert for this owner happens under this lock. Once acquired, the active-job
+        # lookup and rate counts cannot race another request from the same owner.
+        await self._jobs.lock_owner_quota(user_id)
         active = await self._jobs.active_for_asset(
             asset, _KIND, user_id=user_id, product_id=product_id
         )
@@ -116,28 +118,16 @@ class AudioAnalysisRequestService:
 
         if audio.duration_ms > self._limits.max_duration_seconds * 1000:
             raise AudioTooLongForAnalysis({"max_seconds": self._limits.max_duration_seconds})
-        await self._jobs.lock_owner_quota(user_id)
         await self._check_rate(user_id, product_id)
 
-        try:
-            async with self._session.begin_nested():
-                job = await self._jobs.insert(
-                    user_id=user_id,
-                    product_id=product_id,
-                    audio_version_id=audio_id,
-                    asset=asset,
-                    kind=_KIND,
-                    duration_ms=audio.duration_ms,
-                )
-        except IntegrityError as exc:
-            if violated_constraint(exc, ACTIVE_JOB_INDEXES) is None:
-                raise
-            winner = await self._jobs.active_for_asset(
-                asset, _KIND, user_id=user_id, product_id=product_id
-            )
-            if winner is None:  # pragma: no cover - it finished within this very request
-                raise
-            return JobRequest(row=winner, created=False)
+        job = await self._jobs.insert(
+            user_id=user_id,
+            product_id=product_id,
+            audio_version_id=audio_id,
+            asset=asset,
+            kind=_KIND,
+            duration_ms=audio.duration_ms,
+        )
         logger.info("audio_analysis.requested", job_id=str(job.id), kind=_KIND.value)
         return JobRequest(row=job, created=True)
 
@@ -152,8 +142,8 @@ class AudioAnalysisRequestService:
             raise AudioAnalysisRateLimited(
                 {"reason": "active", "limit": self._limits.active_jobs_per_user}
             )
-        recent = await self._jobs.count_created_since(
-            datetime.now(UTC) - _HOUR, user_id=user_id, product_id=product_id
+        recent = await self._jobs.count_created_within(
+            _HOUR, user_id=user_id, product_id=product_id
         )
         if recent >= self._limits.jobs_per_user_per_hour:
             raise AudioAnalysisRateLimited(

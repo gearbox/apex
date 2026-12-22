@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import msgspec
-from sqlalchemy import exists, select, update
+from sqlalchemy import exists, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from src.core.audio_analysis import AudioAnalysis, AudioAnalysisSection, AudioBeat
@@ -61,7 +61,8 @@ class LibraryAudioAnalysisRepository:
 
         Identical means the same content **and** the same ``analyzer`` (``None`` for a ``suno``
         row, the analyzer's name for an ``apex`` one, as a CHECK enforces). Anything else replaces
-        the row in place, so its id stays.
+        the row in place, so its id stays and ``created_at`` becomes when the current content was
+        stored.
         """
         column = _asset_column(asset)
         values = {**msgspec.to_builtins(analysis), "analyzer": analyzer}
@@ -90,7 +91,7 @@ class LibraryAudioAnalysisRepository:
         result = await self._session.execute(
             update(LibraryAudioAnalysis)
             .where(LibraryAudioAnalysis.id == row.id)
-            .values(**values)
+            .values(**values, created_at=func.now())
             .returning(LibraryAudioAnalysis)
             .execution_options(populate_existing=True)
         )

@@ -21,9 +21,12 @@ from src.api.routes.studio_audio_analysis import (
 from src.api.services.audio_analysis.request import (
     AudioAnalysisRequestService,  # noqa: TC001 - Litestar reads the hint at runtime
 )
+from src.core.audio_analysis import AudioAnalysis, AudioBeat
+from src.core.enums import AudioAnalysisSource
 from src.core.uid import new_id
 from src.db.models.billing import TokenAccount, TokenTransaction
 from src.db.models.library import AudioAnalysisJob
+from src.db.repositories.library_audio_analysis import LibraryAudioAnalysisRepository
 from src.studio.services.track_audio import AudioSource
 from tests.audio_analysis_support import PRODUCT, AnalysisWorld
 from tests.library_holds_support import bearer, build_app
@@ -99,6 +102,54 @@ async def _jobs(world: AnalysisWorld, user: User) -> list[AudioAnalysisJob]:
 
 
 class TestRequest:
+    async def test_reanalysis_is_listed_first_by_its_current_content_time(
+        self, analysis_world: AnalysisWorld, client: AsyncTestClient[Litestar]
+    ) -> None:
+        world = analysis_world
+        song = await world.song()
+
+        def analysis(bpm: float) -> AudioAnalysis:
+            return AudioAnalysis(
+                bpm=bpm,
+                time_signature=4,
+                key=None,
+                beats=(AudioBeat(t_ms=500, bar=1), AudioBeat(t_ms=1000, bar=2)),
+                sections=(),
+                dropped_beats=0,
+                dropped_sections=0,
+                partial=False,
+            )
+
+        async def store(source: AudioAnalysisSource, bpm: float) -> UUID:
+            async with world.factory() as session:
+                row, _ = await LibraryAudioAnalysisRepository(session).upsert(
+                    song.asset,
+                    source,
+                    analysis(bpm),
+                    analyzer="test/v1+key/test" if source is AudioAnalysisSource.APEX else None,
+                )
+                await session.commit()
+                return row.id
+
+        apex_id = await store(AudioAnalysisSource.APEX, 120.0)
+        await world.sql(
+            "UPDATE library_audio_analyses SET created_at = now() - interval '30 days' "
+            "WHERE id = :id",
+            id=apex_id,
+        )
+        await store(AudioAnalysisSource.SUNO, 90.0)
+        await store(AudioAnalysisSource.APEX, 121.0)
+
+        response = await client.get(
+            f"/v1/studio/audio/{song.audio_id}/analyses",
+            headers=bearer(song.user.id, product=PRODUCT),
+        )
+
+        assert response.status_code == 200, response.text
+        rows = response.json()["analyses"]
+        assert [row["source"] for row in rows] == ["apex", "suno"]
+        assert rows[0]["created_at"] > rows[1]["created_at"]
+
     async def test_a_request_queues_a_job_and_publishes_it_after_the_commit(
         self, analysis_world: AnalysisWorld, client: AsyncTestClient[Litestar]
     ) -> None:
@@ -423,8 +474,16 @@ class TestRaces:
         assert first.row.id == second.row.id
         assert len(await _jobs(world, song.user)) == 1
 
-    async def test_two_audio_versions_of_one_file_race_on_the_index_and_share_the_winner(
-        self, analysis_world: AnalysisWorld
+    @pytest.mark.parametrize(
+        "request_limits",
+        [
+            {"active": 3, "hourly": 20},
+            {"active": 1, "hourly": 20},
+            {"active": 3, "hourly": 1},
+        ],
+    )
+    async def test_two_audio_versions_share_the_active_job_before_quota_limits(
+        self, analysis_world: AnalysisWorld, request_limits: dict[str, int]
     ) -> None:
         world = analysis_world
         song = await world.song()
@@ -433,7 +492,7 @@ class TestRaces:
         release = asyncio.Event()
 
         async def first_work(session: AsyncSession) -> Any:
-            result = await world.requests(session).request(
+            result = await world.requests(session, **request_limits).request(
                 song.audio_id, song.user.id, song.user.product_id
             )
             holding.set()  # the job is inserted and the owner's quota lock is held
@@ -441,7 +500,7 @@ class TestRaces:
             return result
 
         async def second_work(session: AsyncSession) -> Any:
-            return await world.requests(session).request(
+            return await world.requests(session, **request_limits).request(
                 other_audio, song.user.id, song.user.product_id
             )
 
@@ -466,6 +525,23 @@ class TestRaces:
         assert shared.row.id == won.row.id
         assert len(await _jobs(world, song.user)) == 1
         assert shared.row.audio_version_id == song.audio_id
+
+    async def test_another_version_of_the_same_file_returns_its_job_over_http(
+        self,
+        analysis_world: AnalysisWorld,
+        client: AsyncTestClient[Litestar],
+        limits: dict[str, int],
+    ) -> None:
+        world = analysis_world
+        song = await world.song()
+        other_audio = await world.another_audio_of(song)
+        limits["active"] = 1
+
+        first = await _post(client, song.user, song.audio_id)
+        repeat = await _post(client, song.user, other_audio)
+
+        assert (first.status_code, repeat.status_code) == (202, 200)
+        assert repeat.json()["id"] == first.json()["id"]
 
     async def test_a_second_active_job_for_one_file_is_refused_by_the_database(
         self, analysis_world: AnalysisWorld

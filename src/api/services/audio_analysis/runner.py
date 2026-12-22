@@ -12,7 +12,8 @@ analysis**:
 3. download to a temporary directory;
 4. decode with ffmpeg;
 5. analyze in a thread, so the event loop (heartbeat, Redis) stays alive;
-6. one transaction: lock the claimed job, write the analysis as ``apex``, complete the job;
+6. one transaction: lock the asset, then the claimed job, write the analysis as ``apex``, and
+   complete the job;
 7. publish.
 
 Every write after the claim is guarded by the claim's ``lease_token``: an analyzer that lost its
@@ -43,9 +44,9 @@ from src.api.services.storage import StorageNotFoundError
 from src.audio_analysis import NoBeatsFound
 from src.core.enums import AudioAnalysisErrorCode, AudioAnalysisJobKind, AudioAnalysisSource
 from src.core.library_ref import AssetRef, LibraryAssetSource
-from src.db.integrity import violated_constraint
 from src.db.repositories.audio_analysis_jobs import AudioAnalysisJobRepository
 from src.db.repositories.library_audio_analysis import LibraryAudioAnalysisRepository
+from src.db.repositories.library_hold import LibraryHoldRepository
 from src.db.repositories.output import OutputRepository
 from src.db.repositories.user_image import UserImageRepository
 
@@ -64,10 +65,6 @@ __all__ = ["AnalysisStorage", "AudioAnalysisRunner", "RunnerSettings"]
 
 logger = structlog.get_logger(__name__)
 
-_ASSET_FKS: Final = frozenset(
-    {"library_audio_analyses_upload_id_fkey", "library_audio_analyses_output_id_fkey"}
-)
-"""The foreign keys a write fails on when the asset was deleted meanwhile."""
 _KIND: Final = AudioAnalysisJobKind.MUSICAL
 
 
@@ -153,7 +150,11 @@ class AudioAnalysisRunner:
         return self._thread is not None and not self._thread.done()
 
     def close(self) -> None:
-        """Stop accepting work. A running thread is not waited for."""
+        """Stop accepting work without waiting here for a running thread.
+
+        Python joins executor threads when the process exits, so process shutdown can still wait
+        for an analysis that outlives the worker's drain timeout.
+        """
         self._executor.shutdown(wait=False, cancel_futures=True)
 
     async def run_once(self) -> bool:
@@ -290,8 +291,20 @@ class AudioAnalysisRunner:
     # ----------------------------------------------------------------------------------------
 
     async def _store(self, job: AudioAnalysisJob, lease_token: UUID, result: MusicalResult) -> None:
-        """Write the analysis and complete the job: one transaction, or nothing."""
+        """Lock asset then job, write the analysis and complete: one transaction, or nothing."""
         async with self._sessions() as session:
+            holds = LibraryHoldRepository(session)
+            asset = _asset_of(job)
+            if asset.source is LibraryAssetSource.UPLOAD:
+                locked_asset = await holds.lock_upload(
+                    asset.asset_id, user_id=job.user_id, product_id=job.product_id
+                )
+            else:
+                locked_asset = await holds.lock_output(
+                    asset.asset_id, user_id=job.user_id, product_id=job.product_id
+                )
+            if locked_asset is None:
+                raise _JobFailed(AudioAnalysisErrorCode.INPUT_MISSING)
             jobs = AudioAnalysisJobRepository(session)
             if await jobs.lock_claimed(job.id, lease_token) is None:
                 logger.warning("audio_analysis.lease_lost", job_id=str(job.id))
@@ -304,15 +317,12 @@ class AudioAnalysisRunner:
                         result.analysis,
                         analyzer=result.analyzer,
                     )
-            except IntegrityError as exc:
-                # The asset was deleted meanwhile (its foreign key), or the analysis broke a
-                # limit of the table. Either way no row was written.
-                code = (
-                    AudioAnalysisErrorCode.INPUT_MISSING
-                    if violated_constraint(exc, _ASSET_FKS) is not None
-                    else AudioAnalysisErrorCode.ANALYSIS_FAILED
+            except IntegrityError:
+                # The asset is locked until commit, so a foreign-key failure means a table limit
+                # or another invalid analysis value.
+                failed = await jobs.fail_running(
+                    job.id, lease_token, error_code=AudioAnalysisErrorCode.ANALYSIS_FAILED
                 )
-                failed = await jobs.fail_running(job.id, lease_token, error_code=code)
                 await session.commit()
                 if failed is not None:
                     await self._published_failure(failed)

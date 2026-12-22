@@ -364,7 +364,12 @@ async def test_analysis_routes_share_one_asset_cache(
     )
     suno_fake.analysis = complete
     replaced = await client.post(post, headers=headers)
-    assert (replaced.status_code, replaced.json()) == (200, body)
+    replaced_body = replaced.json()
+    assert replaced.status_code == 200
+    assert {key: value for key, value in replaced_body.items() if key != "created_at"} == {
+        key: value for key, value in body.items() if key != "created_at"
+    }
+    assert replaced_body["created_at"] > body["created_at"]
     async with hold_world.factory() as session:
         assert (
             await session.scalar(

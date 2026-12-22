@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import msgspec
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from structlog.testing import capture_logs
 
@@ -20,7 +20,10 @@ from src.core.enums import (
     AudioAnalysisSource,
 )
 from src.db.models.library import LibraryAudioAnalysis
+from src.db.models.storage import GenerationOutput, UserImage
 from src.db.repositories.library_audio_analysis import LibraryAudioAnalysisRepository
+from src.db.repositories.library_hold import LibraryHoldRepository
+from src.studio.services.track_audio import AudioSource
 from src.workers.audio_analysis import AudioAnalysisWorker
 from tests.audio_analysis_support import (
     AnalysisWorld,
@@ -29,7 +32,8 @@ from tests.audio_analysis_support import (
     make_wav,
     until,
 )
-from tests.track_audio_support import audio_service
+from tests.db_locks import backend_pid, wait_until_blocked
+from tests.track_audio_support import Racer, attach_body, audio_service, committed_track
 
 if TYPE_CHECKING:
     from uuid import UUID
@@ -50,6 +54,29 @@ async def _run(world: AnalysisWorld, tracker: FakeTracker | None = None, **setti
     ran = await world.runner(tracker, **settings).run_once()
     assert ran
     return request.row.id
+
+
+async def _output_audio(world: AnalysisWorld) -> tuple[Any, UUID, UUID]:
+    """A track audio version backed by a generated audio output."""
+    user = await world.world.user(product_id="vex")
+    generation = await world.world.job(user)
+    output = await world.world.output(user, generation, content_type="audio/wav")
+    await world.sql(
+        "UPDATE generation_outputs SET duration_ms = 6000, format = 'wav' WHERE id = :id",
+        id=output.id,
+    )
+    track_id = await committed_track(world.world, user)
+    async with world.factory() as session:
+        audio = await audio_service(session).create(
+            track_id,
+            user.id,
+            user.product_id,
+            attach_body(output),
+            source=AudioSource.upload(),
+        )
+        await session.commit()
+    world.storage.objects[output.storage_key] = make_wav()
+    return user, audio.id, output.id
 
 
 class TestSuccess:
@@ -319,29 +346,143 @@ class TestFailures:
             "audio_analysis.lease_lost"
         ]
 
-    @pytest.mark.parametrize(
-        ("constraint", "code"),
-        [
-            (
-                "library_audio_analyses_upload_id_fkey",
-                AudioAnalysisErrorCode.INPUT_MISSING,
-            ),
-            ("ck_library_audio_analyses_beats_size", AudioAnalysisErrorCode.ANALYSIS_FAILED),
-        ],
-    )
-    async def test_a_refused_write_fails_the_job_and_leaves_no_row(
+    @pytest.mark.parametrize("asset_kind", ["upload", "output"])
+    async def test_asset_delete_during_store_waits_for_analysis_then_cascades_it(
         self,
         analysis_world: AnalysisWorld,
         monkeypatch: pytest.MonkeyPatch,
-        constraint: str,
-        code: AudioAnalysisErrorCode,
+        asset_kind: str,
+    ) -> None:
+        world = analysis_world
+        if asset_kind == "upload":
+            song = await world.song()
+            user = song.user
+            audio_id = song.audio_id
+            asset_id = song.upload.id
+            asset_model = UserImage
+            query_asset = LibraryAudioAnalysis.upload_id
+        else:
+            user, audio_id, asset_id = await _output_audio(world)
+            asset_model = GenerationOutput
+            query_asset = LibraryAudioAnalysis.output_id
+        request = await world.request(audio_id, user)
+        async with world.factory() as session:
+            await audio_service(session).delete(audio_id, user.id, user.product_id)
+            await session.commit()
+
+        runner = world.runner()
+        claimed = await runner.claim()
+        assert claimed is not None
+        in_upsert = asyncio.Event()
+        release_upsert = asyncio.Event()
+        original_upsert = LibraryAudioAnalysisRepository.upsert
+
+        async def pause_upsert(
+            repository: LibraryAudioAnalysisRepository, *args: Any, **kwargs: Any
+        ) -> Any:
+            in_upsert.set()
+            await release_upsert.wait()
+            return await original_upsert(repository, *args, **kwargs)
+
+        monkeypatch.setattr(LibraryAudioAnalysisRepository, "upsert", pause_upsert)
+        process = asyncio.create_task(runner.process(claimed))
+
+        async def delete_asset(session: Any) -> None:
+            await session.execute(delete(asset_model).where(asset_model.id == asset_id))
+
+        racer = Racer(world.world, delete_asset)
+        try:
+            await asyncio.wait_for(in_upsert.wait(), 10)
+            await racer.start()
+            await racer.blocked(world.engine)
+            release_upsert.set()
+            await process
+            deleted = await racer.outcome()
+        finally:
+            release_upsert.set()
+            if not process.done():
+                await process
+            if racer.task is not None and not racer.task.done():
+                await racer.outcome()
+
+        assert not isinstance(deleted, BaseException), deleted
+        assert await world.job(request.row.id) is None
+        async with world.factory() as session:
+            assert await session.get(asset_model, asset_id) is None
+            assert (
+                await session.scalar(select(LibraryAudioAnalysis.id).where(query_asset == asset_id))
+                is None
+            )
+
+    async def test_asset_delete_that_wins_makes_the_store_lose_its_claim(
+        self, analysis_world: AnalysisWorld, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        world = analysis_world
+        song = await world.song()
+        request = await world.request(song)
+        async with world.factory() as session:
+            await audio_service(session).delete(song.audio_id, song.user.id, song.user.product_id)
+            await session.commit()
+
+        runner = world.runner()
+        claimed = await runner.claim()
+        assert claimed is not None
+        delete_started = asyncio.Event()
+        release_delete = asyncio.Event()
+
+        async def delete_asset(session: Any) -> None:
+            await session.execute(delete(UserImage).where(UserImage.id == song.upload.id))
+            delete_started.set()
+            await release_delete.wait()
+
+        racer = Racer(world.world, delete_asset)
+        await racer.start()
+        await asyncio.wait_for(delete_started.wait(), 10)
+
+        blocked_pid: asyncio.Future[int] = asyncio.get_running_loop().create_future()
+        original_lock = LibraryHoldRepository.lock_upload
+
+        async def observe_lock(
+            repository: LibraryHoldRepository,
+            upload_id: UUID,
+            *,
+            user_id: UUID,
+            product_id: str,
+        ) -> Any:
+            blocked_pid.set_result(await backend_pid(repository._session))
+            return await original_lock(
+                repository, upload_id, user_id=user_id, product_id=product_id
+            )
+
+        monkeypatch.setattr(LibraryHoldRepository, "lock_upload", observe_lock)
+        process = asyncio.create_task(runner.process(claimed))
+        try:
+            await wait_until_blocked(world.engine, await asyncio.wait_for(blocked_pid, 10))
+            release_delete.set()
+            deleted = await racer.outcome()
+            with capture_logs() as logs:
+                await process
+        finally:
+            release_delete.set()
+            if racer.task is not None and not racer.task.done():
+                await racer.outcome()
+            if not process.done():
+                await process
+
+        assert not isinstance(deleted, BaseException), deleted
+        assert await world.job(request.row.id) is None
+        assert await _analyses(world, song.upload.id) == []
+        assert any(entry["event"] == "audio_analysis.lease_lost" for entry in logs)
+
+    async def test_a_refused_write_fails_the_job_and_leaves_no_row(
+        self, analysis_world: AnalysisWorld, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         world = analysis_world
         song = await world.song()
         request = await world.request(song)
 
         class _Refused(Exception):
-            constraint_name = constraint
+            constraint_name = "ck_library_audio_analyses_beats_size"
 
         async def refuse(*_args: object, **_kwargs: object) -> None:
             raise IntegrityError("INSERT", {}, _Refused())
@@ -350,7 +491,7 @@ class TestFailures:
 
         await world.runner().run_once()
 
-        await self._failed(world, request.row.id, code)
+        await self._failed(world, request.row.id, AudioAnalysisErrorCode.ANALYSIS_FAILED)
         assert await _analyses(world, song.upload.id) == []
 
     async def test_a_lost_lease_writes_nothing(self, analysis_world: AnalysisWorld) -> None:

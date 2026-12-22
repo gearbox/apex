@@ -27,7 +27,6 @@ from src.db.models.library import AudioAnalysisJob
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
-    from datetime import datetime
     from uuid import UUID
 
     from sqlalchemy import ColumnElement, Select
@@ -100,9 +99,9 @@ class AudioAnalysisJobRepository:
         """Insert a queued job.
 
         Raises:
-            sqlalchemy.exc.IntegrityError: An active job of this asset and kind exists (see
-                :data:`ACTIVE_JOB_INDEXES`), or the asset or audio version is gone; call inside
-                ``session.begin_nested()``.
+            sqlalchemy.exc.IntegrityError: The asset or audio version is gone, or another database
+                constraint is violated. Callers serialize owner requests with
+                :meth:`lock_owner_quota`; the partial unique indexes remain a backstop.
         """
         asset_column = "upload_id" if asset.source is LibraryAssetSource.UPLOAD else "output_id"
         result = await self._session.execute(
@@ -183,14 +182,17 @@ class AudioAnalysisJobRepository:
         )
         return result.scalar_one()
 
-    async def count_created_since(self, since: datetime, *, user_id: UUID, product_id: str) -> int:
+    async def count_created_within(
+        self, window: timedelta, *, user_id: UUID, product_id: str
+    ) -> int:
+        """Count jobs created in ``window`` according to the database clock."""
         result = await self._session.execute(
             select(func.count())
             .select_from(AudioAnalysisJob)
             .where(
                 AudioAnalysisJob.user_id == user_id,
                 AudioAnalysisJob.product_id == product_id,
-                AudioAnalysisJob.created_at >= since,
+                AudioAnalysisJob.created_at >= func.now() - window,
             )
         )
         return result.scalar_one()
