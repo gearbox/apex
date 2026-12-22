@@ -1279,6 +1279,98 @@ class Settings(BaseSettings):
         ),
     )
 
+    # Audio analysis ("Analyze beats"): a request queues a job, a separate analyzer process runs it.
+    audio_analysis_enabled: bool = Field(
+        default=False,
+        description=(
+            "Serve the audio-analysis job routes and run their sweeps (env AUDIO_ANALYSIS_ENABLED). "
+            "When false the job routes answer 404 and no sweep runs. Choosing between existing "
+            "analyses (PATCH analysis_source) needs only the studio. Nothing serves the queue "
+            "unless an analyzer process runs."
+        ),
+    )
+    audio_analysis_max_duration_seconds: int = Field(
+        default=900,
+        ge=10,
+        le=3600,
+        description=(
+            "Longest audio version that may be analyzed, in seconds (env "
+            "AUDIO_ANALYSIS_MAX_DURATION_SECONDS): a longer one is 422 audio_too_long_for_analysis."
+        ),
+    )
+    audio_analysis_deadline_seconds: int = Field(
+        default=300,
+        ge=10,
+        le=3600,
+        description=(
+            "Seconds one analysis may spend decoding and analyzing (env "
+            "AUDIO_ANALYSIS_DEADLINE_SECONDS); past it the job fails with timeout."
+        ),
+    )
+    audio_analysis_lease_seconds: int = Field(
+        default=600,
+        ge=1,
+        description=(
+            "How long a claimed analysis job is its analyzer's alone (env "
+            "AUDIO_ANALYSIS_LEASE_SECONDS). Must exceed the deadline, or the sweep would queue a "
+            "job that is still running."
+        ),
+    )
+    audio_analysis_max_attempts: int = Field(
+        default=2,
+        ge=1,
+        le=5,
+        description=(
+            "Claims after which an expired lease fails the job (attempts_exhausted) instead of "
+            "queueing it again (env AUDIO_ANALYSIS_MAX_ATTEMPTS)."
+        ),
+    )
+    audio_analysis_queue_timeout_seconds: int = Field(
+        default=1800,
+        ge=60,
+        le=86_400,
+        description=(
+            "A job queued this long is failed with analyzer_unavailable (env "
+            "AUDIO_ANALYSIS_QUEUE_TIMEOUT_SECONDS): no analyzer took it."
+        ),
+    )
+    audio_analysis_active_jobs_per_user: int = Field(
+        default=3,
+        ge=1,
+        le=20,
+        description=(
+            "Analysis jobs one user may have queued or running (env "
+            "AUDIO_ANALYSIS_ACTIVE_JOBS_PER_USER); one more is 429 audio_analysis_rate_limited."
+        ),
+    )
+    audio_analysis_jobs_per_user_per_hour: int = Field(
+        default=20,
+        ge=1,
+        le=1000,
+        description=(
+            "Analysis jobs one user may create per hour (env "
+            "AUDIO_ANALYSIS_JOBS_PER_USER_PER_HOUR); one more is 429 audio_analysis_rate_limited."
+        ),
+    )
+    audio_analysis_poll_interval_seconds: int = Field(
+        default=5,
+        ge=1,
+        le=300,
+        description=(
+            "Seconds between the analyzer's polls of the queue (env "
+            "AUDIO_ANALYSIS_POLL_INTERVAL_SECONDS)."
+        ),
+    )
+    audio_analysis_sweep_interval_seconds: int = Field(
+        default=60,
+        ge=5,
+        le=3600,
+        description=(
+            "Seconds between sweeps of expired leases and stale queued jobs, run in the API "
+            "process (env AUDIO_ANALYSIS_SWEEP_INTERVAL_SECONDS)."
+        ),
+    )
+
     # Studio artist chat (S1-P2c): "interview your artist" - streamed replies, memory drafts.
     studio_chat_enabled: bool = Field(
         default=False,
@@ -3003,6 +3095,15 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def validate_audio_analysis_lease(self) -> "Settings":
+        """The lease outlasts the deadline, or a sweep would requeue a job still running."""
+        if self.audio_analysis_lease_seconds <= self.audio_analysis_deadline_seconds:
+            raise ValueError(
+                "audio_analysis_lease_seconds must be greater than audio_analysis_deadline_seconds"
+            )
+        return self
+
+    @model_validator(mode="after")
     def validate_billing_pricing_tiers(self) -> "Settings":
         """Fail loud on a malformed top-up pricing config.
 
@@ -3120,6 +3221,12 @@ class Settings(BaseSettings):
         Gates the chat routes, the chat task supervisor and the sweep worker.
         """
         return self.studio_enabled and self.studio_chat_enabled
+
+    @property
+    def audio_analysis_active(self) -> bool:
+        """Whether the audio-analysis job routes and sweeps are served: the studio **and** the
+        analysis switch are on."""
+        return self.studio_enabled and self.audio_analysis_enabled
 
     @property
     def suno_link_active(self) -> bool:

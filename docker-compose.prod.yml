@@ -111,6 +111,11 @@ services:
       # --- Payment currency catalog sync (see .env.example) ---
       PAYMENT_CURRENCY_SYNC_INTERVAL_SECONDS: ${PAYMENT_CURRENCY_SYNC_INTERVAL_SECONDS:-10800}
 
+      # --- Audio analysis ("Analyze beats"; docs/CONFIGURATION.md) ---
+      # Off by default: the job routes answer 404 and nothing serves the queue until an analyzer
+      # service exists.
+      AUDIO_ANALYSIS_ENABLED: ${AUDIO_ANALYSIS_ENABLED:-false}
+
     # Production resource limits
     deploy:
       resources:

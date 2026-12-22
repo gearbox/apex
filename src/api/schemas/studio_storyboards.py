@@ -40,4 +40,8 @@ class StoryboardOut(StoryboardSummaryOut, kw_only=True):
 
 class AudioAnalysisOut(AudioAnalysis, frozen=True, kw_only=True):
     source: AudioAnalysisSource
+    """``suno`` or ``apex``. Label ``apex`` with the product brand, never "Apex"."""
+    analyzer: str | None
+    """What produced an ``apex`` analysis (``"<beat tracker>+<key estimator>"``); ``null`` for
+    ``suno``."""
     created_at: datetime

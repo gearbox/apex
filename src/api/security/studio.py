@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "STUDIO_FEATURE",
+    "audio_analysis_guard",
     "studio_chat_guard",
     "studio_feature_guard",
     "studio_runs_guard",
@@ -49,6 +50,26 @@ async def studio_feature_guard(
     if product_config is None:
         raise RuntimeError("Product scope missing — ProductMiddleware not applied")
     if not product_config.has_feature(STUDIO_FEATURE):
+        raise NotFoundException()
+
+
+async def audio_analysis_guard(
+    _connection: ASGIConnection[Any, Any, Any, Any], _handler: BaseRouteHandler
+) -> None:
+    """Raise 404 unless ``AUDIO_ANALYSIS_ENABLED`` is on (the switch of the "Analyze beats" jobs).
+
+    Runs after :func:`studio_feature_guard` and before ``auth_guard``, so a disabled analysis is
+    as invisible as a disabled studio. Reading the analyses of an audio version and choosing
+    between them need only the studio, so they do not carry this guard.
+
+    Args:
+        _connection: ASGI connection (unused).
+        _handler: Route handler (unused).
+
+    Raises:
+        NotFoundException: Audio analysis is disabled.
+    """
+    if not get_settings().audio_analysis_active:
         raise NotFoundException()
 
 

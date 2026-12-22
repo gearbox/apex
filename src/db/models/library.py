@@ -26,7 +26,12 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
-from src.core.enums import AudioAnalysisSource
+from src.core.enums import (
+    AudioAnalysisErrorCode,
+    AudioAnalysisJobKind,
+    AudioAnalysisJobStatus,
+    AudioAnalysisSource,
+)
 from src.core.uid import new_id
 from src.db.models.base import Base
 
@@ -35,6 +40,7 @@ __all__ = [
     "HOLD_OUTPUT_FK",
     "HOLD_UNIQUES",
     "HOLD_UPLOAD_FK",
+    "AudioAnalysisJob",
     "LibraryAssetHold",
     "LibraryAssetMetadata",
     "LibraryAssetTag",
@@ -477,6 +483,8 @@ class LibraryAudioAnalysis(Base):
     dropped_beats: Mapped[int] = mapped_column(Integer, server_default=text("0"), nullable=False)
     dropped_sections: Mapped[int] = mapped_column(Integer, server_default=text("0"), nullable=False)
     partial: Mapped[bool] = mapped_column(Boolean, server_default=text("false"), nullable=False)
+    analyzer: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    """What produced an ``apex`` analysis (``"<tracker>+<key estimator>"``); ``NULL`` for ``suno``."""
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("CURRENT_TIMESTAMP"), nullable=False
     )
@@ -484,6 +492,10 @@ class LibraryAudioAnalysis(Base):
     __table_args__ = (
         CheckConstraint(
             "num_nonnulls(upload_id, output_id) = 1", name="ck_library_audio_analyses_one_asset"
+        ),
+        CheckConstraint(
+            f"(source = '{AudioAnalysisSource.APEX.value}') = (analyzer IS NOT NULL)",
+            name="ck_library_audio_analyses_analyzer",
         ),
         CheckConstraint(
             "source IN (" + ", ".join(repr(source.value) for source in AudioAnalysisSource) + ")",
@@ -513,4 +525,120 @@ class LibraryAudioAnalysis(Base):
             unique=True,
             postgresql_where=text("output_id IS NOT NULL"),
         ),
+    )
+
+
+def _in_list(
+    column: str, members: type[AudioAnalysisJobKind] | type[AudioAnalysisJobStatus]
+) -> str:
+    rendered = ", ".join(f"'{member.value}'" for member in members)
+    return f"{column} IN ({rendered})"
+
+
+class AudioAnalysisJob(Base):
+    """A request to analyze one library audio asset, and what became of it.
+
+    Generic over its asset (exactly one of ``upload_id`` / ``output_id``) and its ``kind``; the
+    studio's audio version is only the provenance (``audio_version_id``, ``SET NULL``). Free: no
+    billing columns. ``queued -> running -> succeeded | failed``, terminal once, every step a
+    guarded ``UPDATE``; a swept expired lease can take ``running`` back to ``queued`` while
+    ``attempts`` allow. A ``running`` row is leased (``lease_token`` / ``lease_expires_at``) and
+    every write of a claim is guarded by the token.
+
+    ``analysis_id`` and ``analyzer`` are set together on success. No table CHECK ties them to
+    ``succeeded``: ``analysis_id`` becomes ``NULL`` again when the cached analysis is deleted.
+    One active job exists per asset and kind (the partial unique indexes).
+    """
+
+    __tablename__ = "audio_analysis_jobs"
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=new_id)
+    product_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    user_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    audio_version_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(
+            "studio_track_audio.id", name="fk_audio_analysis_jobs_audio", ondelete="SET NULL"
+        ),
+        nullable=True,
+    )
+    upload_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("user_images.id", ondelete="CASCADE")
+    )
+    output_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("generation_outputs.id", ondelete="CASCADE")
+    )
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    duration_ms: Mapped[int] = mapped_column(Integer, nullable=False)
+    """The audio version's duration when the job was requested (the asset is immutable)."""
+    status: Mapped[str] = mapped_column(String(10), nullable=False)
+    error_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    attempts: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default=text("0"))
+    lease_token: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    analysis_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(
+            "library_audio_analyses.id", name="fk_audio_analysis_jobs_analysis", ondelete="SET NULL"
+        ),
+        nullable=True,
+    )
+    analyzer: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("CURRENT_TIMESTAMP"), nullable=False
+    )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("CURRENT_TIMESTAMP"), nullable=False
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "num_nonnulls(upload_id, output_id) = 1", name="ck_audio_analysis_jobs_one_asset"
+        ),
+        CheckConstraint(_in_list("kind", AudioAnalysisJobKind), name="ck_audio_analysis_jobs_kind"),
+        CheckConstraint("duration_ms > 0", name="ck_audio_analysis_jobs_duration"),
+        CheckConstraint(
+            _in_list("status", AudioAnalysisJobStatus), name="ck_audio_analysis_jobs_status"
+        ),
+        CheckConstraint(
+            "error_code IS NULL OR error_code IN ("
+            + ", ".join(f"'{code.value}'" for code in AudioAnalysisErrorCode)
+            + ")",
+            name="ck_audio_analysis_jobs_error_code_value",
+        ),
+        CheckConstraint(
+            "(status = 'failed') = (error_code IS NOT NULL)",
+            name="ck_audio_analysis_jobs_error_code",
+        ),
+        CheckConstraint("attempts >= 0", name="ck_audio_analysis_jobs_attempts"),
+        CheckConstraint(
+            "(status = 'running') = (lease_token IS NOT NULL)", name="ck_audio_analysis_jobs_lease"
+        ),
+        CheckConstraint(
+            "(lease_token IS NULL) = (lease_expires_at IS NULL)",
+            name="ck_audio_analysis_jobs_lease_pair",
+        ),
+        Index(
+            "uq_audio_analysis_jobs_active_upload",
+            "upload_id",
+            "kind",
+            unique=True,
+            postgresql_where=text("status IN ('queued', 'running')"),
+        ),
+        Index(
+            "uq_audio_analysis_jobs_active_output",
+            "output_id",
+            "kind",
+            unique=True,
+            postgresql_where=text("status IN ('queued', 'running')"),
+        ),
+        Index("ix_audio_analysis_jobs_status_created", "status", "created_at"),
+        Index("ix_audio_analysis_jobs_user_created", "user_id", "created_at"),
     )

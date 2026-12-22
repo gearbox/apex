@@ -165,6 +165,14 @@ CASES: list[tuple[Callable[[], Exception], int, str]] = [
     (lambda: e.FinalCutLimit(20), 409, "final_cut_limit"),
     (e.FinalCutInProgress, 409, "final_cut_in_progress"),
     (e.FinalCutNotFound, 404, "final_cut_not_found"),
+    (e.AnalysisSourceNotFound, 422, "analysis_not_found"),
+    (e.AudioAnalysisJobNotFound, 404, "audio_analysis_job_not_found"),
+    (lambda: e.AudioTooLongForAnalysis({"max_seconds": 900}), 422, "audio_too_long_for_analysis"),
+    (
+        lambda: e.AudioAnalysisRateLimited({"reason": "active", "limit": 3}),
+        429,
+        "audio_analysis_rate_limited",
+    ),
 ]
 
 
@@ -223,6 +231,16 @@ def test_every_studio_error_subclass_is_covered() -> None:
 def test_code_and_status_pairs_are_unique() -> None:
     codes = [(factory().code, status) for factory, status, _ in CASES]  # type: ignore[attr-defined]
     assert len(codes) == len(set(codes))
+
+
+def test_the_analysis_errors_carry_their_numbers_and_nothing_else() -> None:
+    with _client(lambda: e.AudioTooLongForAnalysis({"max_seconds": 900})) as client:
+        too_long = client.get("/boom").json()
+    with _client(lambda: e.AudioAnalysisRateLimited({"reason": "hourly", "limit": 20})) as client:
+        limited = client.get("/boom").json()
+
+    assert too_long["detail"] == {"max_seconds": 900}
+    assert limited["detail"] == {"reason": "hourly", "limit": 20}
 
 
 def test_detail_carries_issues_and_counts() -> None:

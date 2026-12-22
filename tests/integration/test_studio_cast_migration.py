@@ -51,6 +51,7 @@ _LATER = (
     ("070_studio_track_releases.py", "revision_070"),
     ("071_studio_release_kit.py", "revision_071"),
     ("073_studio_final_cuts.py", "revision_073"),
+    ("075_audio_analysis_jobs.py", "revision_075"),
 )
 
 
@@ -72,8 +73,9 @@ def _run_next(connection: Connection, action: str) -> None:
     """The later revisions that sit on 061's tables (062's track audio points at the holds, 063's
     timelines at 062's audio, 064 widens 062's audio versions, 065's Suno generations point at
     062's unique key on the tracks, 066's storyboards reference the audio and timelines, and 068's
-    takes and picks reference the audio and the holds, and 073's final cuts reference the audio
-    owner key, storyboards and holds)."""
+    takes and picks reference the audio and the holds, 073's final cuts reference the audio
+    owner key, storyboards and holds, and 075's analysis jobs reference the audio and the
+    analyses)."""
     revisions = _LATER if action == "upgrade" else tuple(reversed(_LATER))
     for file_name, module_name in revisions:
         with Operations.context(MigrationContext.configure(connection)):

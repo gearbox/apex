@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "AnalysisNotFound",
+    "AnalysisSourceNotFound",
     "ArtistBusy",
     "ArtistInUse",
     "ArtistLimitReached",
@@ -29,12 +30,15 @@ __all__ = [
     "ArtworkNotEligible",
     "AssetNotEligible",
     "AssetNotFound",
+    "AudioAnalysisJobNotFound",
+    "AudioAnalysisRateLimited",
     "AudioHasNoLyrics",
     "AudioHasNoPlan",
     "AudioHasNoTimeline",
     "AudioHasTimelines",
     "AudioInUseByRun",
     "AudioNotFromSuno",
+    "AudioTooLongForAnalysis",
     "AudioTooShortForStoryboard",
     "AudioVersionIsCurrent",
     "AudioVersionIsReleased",
@@ -986,6 +990,36 @@ class AnalysisNotFound(StudioError):
     code = "analysis_not_found"
     status_code = 404
     message = "No analysis is available for this audio version."
+
+
+class AnalysisSourceNotFound(StudioError):
+    """The audio version has no analysis from the source the caller wants to choose."""
+
+    code = "analysis_not_found"
+    status_code = 422
+    message = "This audio version has no analysis from that source."
+
+
+class AudioAnalysisJobNotFound(StudioError):
+    code = "audio_analysis_job_not_found"
+    status_code = 404
+    message = "Analysis job not found."
+
+
+class AudioTooLongForAnalysis(StudioError):
+    """The audio is longer than ``detail.max_seconds``, the longest that may be analyzed."""
+
+    code = "audio_too_long_for_analysis"
+    status_code = 422
+    message = "This audio is too long to analyze."
+
+
+class AudioAnalysisRateLimited(StudioError):
+    """Too many analyses: ``detail.reason`` is ``active`` (too many at once) or ``hourly``."""
+
+    code = "audio_analysis_rate_limited"
+    status_code = 429
+    message = "Too many audio analyses; wait for one to finish or try again later."
 
 
 class SunoAnalysisProcessing(StudioError):

@@ -53,6 +53,7 @@ _MIGRATION_070_PATH = _MIGRATION_065_PATH.with_name("070_studio_track_releases.p
 _MIGRATION_071_PATH = _MIGRATION_065_PATH.with_name("071_studio_release_kit.py")
 _MIGRATION_072_PATH = _MIGRATION_065_PATH.with_name("072_suno_cover_import_usage.py")
 _MIGRATION_073_PATH = _MIGRATION_065_PATH.with_name("073_studio_final_cuts.py")
+_MIGRATION_075_PATH = _MIGRATION_065_PATH.with_name("075_audio_analysis_jobs.py")
 _TABLES = (
     "studio_artists",
     "studio_project_profiles",
@@ -118,6 +119,7 @@ def _run(connection: Connection, action: str, *, revision: str = "055") -> None:
         "071": lambda: _load_migration(_MIGRATION_071_PATH, "revision_071"),
         "072": lambda: _load_migration(_MIGRATION_072_PATH, "revision_072"),
         "073": lambda: _load_migration(_MIGRATION_073_PATH, "revision_073"),
+        "075": lambda: _load_migration(_MIGRATION_075_PATH, "revision_075"),
     }[revision]()
     with Operations.context(MigrationContext.configure(connection)):
         getattr(migration, action)()
@@ -154,7 +156,9 @@ async def test_upgrade_downgrade_upgrade_round_trip(db_engine: AsyncEngine) -> N
         usage_check = (await _constraints(connection))["ck_studio_usage_kind"][1]
         assert "'suno_cover_import'" in usage_check
 
-        # newest first: 073's cuts reference audio, storyboards and holds; 071's artwork pointers
+        # newest first: 075's analysis jobs reference the audio versions and the analyses (and add
+        # a column to the audio versions); 073's cuts reference audio, storyboards and holds;
+        # 071's artwork pointers
         # reference holds, 070's releases reference tracks and audio,
         # 066's storyboards sit on the audio and timeline tables,
         # 065's Suno generations sit on 055's tracks and on 062's unique key over
@@ -163,6 +167,7 @@ async def test_upgrade_downgrade_upgrade_round_trip(db_engine: AsyncEngine) -> N
         # 055's tracks (and on 061's holds), 061's
         # column and FK sit on 055's artists, 060's tables reference 055's artists (and 059's
         # unique key on them), 059's table references 055's artists, 057's references 055's tracks
+        await connection.run_sync(_run, "downgrade", revision="075")
         await connection.run_sync(_run, "downgrade", revision="073")
         await connection.run_sync(_run, "downgrade", revision="072")
         downgraded_usage_check = (await _constraints(connection))["ck_studio_usage_kind"][1]
@@ -203,6 +208,7 @@ async def test_upgrade_downgrade_upgrade_round_trip(db_engine: AsyncEngine) -> N
         await connection.run_sync(_run, "upgrade", revision="071")
         await connection.run_sync(_run, "upgrade", revision="072")
         await connection.run_sync(_run, "upgrade", revision="073")
+        await connection.run_sync(_run, "upgrade", revision="075")
         upgraded_usage_check = (await _constraints(connection))["ck_studio_usage_kind"][1]
         assert "'suno_cover_import'" in upgraded_usage_check
         assert await _tables(connection) == set(_TABLES)

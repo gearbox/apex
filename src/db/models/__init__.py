@@ -26,6 +26,7 @@ from .health import HealthSnapshot
 from .idempotency import IdempotencyKey
 from .legal import LegalAcceptance
 from .library import (
+    AudioAnalysisJob,
     LibraryAssetHold,
     LibraryAssetMetadata,
     LibraryAssetTag,
@@ -81,6 +82,7 @@ __all__ = [
     "AdminNotificationPreference",
     "AdminPermissionGrant",
     "AdminTelegramLink",
+    "AudioAnalysisJob",
     "Base",
     "EmailVerificationToken",
     "ExternalAccountLink",

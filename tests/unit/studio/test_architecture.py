@@ -302,7 +302,7 @@ def test_every_studio_controller_runs_the_feature_guard_first() -> None:
         for path in SRC.glob("api/routes/studio_*.py")
         if path.name != "studio_artwork_responses.py"
     )
-    assert len(controllers) == 15  # includes the shared prices route
+    assert len(controllers) == 16  # includes the shared prices route
     for path in controllers:
         text = path.read_text()
         if path.name == "studio_runs.py":  # the run switch sits between the feature guard and auth
@@ -316,6 +316,9 @@ def test_every_studio_controller_runs_the_feature_guard_first() -> None:
         elif path.name == "studio_storyboards.py":
             assert "guards = [studio_feature_guard, auth_guard]" in text, path
             assert "guards = [studio_feature_guard, suno_link_guard, auth_guard]" in text, path
+        elif path.name == "studio_audio_analysis.py":  # requesting is switched, reading is not
+            assert "guards = [studio_feature_guard, auth_guard]" in text, path
+            assert "guards = [studio_feature_guard, audio_analysis_guard, auth_guard]" in text, path
         else:
             assert "guards = [studio_feature_guard, auth_guard]" in text, path
         assert "guards = [auth_guard" not in text, path

@@ -86,6 +86,7 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 - `src/api/routes/storage.py` — Storage API routes for user content management.
 - `src/api/routes/studio_artists.py` — Studio artists — reusable artist personas (`/v1/studio/artists`).
 - `src/api/routes/studio_artwork_responses.py` — Shared OpenAPI response descriptions for Studio artwork writes.
+- `src/api/routes/studio_audio_analysis.py` — Studio audio analysis - "Analyze beats" on any track audio version (S4-BTa).
 - `src/api/routes/studio_cast.py` — Studio cast — members, pinned reference images and looks (`/v1/studio/cast`, S1-P3).
 - `src/api/routes/studio_chat.py` — Studio artist chat - "interview your artist" (`/v1/studio`, contract §13).
 - `src/api/routes/studio_final_cuts.py` — Studio final cut - the picked takes and the song assembled into one music video (S4c).
@@ -135,6 +136,7 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 - `src/api/schemas/push.py` — Web Push API schemas — subscription CRUD requests/responses and the wire payload.
 - `src/api/schemas/storage.py` — Response structures for uploaded assets and aggregate storage statistics.
 - `src/api/schemas/studio.py` — Request / response DTOs for `/v1/studio` (msgspec; see `docs/contracts/studio-contract.md`).
+- `src/api/schemas/studio_audio_analysis.py` — Wire types of the audio-analysis job and analyses routes.
 - `src/api/schemas/studio_chat.py` — Request / response DTOs of the studio artist chat (`docs/contracts/studio-contract.md` §13).
 - `src/api/schemas/studio_final_cuts.py` — Request / response DTOs for studio final cuts (`docs/contracts/studio-contract.md`).
 - `src/api/schemas/studio_prices.py` — Read-only Studio price response (`docs/contracts/studio-contract.md`).
@@ -220,6 +222,16 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 - `src/api/services/unified_jobs.py` — Unified job service — cross-provider job history and detail.
 - `src/api/services/user.py` — User profile service for account management.
 - `src/api/services/user_content.py` — User content service - orchestrates R2 storage and database operations.
+
+## `src/api/services/audio_analysis/`
+
+- `src/api/services/audio_analysis/__init__.py` — Audio analysis ("Analyze beats"): the request side, the analyzer's runner and the sweeps.
+- `src/api/services/audio_analysis/decode.py` — Decode a stored audio file to the mono PCM the analyzers take (ffmpeg, under a deadline).
+- `src/api/services/audio_analysis/events.py` — Publishing audio-analysis events - strictly after the transaction that wrote them committed.
+- `src/api/services/audio_analysis/request.py` — Asking for an audio analysis, and reading the jobs and analyses back.
+- `src/api/services/audio_analysis/runner.py` — Audio analysis, the analyzer's side: claim one job, decode, analyze, store the result.
+- `src/api/services/audio_analysis/sweep.py` — Audio analysis sweeps, run in the API process so they work even when no analyzer is up.
+- `src/api/services/audio_analysis/views.py` — The wire form of an analysis and of an analysis job. The one place either is built.
 
 ## `src/api/services/cloudflare/`
 
@@ -480,6 +492,15 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 - `src/api/utils/http_range.py` — Pure HTTP Range header parsing (RFC 7233 §2.1, single range only).
 - `src/api/utils/redaction.py` — Redaction helpers for untrusted text that may be written to logs, persisted, or published — see each call site for which of those apply.
 
+## `src/audio_analysis/`
+
+- `src/audio_analysis/__init__.py` — Musical analysis of decoded audio: beats, bar positions, tempo, meter and key.
+- `src/audio_analysis/analyzer.py` — Compose a beat tracker and a key estimator into one musical analysis.
+- `src/audio_analysis/assembly.py` — Turn a tracker's raw beats into the stored `AudioAnalysis` (pure).
+- `src/audio_analysis/key.py` — Key estimation from a pitch-class profile (pure numpy).
+- `src/audio_analysis/ports.py` — What the pipeline needs from a beat tracker and a key estimator.
+- `src/audio_analysis/types.py` — Value types of the analysis pipeline.
+
 ## `src/cli/`
 
 - `src/cli/__init__.py` — CLI tools for admin management.
@@ -568,6 +589,7 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 - `src/db/repositories/accepted_task_receipt.py` — Data access for `accepted_task_receipts` (see `AcceptedTaskReceipt`).
 - `src/db/repositories/admin.py` — Repository for admin permission and audit operations.
 - `src/db/repositories/admin_notifications.py` — Repository for admin notification preferences and Telegram links.
+- `src/db/repositories/audio_analysis_jobs.py` — Repository for audio-analysis jobs.
 - `src/db/repositories/auth_tokens.py` — Repository for time-limited authentication tokens.
 - `src/db/repositories/base.py` — Base repository with shared data access patterns.
 - `src/db/repositories/billing.py` — Repository for billing-related database operations.
@@ -586,7 +608,7 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 - `src/db/repositories/legal.py` — Repository for the append-only `legal_acceptances` ledger.
 - `src/db/repositories/library.py` — Library read-model queries — UNION of uploads and outputs with per-asset metadata.
 - `src/db/repositories/library_audio.py` — Data access for `library_audio_profiles` (S2a, library-owned).
-- `src/db/repositories/library_audio_analysis.py` — Upsert the normalized analysis cache by typed asset and source.
+- `src/db/repositories/library_audio_analysis.py` — Upsert and list the normalized analysis cache by typed asset and source.
 - `src/db/repositories/library_hold.py` — Data access for `library_asset_holds` (the library's pin mechanism, S1-P3).
 - `src/db/repositories/library_project.py` — Repository for user-created library projects.
 - `src/db/repositories/library_tag.py` — Repository for user-created library tags and their asset assignments.
@@ -838,6 +860,8 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 
 - `src/workers/__init__.py` — Apex background workers.
 - `src/workers/aisha_job_poller.py` — Background worker: polls ComfyUI for in-progress Aisha generation jobs.
+- `src/workers/audio_analysis.py` — The analyzer's worker: polls the queue and runs one audio-analysis job at a time.
+- `src/workers/audio_analysis_sweep.py` — Periodic sweep of the audio-analysis queue, run in the API process.
 - `src/workers/base.py` — Uniform lifecycle base for periodic background workers.
 - `src/workers/content_retention.py` — Periodic background task that enforces content retention (expires_at).
 - `src/workers/grok_video.py` — CLI commands for Apex workers.

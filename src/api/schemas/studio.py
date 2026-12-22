@@ -16,6 +16,7 @@ from msgspec import Meta
 
 from src.api.schemas.media import MediaObject
 from src.core.enums import (
+    AudioAnalysisSource,
     ExternalProvider,
     StudioArtworkSource,
     StudioDocumentKind,
@@ -454,6 +455,9 @@ class TrackAudioPatch(msgspec.Struct, forbid_unknown_fields=True, kw_only=True):
     label: _AudioLabel | msgspec.UnsetType | None = msgspec.UNSET
     plan_version_id: UUID | msgspec.UnsetType | None = msgspec.UNSET
     lyrics_version_id: UUID | msgspec.UnsetType | None = msgspec.UNSET
+    analysis_source: AudioAnalysisSource | msgspec.UnsetType | None = msgspec.UNSET
+    """Which analysis consumers use: ``suno``, ``apex`` (label it with the product brand), or
+    ``null`` for automatic. Choosing a source needs that source's analysis to exist."""
 
 
 class TrackAudioExternalOut(msgspec.Struct, kw_only=True):
@@ -490,6 +494,8 @@ class TrackAudioOut(msgspec.Struct, kw_only=True):
     timeline_complete: bool | None
     """Whether the **current** timeline times every plan section and lyric line; ``null`` when
     there is no current timeline."""
+    analysis_source: AudioAnalysisSource | None = None
+    """The analysis the user chose for this audio; ``null`` is automatic."""
     created_at: datetime
     updated_at: datetime
 

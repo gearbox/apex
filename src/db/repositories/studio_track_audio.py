@@ -73,6 +73,8 @@ class TrackAudioRow:
     external_provider: str | None
     external_ref: str | None
     """What an imported version came from; both ``None`` for an upload."""
+    analysis_source: str | None
+    """The analysis the user chose (``suno`` / ``apex``); ``None`` is automatic."""
     source: LibraryAssetSource
     asset_id: UUID
 
@@ -100,6 +102,7 @@ def _row(row: object) -> TrackAudioRow:
         timeline_complete=row.timeline_complete,  # type: ignore[attr-defined]
         external_provider=row.external_provider,  # type: ignore[attr-defined]
         external_ref=row.external_ref,  # type: ignore[attr-defined]
+        analysis_source=row.analysis_source,  # type: ignore[attr-defined]
         source=LibraryAssetSource.UPLOAD if upload_id is not None else LibraryAssetSource.OUTPUT,
         asset_id=upload_id if upload_id is not None else row.output_id,  # type: ignore[attr-defined]
     )
@@ -158,6 +161,7 @@ _COLUMNS = (
     _CURRENT_TIMELINE.is_complete.label("timeline_complete"),
     StudioTrackAudio.external_provider,
     StudioTrackAudio.external_ref,
+    StudioTrackAudio.analysis_source,
     LibraryAssetHold.upload_id,
     LibraryAssetHold.output_id,
 )
@@ -301,6 +305,7 @@ class StudioTrackAudioRepository:
         label: str | msgspec.UnsetType | None = msgspec.UNSET,
         plan_version_id: UUID | msgspec.UnsetType | None = msgspec.UNSET,
         lyrics_version_id: UUID | msgspec.UnsetType | None = msgspec.UNSET,
+        analysis_source: str | msgspec.UnsetType | None = msgspec.UNSET,
     ) -> bool:
         """Change the editable fields (unset ones are left alone) and bump ``updated_at``.
 
@@ -315,6 +320,8 @@ class StudioTrackAudioRepository:
             values["plan_version_id"] = plan_version_id
         if not isinstance(lyrics_version_id, msgspec.UnsetType):
             values["lyrics_version_id"] = lyrics_version_id
+        if not isinstance(analysis_source, msgspec.UnsetType):
+            values["analysis_source"] = analysis_source
         result = await self._session.execute(
             update(StudioTrackAudio)
             .where(*self._owned(audio_id, user_id, product_id))

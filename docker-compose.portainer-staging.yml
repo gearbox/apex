@@ -36,6 +36,10 @@
 #                           SUNO_DOWNLOAD_HOST_SUFFIXES must then cover
 #                           suno-data-uploads.s3.amazonaws.com
 #
+# Optional, audio analysis (off by default; see docs/CONFIGURATION.md "Audio analysis"):
+#   AUDIO_ANALYSIS_ENABLED  true serves the "Analyze beats" job routes (also needs STUDIO_ENABLED);
+#                           nothing runs the queue until an analyzer service is added
+#
 # Optional, MCP connector (off by default; see docs/CONFIGURATION.md "MCP server"):
 #   MCP_ENABLED             true to switch on; needs API_PUBLIC_URL_VEX and API_PUBLIC_URL_SYNTHARA
 # =============================================================================
@@ -287,6 +291,10 @@ services:
       SUNO_GENERATION_BATCH_SIZE: ${SUNO_GENERATION_BATCH_SIZE:-20}
       SUNO_GENERATION_SUBMIT_DEADLINE_SECONDS: ${SUNO_GENERATION_SUBMIT_DEADLINE_SECONDS:-600}
       SUNO_GENERATION_DEADLINE_SECONDS: ${SUNO_GENERATION_DEADLINE_SECONDS:-900}
+      # --- Audio analysis ("Analyze beats"; docs/CONFIGURATION.md) ---
+      # Off by default: the job routes answer 404 and nothing serves the queue until an analyzer
+      # service exists.
+      AUDIO_ANALYSIS_ENABLED: ${AUDIO_ANALYSIS_ENABLED:-false}
       # MCP server and its OAuth server (docs/contracts/mcp-connect-contract.md). Off by
       # default; when on, needs API_PUBLIC_URL_VEX, API_PUBLIC_URL_SYNTHARA and REDIS_URL.
       MCP_ENABLED: ${MCP_ENABLED:-false}

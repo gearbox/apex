@@ -138,6 +138,11 @@ services:
       # The standalone `wan-video-worker` service (profile `wan-worker`) polls here.
       # Recorded for intent only: the leases are shared, so in-process would also be safe.
       WAN_VIDEO_WORKER_IN_PROCESS: "false"
+
+      # --- Audio analysis ("Analyze beats"; docs/CONFIGURATION.md) ---
+      # Off by default: the job routes answer 404 and nothing serves the queue until an analyzer
+      # service exists.
+      AUDIO_ANALYSIS_ENABLED: ${AUDIO_ANALYSIS_ENABLED:-false}
       WAN_VIDEO_MAX_CONCURRENT_POLLS: ${WAN_VIDEO_MAX_CONCURRENT_POLLS:-8}
       WAN_INPUT_URL_TTL_SECONDS: ${WAN_INPUT_URL_TTL_SECONDS:-3600}
       WAN_MODERATION_BILLING_POLICY: ${WAN_MODERATION_BILLING_POLICY:-refund}

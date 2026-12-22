@@ -54,7 +54,8 @@ def _run_next(connection: Connection, action: str) -> None:
     the profiles, 064 (Suno link) widens the audio versions, 065 (Suno generation) references 062's
     unique key on the tracks, 066 (storyboards) references the audio and timelines, 068
     (shot takes and picks) references the audio and the holds, and 073 (final cuts) references the
-    audio versions' owner key, storyboards and holds."""
+    audio versions' owner key, storyboards and holds, and 075 (audio analysis jobs) references the
+    audio versions and the analyses, and adds a column to each."""
     later = [
         (_NEXT, "revision_063"),
         (_NEXT.with_name("064_suno_link.py"), "revision_064"),
@@ -65,6 +66,7 @@ def _run_next(connection: Connection, action: str) -> None:
         (_NEXT.with_name("070_studio_track_releases.py"), "revision_070"),
         (_NEXT.with_name("071_studio_release_kit.py"), "revision_071"),
         (_NEXT.with_name("073_studio_final_cuts.py"), "revision_073"),
+        (_NEXT.with_name("075_audio_analysis_jobs.py"), "revision_075"),
     ]
     if action == "downgrade":
         later.reverse()
@@ -202,6 +204,7 @@ async def test_the_audio_table_has_composite_keys_and_a_unique_hold(
         "ck_studio_track_audio_lyrics_need_plan",
         "ck_studio_track_audio_origin",
         "ck_studio_track_audio_external",  # added by 064, which sits on top at head
+        "ck_studio_track_audio_analysis_source",  # added by 075, likewise
     }
     lyrics_plan_check = checks["ck_studio_track_audio_lyrics_need_plan"][3]
     assert "lyrics_version_id IS NULL" in lyrics_plan_check

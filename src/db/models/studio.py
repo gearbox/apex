@@ -68,6 +68,7 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from src.core.enums import (
+    AudioAnalysisSource,
     StudioDocumentKind,
     StudioDocumentOrigin,
     StudioFinalCutErrorCode,
@@ -606,6 +607,9 @@ class StudioTrackAudio(Base):
         Integer, nullable=False, server_default=text("1")
     )
     current_storyboard_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
+    analysis_source: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    """The analysis the user chose for this audio (``suno`` / ``apex``); ``NULL`` = automatic.
+    ``read_audio_analysis`` is the one reader that honours it."""
 
     created_at: Mapped[datetime] = _created_at()
     updated_at: Mapped[datetime] = _updated_at()
@@ -631,6 +635,10 @@ class StudioTrackAudio(Base):
             ["lyrics_version_id", "track_id"],
             ["studio_document_versions.id", "studio_document_versions.track_id"],
             name=TRACK_AUDIO_LYRICS_FK,
+        ),
+        CheckConstraint(
+            _in_list("analysis_source", AudioAnalysisSource),
+            name="ck_studio_track_audio_analysis_source",
         ),
         CheckConstraint("version_number >= 1", name="ck_studio_track_audio_number"),
         CheckConstraint("duration_ms > 0", name="ck_studio_track_audio_duration"),

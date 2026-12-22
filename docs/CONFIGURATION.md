@@ -450,6 +450,27 @@ A user generates songs from a track's plan and lyrics on **their own** Suno cred
 
 ---
 
+### Audio analysis
+
+"Analyze beats": the tempo, bars and key of a track's audio, found by an analyzer that runs as **its own process** (contract `docs/contracts/studio-contract.md` "Audio analysis"). The API serves the job routes and sweeps the queue; it never runs an analysis. Served only when `AUDIO_ANALYSIS_ENABLED` **and** `STUDIO_ENABLED` are on and the product has the `studio` feature; otherwise the job routes answer `404` and no sweep runs. Reading the analyses of an audio version and choosing one of them (`PATCH /v1/studio/audio/{id}` with `analysis_source`) need only the studio. Until an analyzer is deployed nothing takes a job, and each one fails `analyzer_unavailable` after `AUDIO_ANALYSIS_QUEUE_TIMEOUT_SECONDS`.
+
+| Variable | Default | Type | Description |
+|----------|---------|------|-------------|
+| `AUDIO_ANALYSIS_ENABLED` | `false` | `bool` | The kill switch. Forwarded to the API container by the production, staging and Portainer staging compose files; `false` in all of them. |
+| `AUDIO_ANALYSIS_MAX_DURATION_SECONDS` | `900` | `int (10–3600)` | Longest audio version that may be analyzed: a longer one is `422 audio_too_long_for_analysis` (`detail.max_seconds`) when requested, and `audio_too_long` if the decoded file turns out longer. |
+| `AUDIO_ANALYSIS_DEADLINE_SECONDS` | `300` | `int (10–3600)` | Total time one analysis may spend reading, decoding and analyzing; past it the job fails `timeout`. |
+| `AUDIO_ANALYSIS_LEASE_SECONDS` | `600` | `int (≥ 1)` | How long a claimed job is its analyzer's alone. Must be **greater than** the deadline, or startup fails: otherwise a sweep could queue a job that is still running. |
+| `AUDIO_ANALYSIS_MAX_ATTEMPTS` | `2` | `int (1–5)` | Claims after which an expired lease fails the job `attempts_exhausted` instead of queueing it again (an analysis the kernel killed for memory retries once, then stops). |
+| `AUDIO_ANALYSIS_QUEUE_TIMEOUT_SECONDS` | `1800` | `int (60–86400)` | A job queued this long, counted from when it last entered the queue, fails `analyzer_unavailable`. |
+| `AUDIO_ANALYSIS_ACTIVE_JOBS_PER_USER` | `3` | `int (1–20)` | Jobs one user may have queued or running; one more is `429 audio_analysis_rate_limited` (`detail.reason = "active"`). |
+| `AUDIO_ANALYSIS_JOBS_PER_USER_PER_HOUR` | `20` | `int (1–1000)` | Jobs one user may create per rolling hour; one more is `429 audio_analysis_rate_limited` (`detail.reason = "hourly"`). Nothing is charged for an analysis. |
+| `AUDIO_ANALYSIS_POLL_INTERVAL_SECONDS` | `5` | `int (1–300)` | Seconds between the analyzer's polls of the queue. |
+| `AUDIO_ANALYSIS_SWEEP_INTERVAL_SECONDS` | `60` | `int (5–3600)` | Seconds between sweeps of expired leases and stale queued jobs. The sweep runs in the API process (leader-elected), so jobs still fail while no analyzer is up. |
+
+> **Operations.** Turning the switch off hides the job routes and stops the sweep: queued and running jobs stay as they are until it is on again (an expired lease is then taken back). `alembic upgrade 075` **refuses** while a `library_audio_analyses` row with source `apex` exists, because it cannot invent that row's analyzer: nothing wrote such rows before, and they are only a cache, so delete them and upgrade again. `alembic downgrade 074` drops the job table, `library_audio_analyses.analyzer` and `studio_track_audio.analysis_source` (a chosen analysis goes back to automatic); stored analyses stay.
+
+---
+
 ### Email (Resend)
 
 Verification and password-reset emails. With `RESEND_API_KEY` empty, `LogEmailService` is used and
