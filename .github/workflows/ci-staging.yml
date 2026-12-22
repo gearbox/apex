@@ -65,6 +65,9 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen --extra dev  # Include dev extras (ruff, mypy, pytest-cov)
 
+      - name: Check deployment shell scripts
+        run: shellcheck deploy/*.sh
+
       - name: Run ruff linter
         run: uv run ruff check .
 

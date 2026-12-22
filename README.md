@@ -233,8 +233,28 @@ uv run ruff check src/
 
 ## Quick Start
 
-### Copy and edit environment
-cp .env.example .env  # Edit .env with your R2 credentials
+### With an age key
+
+Install SOPS and age, then make sure the sibling `../apex-secrets` checkout contains the dev
+document and your age identity can decrypt it. Copy `.env.example` to `.env` for non-secret
+settings; secrets in the encrypted document take precedence.
+
+```bash
+cp .env.example .env
+make dev
+```
+
+Edit credentials with `make secrets-edit`; check Compose forwarding with `make secrets-check`.
+
+### Without an age key
+
+For local development without SOPS, copy `.env.example`, fill the required local credentials,
+and explicitly disable SOPS for the command:
+
+```bash
+cp .env.example .env
+APEX_SECRETS=off make dev
+```
 
 ### Start development environment
 make dev
@@ -250,7 +270,10 @@ make logs
 | Command | Description |
 |---------|-------------|
 | `make dev` | Start dev environment (hot reload) |
-| `make prod` | Start production environment |
+| `make dev-native` | Run the API directly with dev secrets |
+| `make secrets-edit` | Edit encrypted dev credentials |
+| `make secrets-check` | Check that every dev secret reaches Compose |
+| `deploy/deploy.sh <commit-sha>` | Deploy a pinned production commit (see guide) |
 | `make down` | Stop all containers |
 | `make down && make dev` | Recreate dev containers and environment |
 | `make logs` | Follow container logs |

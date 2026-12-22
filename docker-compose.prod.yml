@@ -1,10 +1,10 @@
 # Apex API - Production Overrides
-# Usage: docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+# Usage: deploy/deploy.sh <commit-sha> (see docs/guides/PRODUCTION_DEPLOYMENT_GUIDE.md)
 
 services:
   redis:
     # In production, don't expose port externally
-    ports: []
+    ports: !reset []
     restart: always
     # Production logging
     logging:
@@ -15,9 +15,9 @@ services:
 
   postgres:
     # In production, don't expose port externally
-    ports: []
+    ports: !reset []
     environment:
-      # Use stronger password in production (set via .env)
+      # Use the password from the production SOPS document.
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
     # Production logging
     logging:
@@ -28,10 +28,13 @@ services:
 
   api:
     # Don't build in production - use pre-built image
-    image: ${API_IMAGE:-apex-api:latest}
-    build: []
+    image: ${API_IMAGE:?API_IMAGE is required - deploy with deploy/deploy.sh}
+    build: !reset null
+    # cloudflared (below) is the only way in; publish nothing (Docker bypasses ufw).
+    ports: !reset []
+    # Drop the base bind mount of ./config: nothing reads it.
+    volumes: !reset []
     environment:
-
       DEBUG: "false"
       # --- Deployment identity ---
       # Namespaces worker leader-lease keys and is logged at startup
@@ -40,16 +43,12 @@ services:
       ENVIRONMENT: "production"
 
       # --- Rate limiting: client IP trust ---
-      # Deliberately NOT set here (unlike staging's TRUSTED_IP_HEADER=cf-connecting-ip).
-      # This compose file defines no in-stack proxy (redis/postgres have
-      # ports: [], ingress terminates outside this stack), and prod's actual
-      # topology (Cloudflare Tunnel vs. host-level nginx/Traefik vs. directly
-      # reachable) has not been verified. Setting the wrong header lets a
-      # client spoof its own rate-limit key via a forged header — strictly
-      # worse than the current single-bucket symptom. Verify the topology and
-      # set this explicitly (tracking issue: see PR description) before
-      # relying on per-client rate limiting in production. Until then the
-      # startup warning for an unset TRUSTED_IP_HEADER is correct and expected.
+      # cloudflared is the only path in and no port is published, so Cloudflare's
+      # edge sets CF-Connecting-IP and a client cannot forge it.
+      TRUSTED_IP_HEADER: "cf-connecting-ip"
+
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_FORMAT: "json"
 
       # JWT — must be set explicitly in production; no fallback allowed
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?JWT_SECRET_KEY is required in production}
@@ -103,10 +102,7 @@ services:
       GOOGLE_OAUTH_CLIENT_SECRET_SYNTHARA: ${GOOGLE_OAUTH_CLIENT_SECRET_SYNTHARA:-}
 
       # --- NowPayments (optional; for crypto payments) ---
-      NOWPAYMENTS_API_KEY_VEX: ${NOWPAYMENTS_API_KEY_VEX:?NOWPAYMENTS_API_KEY_VEX is required}
-      NOWPAYMENTS_IPN_SECRET_VEX: ${NOWPAYMENTS_IPN_SECRET_VEX:?NOWPAYMENTS_IPN_SECRET_VEX is required}
       NOWPAYMENTS_API_BASE: ${NOWPAYMENTS_API_BASE:-https://api.nowpayments.io}
-      NOWPAYMENTS_IPN_CALLBACK_URL: ${NOWPAYMENTS_IPN_CALLBACK_URL:?NOWPAYMENTS_IPN_CALLBACK_URL is required}
 
       # --- Payment currency catalog sync (see .env.example) ---
       PAYMENT_CURRENCY_SYNC_INTERVAL_SECONDS: ${PAYMENT_CURRENCY_SYNC_INTERVAL_SECONDS:-10800}
@@ -135,5 +131,27 @@ services:
     restart: always
 
   migrations:
-    image: ${API_IMAGE:-apex-api:latest}
-    build: []
+    # Run by deploy/deploy.sh before the API is replaced, never by a plain `up`.
+    profiles: ["tools"]
+    image: ${API_IMAGE:?API_IMAGE is required - deploy with deploy/deploy.sh}
+    build: !reset null
+
+  cloudflared:
+    # cloudflared 2026.6.1 - same pinned digest as docker-compose.staging.yml
+    image: cloudflare/cloudflared@sha256:6d91c121b803126f7a5344005d17a9324788fc09d305b6e2560ec6040a7ae283
+    container_name: apex-cloudflared
+    restart: always
+    command: tunnel --no-autoupdate run
+    environment:
+      # Read by cloudflared itself; keeps the token out of the process list.
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?CLOUDFLARE_TUNNEL_TOKEN is required}
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - apex-network
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "5m"
+        max-file: "2"

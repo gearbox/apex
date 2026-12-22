@@ -1,0 +1,390 @@
+"""SOPS wrappers and production deployment ordering, using throwaway command stubs."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+_ROOT = Path(__file__).resolve().parents[2]
+_DEPLOY = _ROOT / "deploy"
+_DEPLOY_SHA = "a" * 40
+_SECRETS_REV = "b" * 64
+_SECRET_KEYS = (
+    "POSTGRES_PASSWORD",
+    "REDIS_PASSWORD",
+    "JWT_SECRET_KEY",
+    "R2_ACCESS_KEY_ID",
+    "R2_SECRET_ACCESS_KEY",
+    "VAPID_PRIVATE_KEY",
+    "CLOUDFLARE_TUNNEL_TOKEN",
+)
+
+
+def _write_executable(path: Path, source: str) -> None:
+    path.write_text(source, encoding="utf-8")
+    path.chmod(0o755)
+
+
+def _secret_repo(root: Path, keys: tuple[str, ...] = _SECRET_KEYS) -> Path:
+    secrets = root / "apex-secrets"
+    document = secrets / "environments" / "dev" / "apex.enc.yaml"
+    document.parent.mkdir(parents=True)
+    document.write_text("".join(f"{key}: ENC[test-ciphertext]\n" for key in keys), encoding="utf-8")
+    return secrets
+
+
+def _path_env(bin_dir: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
+    env = os.environ.copy()
+    env["PATH"] = os.pathsep.join(
+        [str(bin_dir), str(Path(sys.executable).parent), "/usr/bin", "/bin"]
+    )
+    if extra:
+        env.update(extra)
+    return env
+
+
+def _stub_sops(bin_dir: Path) -> None:
+    _write_executable(
+        bin_dir / "sops",
+        '#!/bin/sh\nexec /bin/sh -c "$4"\n',
+    )
+
+
+def _run(script: Path, *args: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603 - script path and all child arguments are test fixtures.
+        ["/bin/bash", str(script), *args],
+        cwd=_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+
+
+def test_with_secrets_preserves_argv_exactly(tmp_path: Path) -> None:
+    secrets = _secret_repo(tmp_path)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _stub_sops(bin_dir)
+    capture = tmp_path / "capture.py"
+    capture.write_text("import json, sys; print(json.dumps(sys.argv[1:]))\n", encoding="utf-8")
+    args = ("a value with spaces", "$HOME", "a'single'quote", "")
+
+    result = _run(
+        _DEPLOY / "with-secrets.sh",
+        "dev",
+        sys.executable,
+        str(capture),
+        *args,
+        env=_path_env(bin_dir, {"APEX_SECRETS_DIR": str(secrets)}),
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == list(args)
+
+
+def test_with_secrets_returns_child_exit_code(tmp_path: Path) -> None:
+    secrets = _secret_repo(tmp_path)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _stub_sops(bin_dir)
+
+    result = _run(
+        _DEPLOY / "with-secrets.sh",
+        "dev",
+        sys.executable,
+        "-c",
+        "raise SystemExit(37)",
+        env=_path_env(bin_dir, {"APEX_SECRETS_DIR": str(secrets)}),
+    )
+
+    assert result.returncode == 37
+
+
+def test_secrets_off_runs_dev_without_sops_and_is_refused_for_prod(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    env = _path_env(bin_dir, {"APEX_SECRETS": "off"})
+
+    dev_result = _run(
+        _DEPLOY / "with-secrets.sh", "dev", sys.executable, "-c", "print('ran')", env=env
+    )
+    prod_result = _run(
+        _DEPLOY / "with-secrets.sh", "prod", sys.executable, "-c", "print('ran')", env=env
+    )
+
+    assert dev_result.returncode == 0
+    assert dev_result.stdout.strip() == "ran"
+    assert prod_result.returncode != 0
+    assert "APEX_SECRETS=off is for dev only" in prod_result.stderr
+    assert "ran" not in prod_result.stdout
+
+
+@pytest.mark.parametrize("failure", ["document", "sops"])
+def test_missing_sops_inputs_fail_before_running_command(tmp_path: Path, failure: str) -> None:
+    secrets = _secret_repo(tmp_path)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    if failure == "document":
+        (secrets / "environments" / "dev" / "apex.enc.yaml").unlink()
+    else:
+        (bin_dir / "sops").unlink(missing_ok=True)
+    marker = tmp_path / "ran"
+    env = _path_env(bin_dir, {"APEX_SECRETS_DIR": str(secrets)})
+
+    result = _run(
+        _DEPLOY / "with-secrets.sh",
+        "dev",
+        sys.executable,
+        "-c",
+        f"from pathlib import Path; Path({str(marker)!r}).touch()",
+        env=env,
+    )
+
+    assert result.returncode != 0
+    assert not marker.exists()
+    assert (
+        "no secrets document" in result.stderr
+        if failure == "document"
+        else "sops is not installed" in result.stderr
+    )
+
+
+def test_check_secrets_names_unforwarded_key_without_printing_value(tmp_path: Path) -> None:
+    secrets = _secret_repo(tmp_path, ("USED_SECRET", "UNUSED_SECRET"))
+    document = secrets / "environments" / "dev" / "apex.enc.yaml"
+    document.write_text(
+        "USED_SECRET: ENC[used-value]\nUNUSED_SECRET: ENC[never-print-this]\n", encoding="utf-8"
+    )
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _stub_sops(bin_dir)
+    _write_executable(
+        bin_dir / "docker",
+        "#!/bin/sh\nprintf 'NAME DESCRIPTION DEFAULT\\nUSED_SECRET\\n'\n",
+    )
+
+    result = _run(
+        _DEPLOY / "check-secrets.sh",
+        "dev",
+        env=_path_env(bin_dir, {"APEX_SECRETS_DIR": str(secrets)}),
+    )
+
+    assert result.returncode != 0
+    assert "UNUSED_SECRET" in result.stderr
+    assert "never-print-this" not in result.stdout + result.stderr
+
+
+def _deployment_fixture(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
+    root = tmp_path / "apex"
+    deploy = root / "deploy"
+    deploy.mkdir(parents=True)
+    for name in ("with-secrets.sh", "compose.sh", "check-secrets.sh", "deploy.sh"):
+        shutil.copy2(_DEPLOY / name, deploy / name)
+    (root / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
+    (root / "docker-compose.prod.yml").write_text("services: {}\n", encoding="utf-8")
+    secrets = tmp_path / "apex-secrets"
+    document = secrets / "environments" / "prod" / "apex.enc.yaml"
+    document.parent.mkdir(parents=True)
+    document.write_text(
+        "".join(f"{key}: ENC[test-ciphertext]\n" for key in _SECRET_KEYS), encoding="utf-8"
+    )
+    (document.parent / "config.env").write_text(
+        "SUPPORT_EMAIL=ops@example.invalid\n", encoding="utf-8"
+    )
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _stub_sops(bin_dir)
+    _write_executable(
+        bin_dir / "git",
+        "#!/bin/bash\n"
+        'case "$*" in\n'
+        "  *'rev-parse --short HEAD'*) printf '%s\\n' \"${SECRETS_REV}\" ;;\n"
+        "  *'rev-parse --verify --quiet'*) printf '%s\\n' \"${DEPLOY_SHA}\" ;;\n"
+        "  *'merge-base --is-ancestor'*) exit \"${ANCESTOR_STATUS:-0}\" ;;\n"
+        "  *) exit 0 ;;\n"
+        "esac\n",
+    )
+    _write_executable(
+        bin_dir / "flock",
+        '#!/bin/sh\nexit "${FLOCK_STATUS:-0}"\n',
+    )
+    _write_executable(
+        bin_dir / "docker",
+        "#!/bin/bash\n"
+        'args="$*"\n'
+        'printf \'%s\\n\' "$args" >> "$DOCKER_LOG"\n'
+        'case "$args" in\n'
+        "  *'config --variables'*) printf 'NAME DESCRIPTION DEFAULT\\n'; "
+        "printf '%s\\n' \"${SECRET_VARIABLES}\"; exit 0 ;;\n"
+        "  *'src.cli.preflight'*) [ \"${DOCKER_FAIL:-}\" = preflight ] && exit 31 ;;\n"
+        "  *'migrations'*) [ \"${DOCKER_FAIL:-}\" = migrations ] && exit 32 ;;\n"
+        '  *\'exec -T api curl\'*) printf \'{"build_sha":"%s"}\\n\' "${READY_BUILD_SHA}" ;;\n'
+        "esac\n"
+        "exit 0\n",
+    )
+    state = tmp_path / "state"
+    state.mkdir()
+    log = tmp_path / "docker.log"
+    env = _path_env(
+        bin_dir,
+        {
+            "APEX_SECRETS_DIR": str(secrets),
+            "APEX_STATE_DIR": str(state),
+            "DOCKER_LOG": str(log),
+            "DEPLOY_SHA": _DEPLOY_SHA,
+            "SECRETS_REV": _SECRETS_REV,
+            "READY_BUILD_SHA": _DEPLOY_SHA,
+            "SECRET_VARIABLES": "\n".join(_SECRET_KEYS),
+        },
+    )
+    return deploy / "deploy.sh", state, env
+
+
+def _run_deploy(script: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603 - runs the deployment script against local stubs.
+        ["/bin/bash", str(script), _DEPLOY_SHA],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+
+
+def _docker_calls(env: dict[str, str]) -> list[str]:
+    return Path(env["DOCKER_LOG"]).read_text(encoding="utf-8").splitlines()
+
+
+def test_deploy_orders_preflight_migrations_start_and_readiness(tmp_path: Path) -> None:
+    script, _state, env = _deployment_fixture(tmp_path)
+
+    result = _run_deploy(script, env)
+
+    assert result.returncode == 0, result.stderr
+    calls = _docker_calls(env)
+    ordered_fragments = (
+        "config --quiet",
+        "config --variables",
+        "pull --quiet",
+        "src.cli.preflight",
+        "up -d --wait postgres redis",
+        "run --rm migrations",
+        "up -d --wait --remove-orphans",
+        "exec -T api curl",
+    )
+    positions = [
+        next(i for i, call in enumerate(calls) if fragment in call)
+        for fragment in ordered_fragments
+    ]
+    assert positions == sorted(positions)
+
+
+@pytest.mark.parametrize("failure", ["preflight", "migrations"])
+def test_deploy_failure_does_not_replace_api(tmp_path: Path, failure: str) -> None:
+    script, _state, env = _deployment_fixture(tmp_path)
+    env["DOCKER_FAIL"] = failure
+
+    result = _run_deploy(script, env)
+
+    assert result.returncode != 0
+    calls = _docker_calls(env)
+    assert not any("up -d --wait --remove-orphans" in call for call in calls)
+    if failure == "preflight":
+        assert not any("up -d --wait postgres redis" in call for call in calls)
+        assert not any("run --rm migrations" in call for call in calls)
+    else:
+        assert any("up -d --wait postgres redis" in call for call in calls)
+
+
+def test_deploy_refuses_commit_that_is_not_on_master(tmp_path: Path) -> None:
+    script, _state, env = _deployment_fixture(tmp_path)
+    env["ANCESTOR_STATUS"] = "1"
+
+    result = _run_deploy(script, env)
+
+    assert result.returncode != 0
+    assert "is not on master" in result.stderr
+    assert not Path(env["DOCKER_LOG"]).exists()
+
+
+def test_deploy_build_sha_mismatch_does_not_write_release_log(tmp_path: Path) -> None:
+    script, state, env = _deployment_fixture(tmp_path)
+    env["READY_BUILD_SHA"] = "c" * 40
+
+    result = _run_deploy(script, env)
+
+    assert result.returncode != 0
+    assert not (state / "releases.log").exists()
+
+
+def test_deploy_lock_busy_exits_before_git_or_compose(tmp_path: Path) -> None:
+    script, _state, env = _deployment_fixture(tmp_path)
+    env["FLOCK_STATUS"] = "1"
+
+    result = _run_deploy(script, env)
+
+    assert result.returncode != 0
+    assert "another deploy is running" in result.stderr
+    assert not Path(env["DOCKER_LOG"]).exists()
+
+
+def test_preflight_reports_production_placeholders_and_llm_setting_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.cli.preflight import check
+    from src.core.config import Settings
+
+    legal_root = tmp_path / "legal"
+    shutil.copytree(_ROOT / "legal", legal_root)
+    monkeypatch.delenv("XAI_API_KEY", raising=False)
+    llm = '{"grok":{"base_url":"https://api.x.ai/v1","api_key_env":"XAI_API_KEY","model":"grok-test"}}'
+    production = Settings(
+        _env_file=None,  # pyright: ignore[reportCallIssue]
+        jwt_secret_key="test-only-jwt-secret-for-preflight-tests",
+        environment="production",
+        legal_documents_dir=legal_root,
+        studio_enabled=True,
+        studio_runs_enabled=True,
+        llm_models=llm,
+    )
+    staging = Settings(
+        _env_file=None,  # pyright: ignore[reportCallIssue]
+        jwt_secret_key="test-only-jwt-secret-for-preflight-tests",
+        environment="staging",
+        legal_documents_dir=legal_root,
+    )
+
+    production_problems = check(production)
+    staging_problems = check(staging)
+
+    assert any("placeholder" in problem.lower() for problem in production_problems)
+    assert not any("placeholder" in problem.lower() for problem in staging_problems)
+    assert any("llm_models[grok]" in problem for problem in production_problems)
+    assert all("XAI_API_KEY=" not in problem for problem in production_problems)
+
+
+def test_makefile_dev_targets_use_compose_wrapper() -> None:
+    makefile = (_ROOT / "Makefile").read_text(encoding="utf-8")
+    offenders = [
+        line.strip()
+        for line in makefile.splitlines()
+        if "docker compose" in line and "docker-compose.test.yml" not in line
+    ]
+
+    assert offenders == []
+
+
+def test_makefile_has_secret_free_local_opt_out() -> None:
+    makefile = (_ROOT / "Makefile").read_text(encoding="utf-8")
+    assert "APEX_SECRETS=off" not in makefile
+    assert re.search(r"^dev-native:\s*$", makefile, re.MULTILINE)

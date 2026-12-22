@@ -46,6 +46,9 @@ services:
       - ./docker-compose.staging.yml:/app/docker-compose.staging.yml:ro
       - ./docker-compose.portainer-staging.yml:/app/docker-compose.portainer-staging.yml:ro
       - ./docker-compose.yml:/app/docker-compose.yml:ro
+      - ./docker-compose.prod.yml:/app/docker-compose.prod.yml:ro
+      - ./deploy:/app/deploy:ro
+      - ./Makefile:/app/Makefile:ro
       - ./Dockerfile:/app/Dockerfile:ro
       # Repo files that architecture tests read directly (tests/unit/studio/test_architecture.py).
       # pyproject.toml is otherwise a stale copy baked in at image-build time; the other two

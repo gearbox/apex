@@ -1,7 +1,9 @@
 # Apex API - Makefile
 # Common commands for development and deployment
 
-.PHONY: help dev prod down logs migrate shell db-shell test test-cov test-integration test-integration-local test-all lint clean migrate-reset
+COMPOSE := deploy/compose.sh dev
+
+.PHONY: help dev dev-native down logs logs-api migrate migrate-new migrate-down migrate-history shell db-shell test test-cov test-integration test-integration-local test-all lint clean clean-all migrate-reset format map secrets-edit secrets-check
 
 # Default target
 help:
@@ -13,6 +15,9 @@ help:
 	@echo "  make logs       - Follow container logs"
 	@echo "  make shell      - Open shell in API container"
 	@echo "  make db-shell   - Open PostgreSQL shell"
+	@echo "  make dev-native - Run the API directly with dev secrets"
+	@echo "  make secrets-edit - Edit the encrypted dev secrets"
+	@echo "  make secrets-check - Check that dev secrets reach Compose"
 	@echo ""
 	@echo "Database:"
 	@echo "  make migrate    - Run database migrations"
@@ -26,9 +31,8 @@ help:
 	@echo "  make test-cov                - Run all tests with coverage in Docker with DB"
 	@echo "  make lint                    - Run linter"
 	@echo ""
-	@echo "Production:"
-	@echo "  make prod       - Start production environment"
-	@echo "  make build      - Build production image"
+	@echo "Production: deploy/deploy.sh <commit-sha> (see the production deployment guide)"
+	@echo "  make build      - Build a local image"
 	@echo ""
 	@echo "Cleanup:"
 	@echo "  make clean      - Remove containers and volumes"
@@ -38,7 +42,7 @@ help:
 # =============================================================================
 
 dev:
-	docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+	$(COMPOSE) up -d --build
 	@echo ""
 	@echo "Development environment started!"
 	@echo "  API: http://localhost:8000"
@@ -48,50 +52,59 @@ dev:
 	@echo "Run 'make logs' to follow logs"
 	@echo "Run 'make migrate' to apply migrations"
 
+dev-native:
+	deploy/with-secrets.sh dev uv run python -m src.main
+
+secrets-edit:
+	@cd "$${APEX_SECRETS_DIR:-../apex-secrets}" && sops edit environments/dev/apex.enc.yaml
+
+secrets-check:
+	deploy/check-secrets.sh dev
+
 down:
-	docker compose -f docker-compose.yml -f docker-compose.dev.yml down
+	$(COMPOSE) down
 
 logs:
-	docker compose logs -f
+	$(COMPOSE) logs -f
 
 logs-api:
-	docker compose logs -f api
+	$(COMPOSE) logs -f api
 
 shell:
-	docker compose exec api /bin/bash
+	$(COMPOSE) exec api /bin/bash
 
 db-shell:
-	docker compose exec postgres psql -U apex -d apex
+	$(COMPOSE) exec postgres psql -U apex -d apex
 
 # =============================================================================
 # Database
 # =============================================================================
 
 migrate:
-	docker compose exec api alembic upgrade head
+	$(COMPOSE) exec api alembic upgrade head
 
 migrate-new:
 ifndef NAME
 	$(error NAME is required. Usage: make migrate-new NAME=add_users_table)
 endif
-	docker compose exec api alembic revision --autogenerate -m "$(NAME)"
+	$(COMPOSE) exec api alembic revision --autogenerate -m "$(NAME)"
 
 migrate-down:
-	docker compose exec api alembic downgrade -1
+	$(COMPOSE) exec api alembic downgrade -1
 
 migrate-history:
-	docker compose exec api alembic history
+	$(COMPOSE) exec api alembic history
 
 migrate-reset: ## Drop and recreate the local dev database, then migrate
-	docker compose exec postgres psql -U apex -d postgres -c "DROP DATABASE IF EXISTS apex;" -c "CREATE DATABASE apex;"
-	uv run alembic upgrade head
+	$(COMPOSE) exec postgres psql -U apex -d postgres -c "DROP DATABASE IF EXISTS apex;" -c "CREATE DATABASE apex;"
+	deploy/with-secrets.sh dev uv run alembic upgrade head
 
 # =============================================================================
 # Testing
 # =============================================================================
 
 test:
-	docker compose exec api pytest tests/unit/ -v
+	$(COMPOSE) exec api pytest tests/unit/ -v
 
 test-cov:
 	docker compose -f docker-compose.test.yml run --build test-runner \
@@ -118,7 +131,7 @@ lint:
 	uv run pyright
 
 format:
-	docker compose exec api ruff format src/
+	$(COMPOSE) exec api ruff format src/
 
 map: ## Regenerate docs/MAP.md from module docstrings
 	uv run --frozen python tools/gen_map.py
@@ -130,18 +143,12 @@ map: ## Regenerate docs/MAP.md from module docstrings
 build:
 	docker build -t apex-api:latest .
 
-prod:
-	docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
-	@echo ""
-	@echo "Production environment started!"
-	@echo "Run migrations: docker compose exec api alembic upgrade head"
-
 # =============================================================================
 # Cleanup
 # =============================================================================
 
 clean:
-	docker compose -f docker-compose.yml -f docker-compose.dev.yml down -v --remove-orphans
+	$(COMPOSE) down -v --remove-orphans
 	docker image prune -f
 
 clean-all: clean

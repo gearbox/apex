@@ -25,7 +25,7 @@ services:
   # ===========================================================================
   postgres:
     container_name: apex-postgres-staging
-    ports: []  # Never expose DB externally in staging
+    ports: !reset []  # Never expose DB externally in staging
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-apex_staging}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
@@ -46,7 +46,7 @@ services:
   # ===========================================================================
   redis:
     container_name: apex-redis-staging
-    ports: []  # Never expose Redis to the host
+    ports: !reset []  # Never expose Redis to the host
     restart: unless-stopped
     logging:
       driver: "json-file"
@@ -242,7 +242,7 @@ services:
     # Never expose the API port to the host — cloudflared connects to api:8100
     # inside the Docker network. This explicitly cancels any ports: defined in
     # the base docker-compose.yml.
-    ports: []
+    ports: !reset []
 
     # Staging: restart unless-stopped so crashes are inspectable before Docker restarts
     restart: unless-stopped
@@ -296,7 +296,7 @@ services:
     container_name: apex-wan-video-worker-staging
     profiles: ["wan-worker"]
     command: ["python", "-m", "src.workers.wan_video"]
-    ports: []
+    ports: !reset []
     healthcheck:
       disable: true
     restart: unless-stopped
