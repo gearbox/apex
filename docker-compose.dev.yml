@@ -1,5 +1,5 @@
 # Apex API - Development Overrides
-# Usage: docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+# Usage: make dev
 #
 # Features:
 # - Hot reload via volume mount
@@ -9,10 +9,7 @@
 services:
   postgres:
     # Expose port for local database tools (DBeaver, pgAdmin, etc.).
-    # Loopback-bound — matches the base compose file; compose overlays
-    # replace (not merge) the `ports` list, so this must repeat the binding
-    # rather than just the port, or it would silently drop the base file's
-    # 127.0.0.1 restriction.
+    # Repeat the loopback binding from the base compose file; Compose merges port entries.
     ports:
       - "127.0.0.1:5432:5432"
 
@@ -46,6 +43,9 @@ services:
       - ./docker-compose.staging.yml:/app/docker-compose.staging.yml:ro
       - ./docker-compose.portainer-staging.yml:/app/docker-compose.portainer-staging.yml:ro
       - ./docker-compose.yml:/app/docker-compose.yml:ro
+      - ./docker-compose.prod.yml:/app/docker-compose.prod.yml:ro
+      - ./deploy:/app/deploy:ro
+      - ./Makefile:/app/Makefile:ro
       - ./Dockerfile:/app/Dockerfile:ro
       # Repo files that architecture tests read directly (tests/unit/studio/test_architecture.py).
       # pyproject.toml is otherwise a stale copy baked in at image-build time; the other two

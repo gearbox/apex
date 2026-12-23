@@ -508,6 +508,7 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 - `src/cli/backfill_audio_peaks.py` — CLI command: compute the 20 ms detail peaks of audio stored before S3a.
 - `src/cli/backfill_thumbnails.py` — CLI command: backfill sm/md WEBP thumbnail variants for pre-existing content.
 - `src/cli/manage_admin.py` — CLI tool for admin role management — break-glass recovery.
+- `src/cli/preflight.py` — Check that this image can start with this environment, without touching anything.
 - `src/cli/refund_empty_completions.py` — CLI command: refund Aisha jobs that were completed with no outputs.
 - `src/cli/verify_ipn.py` — CLI tool for offline NowPayments IPN signature verification — D4 self-check.
 

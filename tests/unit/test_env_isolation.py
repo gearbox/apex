@@ -1,13 +1,15 @@
-"""The test-wide environment scrub (tests/env_isolation.py) covers what compose forwards.
+"""The test-wide environment scrub (tests/env_isolation.py) covers what Compose forwards.
 
-A studio / LLM setting added to a compose file but not to the scrub list would let the
-developer's value back into every test.
+A setting added to a Compose file but not to the scrub list could leak the developer's value into
+every test.
 """
 
 from __future__ import annotations
 
 import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -26,7 +28,10 @@ _COMPOSE_FILES = (
     _REPO_ROOT / "docker-compose.yml",
     _REPO_ROOT / "docker-compose.portainer-staging.yml",
 )
-_SCRUBBED = re.compile(r"^(STUDIO|LLM|SUNO|EXTERNAL_TOKEN|MCP|API_PUBLIC_URL)_")
+_SCRUBBED = re.compile(
+    r"^(STUDIO|LLM|SUNO|EXTERNAL_TOKEN|MCP|API_PUBLIC_URL"
+    r"|VASTAI|AISHA|AI_BUNDLES|GITHUB_APP|HF|CIVITAI|APEX_CALLBACK|PROVISIONING|NOWPAYMENTS)_"
+)
 
 
 def test_the_scrub_list_is_what_the_compose_files_forward() -> None:
@@ -53,3 +58,31 @@ def _developer_env() -> Iterator[None]:
 def test_every_test_starts_without_the_forwarded_names() -> None:
     """Without this, removing the root fixture would still pass wherever nothing is exported."""
     assert not set(COMPOSE_FORWARDED_ENV) & os.environ.keys()
+
+
+def test_importing_conftest_scrubs_environment_before_app_settings_are_cached(
+    tmp_path: Path,
+) -> None:
+    env = {name: value for name, value in os.environ.items() if name not in COMPOSE_FORWARDED_ENV}
+    env["GITHUB_APP_ID"] = "123456"
+    env["JWT_SECRET_KEY"] = "test-only-jwt-secret-for-conftest-isolation-check"
+    env["PYTHONPATH"] = str(_REPO_ROOT)
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import tests.conftest; import src.api.app; "
+                "from src.core.config import get_settings; "
+                "assert get_settings().github_app_id is None"
+            ),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+
+    assert result.returncode == 0, result.stderr

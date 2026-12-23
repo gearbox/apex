@@ -7,6 +7,20 @@ Variable names are **case-insensitive**. Start from the provided template:
 cp .env.example .env
 ```
 
+## Where values come from
+
+Development and production use `deploy/with-secrets.sh` to inject values from the matching
+encrypted `apex-secrets` SOPS document into each command's environment. Precedence is:
+
+1. SOPS document values
+2. Values already exported in the shell
+3. `.env` in development, or `config.env` in production
+4. Docker Compose defaults
+
+Development keeps non-secret settings in `.env`. Production keeps non-secret settings in
+`apex-secrets/environments/prod/config.env`. `APEX_SECRETS=off` disables SOPS only for
+development; in that mode, put local secrets in `.env` explicitly.
+
 ---
 
 ## ⚠️ Required Settings (no working defaults)
@@ -47,10 +61,6 @@ Refresh tokens are stored in the database (not as JWTs); only access tokens are 
 | `JWT_ACCESS_TOKEN_EXPIRE_MINUTES` | `15` | `int (1–60)` | Lifetime of access tokens. Short values improve security; clients must refresh more often. Still deliberately not raised even though revocation now exists (see the field's docstring in `src/core/config.py`) — 15 minutes remains the containment window for a credential compromised between revocation checks (e.g. Redis down at the moment of theft). |
 | `JWT_REFRESH_TOKEN_EXPIRE_DAYS` | `7` | `int (1–30)` | Lifetime of refresh tokens. Stored in the database; revoked on logout. |
 | `JWT_ISSUER` | `apex-api` | `str \| None` | Optional `iss` claim embedded in tokens. Validated on decode. Set to `None` to disable. |
-
-> **⚠️ docker-compose.yml gap:** The `JWT_*` environment variables are currently **missing** from
-> `docker-compose.yml`. Add them to the `apex-api` service environment section alongside the
-> other settings, or the containerised service will use the insecure placeholder default.
 
 > **Access-token revocation (issue #142):** access tokens are stateless JWTs, but `auth_guard` /
 > `content_auth_guard` now also reject a token if `REDIS_URL` is configured and `TokenRevocationService`

@@ -1,0 +1,222 @@
+# Production deployment guide
+
+This guide deploys Apex on an OVH VPS-2 running Debian 13 (trixie) on x86_64. The host decrypts
+the private `gearbox/apex-secrets` repository with SOPS and age. GitHub Actions never receives
+the age identity or SSH access to the VPS. Apex is reachable through a Cloudflare Tunnel; Docker
+publishes no host ports.
+
+## 1. Prepare the host
+
+Create a sudo user and install its SSH public key before disabling password SSH authentication.
+Disable password and root SSH login after confirming key authentication for the sudo user. Keep
+an existing SSH session open while changing the firewall.
+
+```bash
+sudo apt update
+sudo apt install -y sudo git curl ca-certificates ufw unattended-upgrades systemd-timesyncd \
+  util-linux python3
+sudo ufw allow OpenSSH
+sudo ufw enable
+sudo ufw status verbose
+sudo systemctl enable --now systemd-timesyncd
+timedatectl status
+```
+
+Confirm `System clock synchronized: yes`; token revocation relies on a synchronized host clock.
+Allow inbound SSH only. Do not install a separate nftables ruleset: Docker does not support
+custom nftables firewall rules on its host, and its port publishing can bypass ufw's normal
+filtering. The production stack therefore exposes no ports.
+
+Remove any conflicting Docker packages before installing Docker Engine:
+
+```bash
+for package in docker.io docker-compose podman-docker containerd runc; do
+  if dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null | grep -qx installed; then
+    sudo apt remove -y "$package"
+  fi
+done
+```
+
+Install Docker Engine from Docker's official Debian repository, using suite `trixie` (not
+Debian's `docker.io` package and not Docker's Ubuntu repository):
+
+```bash
+sudo install -m 0755 -d /etc/apt/keyrings
+sudo curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
+sudo chmod a+r /etc/apt/keyrings/docker.asc
+echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian trixie stable" |
+  sudo tee /etc/apt/sources.list.d/docker.list >/dev/null
+sudo apt update
+sudo apt install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+sudo systemctl enable --now docker
+docker compose version
+```
+
+Use Docker Compose 2.31.0 or newer. The production overlay uses the `!reset` tag, and
+`deploy/check-secrets.sh` uses `config --variables`, which some releases before 2.31.0 lack or get
+wrong for names that contain a digit.
+
+## 2. Install SOPS and age
+
+Install the pinned upstream releases rather than Debian's older age package. Debian 13's packaged
+age is too old to create the post-quantum recipients used by the repository.
+
+```bash
+cd "$(mktemp -d)"
+curl -fsSLO https://github.com/getsops/sops/releases/download/v3.13.3/sops-v3.13.3.linux.amd64
+curl -fsSLO https://github.com/FiloSottile/age/releases/download/v1.3.2/age-v1.3.2-linux-amd64.tar.gz
+sha256sum -c <<'SUMS'
+e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b  sops-v3.13.3.linux.amd64
+cbe24006683f8eb669266162894b9a522a1af52f2665fbc63a4bb032ed26ac10  age-v1.3.2-linux-amd64.tar.gz
+SUMS
+sudo install -m 0755 sops-v3.13.3.linux.amd64 /usr/local/bin/sops
+tar xzf age-v1.3.2-linux-amd64.tar.gz
+sudo install -m 0755 age/age age/age-keygen /usr/local/bin/
+sops --version && age --version
+```
+
+The SOPS checksum is from the project's published checksum list. The age checksum pins the
+release archive used for this setup.
+
+## 3. Create age identities and recipient rules
+
+Create the production identity on the VPS. Keep the private key on this host, readable only by
+root; copy only the printed public recipient to the administrator.
+
+```bash
+sudo install -d -m 0700 /etc/apex/age
+sudo sh -c 'umask 077; age-keygen -pq -o /etc/apex/age/prod.txt'
+sudo age-keygen -y /etc/apex/age/prod.txt
+```
+
+Before adding production secrets, create a recovery identity on the Mac and move its private key
+to offline storage. Add its public recipient to the development rule, run
+`sops updatekeys environments/dev/apex.enc.yaml`, then prove the offline identity can decrypt the
+updated development document without printing it. Remove and relock the recovery identity after
+the check. Losing the administrator and recovery identities would make every encrypted revision
+unrecoverable.
+
+Commit the administrator and development recovery public recipients, the updated dev rule and
+rewrapped dev document. Once the production host
+and recovery recipients exist, add the production rule with administrator, host and recovery
+recipients. Do not commit placeholder recipients.
+
+## 4. Add production credentials and config
+
+Use the administrator identity to edit `environments/prod/apex.enc.yaml`. Generate distinct
+production credentials; do not copy credentials from development or staging.
+
+| Always required | Add when the feature is enabled |
+|---|---|
+| `POSTGRES_PASSWORD`, `REDIS_PASSWORD`, `JWT_SECRET_KEY`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `VAPID_PRIVATE_KEY`, `CLOUDFLARE_TUNNEL_TOKEN` | `XAI_API_KEY`, `MODEL_STUDIO_API_KEY`, `RESEND_API_KEY`, `TELEGRAM_BOT_TOKEN` (a different bot from staging), `SUNO_CLIENT_SECRET`, `EXTERNAL_TOKEN_KEYS`, `GOOGLE_OAUTH_CLIENT_SECRET_*`, `VASTAI_API_KEY`, `AISHA_CF_API_TOKEN`, `GITHUB_APP_PRIVATE_KEY_B64`, `HF_TOKEN`, `CIVITAI_API_TOKEN`, `NOWPAYMENTS_*_VEX` |
+
+Generate the database passwords with `openssl rand -hex 32`. These values are embedded in
+connection URLs, so do not use `@`, `/`, `#` or `%` in them.
+
+Create `environments/prod/config.env` for non-secret settings. It must include the production
+R2 account and private bucket, public asset bucket and URLs, product app/API URLs, Google OAuth
+client IDs, email sender and support addresses, VAPID public key and subject, LLM/Studio/Suno/MCP
+settings, external token active key, Model Studio base URL, and GPU session IDs/domains and pinned
+provisioning script ref when GPU sessions are enabled. Keep placeholders out of the committed
+file; the secrets-repository validator rejects `CHANGE_ME` and secret-looking keys there.
+`EMAIL_FROM_ADDRESS` and `SUPPORT_EMAIL` must use real product addresses, never the Compose
+`@apex.ai` defaults.
+
+## 5. Check out both repositories
+
+Create a root-owned SSH key for a read-only deploy key on the private secrets repository. Add the
+printed public key as a deploy key on `gearbox/apex-secrets`:
+
+```bash
+sudo install -d -m 0700 /root/.ssh
+sudo ssh-keygen -t ed25519 -N '' -C 'apex-prod-secrets' -f /root/.ssh/apex-secrets-deploy
+sudo cat /root/.ssh/apex-secrets-deploy.pub
+```
+
+Clone the Apex application over HTTPS and the secrets repository over SSH. At the first SSH host
+key prompt, compare GitHub's displayed fingerprint with its published host key fingerprint before
+accepting it:
+
+```bash
+sudo git clone https://github.com/gearbox/apex.git /opt/apex
+sudo git clone \
+  -c core.sshCommand='ssh -i /root/.ssh/apex-secrets-deploy -o IdentitiesOnly=yes' \
+  git@github.com:gearbox/apex-secrets.git /opt/apex-secrets
+sudo chmod 0700 /opt/apex-secrets
+sudo git -C /opt/apex-secrets pull --ff-only
+```
+
+The repository-local `core.sshCommand` setting keeps this SSH identity for later pulls by
+`deploy.sh`. The deploy key must have read-only access. Keep `/opt` root-owned and not writable by
+untrusted users.
+
+If the GHCR image package is private, authenticate Docker as root with a token limited to
+`read:packages`. The deploy script uses the image that CI already built and staging ran; it does
+not build on the VPS.
+
+## 6. Configure the Cloudflare Tunnel
+
+Create a dedicated production tunnel and set its API hostname routes to `http://api:8000` from
+inside the Compose network. Put its token in the production SOPS document. Do not reuse the
+staging tunnel token: both hosts would otherwise receive production traffic. The production
+Compose stack publishes no ports, and `TRUSTED_IP_HEADER` is set to `cf-connecting-ip` because
+Cloudflare is the only ingress path.
+
+## 7. Deploy, inspect and roll back
+
+Deploy a full commit SHA from `master` after CI and staging have passed:
+
+```bash
+sudo /opt/apex/deploy/deploy.sh <commit-sha>
+sudo cat /var/lib/apex/releases.log
+sudo env SOPS_AGE_KEY_FILE=/etc/apex/age/prod.txt API_IMAGE=unused \
+  /opt/apex/deploy/compose.sh prod logs -f api
+```
+
+The script checks configuration and secret forwarding, pulls the pinned image, runs preflight,
+starts the database services, runs migrations, starts the stack and checks the reported build
+SHA. Deploying the previous SHA in `releases.log` is the rollback procedure. A rollback does not
+downgrade the schema; if a migration is incompatible with the previous image, fix forward with a
+new release. `API_IMAGE=unused` is only for read-only Compose commands such as `logs` and `ps`.
+
+## 8. Verify reboot and ingress
+
+Reboot the VPS. Docker's restart policy must restore the stack without a SOPS command. From a
+different machine, verify that the host port is closed and the tunnel serves the ready endpoint:
+
+```bash
+curl --connect-timeout 3 http://<vps-ip>:8000
+curl -fsS https://<api-host>/health/ready
+```
+
+The first command must fail to connect. The readiness response must report the SHA that was
+deployed.
+
+## 9. Rotate credentials
+
+| Credential | Rotation steps |
+|---|---|
+| Provider/API key | Create a new key, edit the SOPS document, commit, redeploy the same Apex SHA, then revoke the old key. |
+| `POSTGRES_PASSWORD` | Run `ALTER ROLE` first, then edit and redeploy. The Postgres image applies the variable only when initializing an empty data volume. |
+| `JWT_SECRET_KEY` | Edit and redeploy. Every existing access token becomes invalid. |
+| `EXTERNAL_TOKEN_KEYS` | Add a key and select its id with `EXTERNAL_TOKEN_ACTIVE_KEY`. Keep the old key until no rows use it. |
+| Leaked age identity | Remove its recipient, run `sops updatekeys` and `sops rotate -i`, then replace every credential it could decrypt. Old Git revisions remain decryptable with the old identity. |
+
+## Operational notes
+
+- Never pass secrets through `docker compose --env-file`; that file is for non-secret production
+  config. Never write a decrypted file for debugging.
+- Plain `docker compose config` can print credential values. Use `deploy/compose.sh`, and only use
+  `config --quiet` or `config --variables` in automation.
+- The migration service has a `tools` profile and runs only from the deploy script. Do not start
+  it as part of a general `up`.
+- An upcoming `audio-analyzer` service will need its own `ANALYZER_IMAGE` exported in the deploy
+  script before it is included in the production stack.
+- The secrets repository uses 64-character SHA-256 Git object IDs. Do not assume its commit IDs
+  are 40 characters.
+- Do not weaken the legal-document check or run production as `ENVIRONMENT=staging`. Legal
+  placeholders currently prevent production preflight; resolving the current and historical
+  documents is a separate product/legal decision.
+
+Postgres backups and a restore test are required before the first real user. They are not part of
+this deployment integration.

@@ -1,0 +1,206 @@
+"""Render the production overlays with synthetic values and check their safety contracts."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from src.core.config import Settings
+
+_ROOT = Path(__file__).resolve().parents[2]
+_BASE = _ROOT / "docker-compose.yml"
+_PROD = _ROOT / "docker-compose.prod.yml"
+_STAGING = _ROOT / "docker-compose.staging.yml"
+_VARIABLE = re.compile(r"\$\{([A-Z][A-Z0-9_]*)")
+_REQUIRED = re.compile(r"\$\{([A-Z][A-Z0-9_]*):\?")
+_TUNNEL_TOKEN = "test-only-cloudflare-tunnel-token"
+
+
+def _compose_available() -> None:
+    if shutil.which("docker") is None:
+        if "CI" in os.environ:
+            pytest.fail("Docker Compose is required in CI")
+        pytest.skip("Docker is not installed")
+    result = subprocess.run(
+        ["docker", "compose", "version"], capture_output=True, text=True, check=False, timeout=10
+    )
+    if result.returncode != 0:
+        if "CI" in os.environ:
+            pytest.fail("Docker Compose is required in CI")
+        pytest.skip("Docker Compose is not installed")
+
+
+def _required_values(*paths: Path) -> dict[str, str]:
+    names = {name for path in paths for name in _REQUIRED.findall(path.read_text(encoding="utf-8"))}
+    values = dict.fromkeys(names, "test-only-compose-value")
+    values.update(
+        {
+            "API_IMAGE": "ghcr.io/gearbox/apex-api:sha-abcdef0",
+            "JWT_SECRET_KEY": "test-only-jwt-secret-long-enough-for-validation",
+            "VAPID_PRIVATE_KEY": "test-only-vapid-private-key",
+            "VAPID_PUBLIC_KEY": "test-only-vapid-public-key",
+            "VAPID_SUBJECT": "mailto:ops@example.invalid",
+            "CLOUDFLARE_TUNNEL_TOKEN": _TUNNEL_TOKEN,
+        }
+    )
+    return values
+
+
+def _clean_environment(paths: tuple[Path, ...], extra: dict[str, str]) -> dict[str, str]:
+    env = os.environ.copy()
+    for path in paths:
+        for name in _VARIABLE.findall(path.read_text(encoding="utf-8")):
+            env.pop(name, None)
+    for name in ("APEX_SECRETS", "APEX_SECRETS_DIR"):
+        env.pop(name, None)
+    env.update(extra)
+    return env
+
+
+def _write_env_file(path: Path, values: dict[str, str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "".join(f"{name}={value}\n" for name, value in values.items()), encoding="utf-8"
+    )
+
+
+def _render_prod(tmp_path: Path) -> dict[str, object]:
+    secrets_dir = tmp_path / "apex-secrets"
+    prod_dir = secrets_dir / "environments" / "prod"
+    prod_dir.mkdir(parents=True)
+    (prod_dir / "apex.enc.yaml").write_text(
+        "CLOUDFLARE_TUNNEL_TOKEN: ENC[test-ciphertext]\n", encoding="utf-8"
+    )
+    (prod_dir / "config.env").write_text("SUPPORT_EMAIL=ops@example.invalid\n", encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    sops = bin_dir / "sops"
+    sops.write_text('#!/bin/sh\nexec /bin/sh -c "$4"\n', encoding="utf-8")
+    sops.chmod(0o755)
+    values = _required_values(_BASE, _PROD)
+    env = _clean_environment((_BASE, _PROD), values)
+    env.update(
+        {
+            "APEX_SECRETS_DIR": str(secrets_dir),
+            "PATH": os.pathsep.join([str(bin_dir), env.get("PATH", ""), "/bin"]),
+        }
+    )
+    result = subprocess.run(  # noqa: S603 - uses the repository's script and a throwaway SOPS stub.
+        [str(_ROOT / "deploy/compose.sh"), "prod", "config", "--format", "json"],
+        cwd=_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+def _render_staging(tmp_path: Path) -> dict[str, object]:
+    values = _required_values(_BASE, _STAGING)
+    env_file = tmp_path / "staging.env"
+    _write_env_file(env_file, values)
+    env = _clean_environment((_BASE, _STAGING), {})
+    result = subprocess.run(  # noqa: S603 - invokes the local Compose CLI with synthetic values.
+        [
+            "docker",
+            "compose",
+            "--project-directory",
+            str(_ROOT),
+            "--env-file",
+            str(env_file),
+            "-f",
+            str(_BASE),
+            "-f",
+            str(_STAGING),
+            "config",
+            "--format",
+            "json",
+        ],
+        cwd=_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+def test_rendered_prod_has_no_published_ports_or_builds_or_api_volumes(
+    tmp_path: Path,
+) -> None:
+    _compose_available()
+    rendered = _render_prod(tmp_path)
+    services = rendered["services"]
+    assert isinstance(services, dict)
+
+    assert all(not service.get("ports") for service in services.values())
+    assert all(not service.get("build") for service in services.values())
+    assert not services["api"].get("volumes")
+
+
+def test_rendered_split_staging_has_no_published_ports(tmp_path: Path) -> None:
+    _compose_available()
+    rendered = _render_staging(tmp_path)
+    services = rendered["services"]
+    assert isinstance(services, dict)
+
+    assert all(not service.get("ports") for service in services.values())
+
+
+def test_every_staging_api_environment_name_is_forwarded_in_prod(tmp_path: Path) -> None:
+    _compose_available()
+    prod = _render_prod(tmp_path / "prod")
+    staging = _render_staging(tmp_path / "staging")
+    prod_services = prod["services"]
+    staging_services = staging["services"]
+    assert isinstance(prod_services, dict)
+    assert isinstance(staging_services, dict)
+    prod_env = prod_services["api"]["environment"]
+    staging_env = staging_services["api"]["environment"]
+    missing = sorted(set(staging_env) - set(prod_env))
+
+    assert missing == []
+
+
+def test_settings_accepts_rendered_prod_api_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _compose_available()
+    rendered = _render_prod(tmp_path)
+    services = rendered["services"]
+    assert isinstance(services, dict)
+    api_env = services["api"]["environment"]
+    assert isinstance(api_env, dict)
+    for name, value in api_env.items():
+        monkeypatch.setenv(name, "" if value is None else str(value))
+
+    settings = Settings(_env_file=None)  # pyright: ignore[reportCallIssue]
+
+    assert settings.environment == "production"
+
+
+def test_prod_uses_cf_client_ip_and_keeps_tunnel_token_out_of_commands(
+    tmp_path: Path,
+) -> None:
+    _compose_available()
+    rendered = _render_prod(tmp_path)
+    services = rendered["services"]
+    assert isinstance(services, dict)
+    environment = services["api"]["environment"]
+    assert isinstance(environment, dict)
+    cloudflared = services["cloudflared"]
+
+    assert rendered["name"] == "apex-prod"
+    assert environment["TRUSTED_IP_HEADER"] == "cf-connecting-ip"
+    assert _TUNNEL_TOKEN not in str(cloudflared.get("command", ""))

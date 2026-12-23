@@ -1,14 +1,14 @@
-"""Keeps the tests independent of what the dev compose puts in the process environment.
+"""Keeps tests independent of settings forwarded by the development Compose environment.
 
-The ``api`` service forwards the studio / LLM / Suno link / MCP settings into the container, interpolated from the
-developer's ``.env``. ``Settings(_env_file=None)`` skips the file but not the process env, so a
-test run inside that container would build ``Settings`` from the developer's registry and kill
-switches. The root ``tests/conftest.py`` removes them before every test; a test that needs one
-sets it with ``monkeypatch.setenv``.
+``Settings(_env_file=None)`` skips the file but not the process environment, so a test run inside
+the dev container could otherwise build ``Settings`` from the developer's credentials, URLs, and
+feature switches. The root ``tests/conftest.py`` removes forwarded names before collection and
+before every test; a test that needs one sets it with ``monkeypatch.setenv``.
 """
 
 from __future__ import annotations
 
+import os
 import re
 from typing import TYPE_CHECKING
 
@@ -90,6 +90,36 @@ COMPOSE_FORWARDED_ENV: tuple[str, ...] = (
     "MCP_ALLOWED_ORIGINS",
     "API_PUBLIC_URL_VEX",
     "API_PUBLIC_URL_SYNTHARA",
+    # GPU sessions and NowPayments.
+    "VASTAI_API_KEY",
+    "AISHA_CF_API_TOKEN",
+    "AISHA_CF_ACCOUNT_ID",
+    "AISHA_CF_ZONE_ID",
+    "AISHA_CF_TUNNEL_DOMAIN",
+    "AI_BUNDLES_GITHUB_TOKEN",
+    "GITHUB_APP_ID",
+    "GITHUB_APP_INSTALLATION_ID",
+    "GITHUB_APP_PRIVATE_KEY_B64",
+    "AI_BUNDLES_REPO_URL",
+    "AI_BUNDLES_BRANCH",
+    "AISHA_REPO_URL",
+    "AISHA_BRANCH",
+    "AISHA_COMFYUI_HOST",
+    "HF_TOKEN",
+    "CIVITAI_API_TOKEN",
+    "APEX_CALLBACK_URL",
+    "PROVISIONING_SCRIPT_REF",
+    "PROVISIONING_SCRIPT_DEV_REF",
+    "AISHA_POLLER_ENABLED",
+    "AISHA_POLLER_TICK_INTERVAL_SECONDS",
+    "AISHA_POLLER_MAX_CONCURRENT_POLLS",
+    "AISHA_POLLER_JOB_AGE_WARNING_SECONDS",
+    "AISHA_POLLER_JOB_AGE_TIMEOUT_SECONDS",
+    "AISHA_POLLER_COMFYUI_REQUEST_TIMEOUT_SECONDS",
+    "NOWPAYMENTS_API_KEY_VEX",
+    "NOWPAYMENTS_IPN_SECRET_VEX",
+    "NOWPAYMENTS_IPN_CALLBACK_URL",
+    "NOWPAYMENTS_API_BASE",
 )
 
 # `      NAME: ${NAME:-default}` - the default may itself be `${OTHER:-value}`.
@@ -99,6 +129,12 @@ _ENTRY = re.compile(r"^ +([A-Z][A-Z0-9_]*): \$\{\1:-(.*)\}\s*$", re.MULTILINE)
 def compose_defaults(path: Path) -> dict[str, str]:
     """``{NAME: default}`` for every ``NAME: ${NAME:-default}`` line of a compose file."""
     return dict(_ENTRY.findall(path.read_text()))
+
+
+def drop_compose_forwarded_env() -> None:
+    """Remove forwarded names before app settings are cached during test collection."""
+    for name in COMPOSE_FORWARDED_ENV:
+        os.environ.pop(name, None)
 
 
 def scrub_compose_forwarded_env(monkeypatch: pytest.MonkeyPatch) -> None:

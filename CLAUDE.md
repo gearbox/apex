@@ -76,7 +76,7 @@ Line length 100; Ruff (including isort) and `ruff format`; `mypy --strict src`; 
 
 ## Commands and gate
 
-`make dev`, `down`, `logs`, `shell`, `db-shell`; `make migrate`, `migrate-new NAME=...`, `migrate-down`; `make test`, `test-integration`, `test-all`, `test-cov`, `lint`, `format`, `map`. Run standalone checks with `uv run --frozen`. Full gate: `ruff check`; `ruff format --check`; `mypy --strict src`; `pyright`; `pytest tests/unit`; `pytest tests/integration`; `alembic check`. Run `make map` after module docstring changes. Configuration is documented in `docs/CONFIGURATION.md` and `.env.example`; never list environment variables here.
+`make dev`, `down`, `logs`, `shell`, `db-shell`; `make migrate`, `migrate-new NAME=...`, `migrate-down`; `make test`, `test-integration`, `test-all`, `test-cov`, `lint`, `format`, `map`. Run standalone checks with `uv run --frozen`. Full gate: `ruff check`; `ruff format --check`; `mypy --strict src`; `pyright`; `pytest tests/unit`; `pytest tests/integration`; `alembic check`. Run `make map` after module docstring changes. Configuration is documented in `docs/CONFIGURATION.md` and `.env.example`; never list environment variables here. Use `make` or `deploy/compose.sh` for dev/prod Compose operations; do not run bare `docker compose` for those environments.
 
 ## Before changing code, read the area doc
 
