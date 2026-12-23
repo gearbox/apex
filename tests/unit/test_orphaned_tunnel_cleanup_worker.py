@@ -45,7 +45,7 @@ def mock_deployment_repo():  # type: ignore[no-untyped-def]
 def _make_tunnel(
     *,
     tunnel_id: str = "tun-abc",
-    name: str = "gpu-session-01234567",
+    name: str = "staging-gpu-session-01234567",
     created_at: datetime | None = None,
     deleted_at: datetime | None = None,
 ) -> TunnelListEntry:
@@ -102,6 +102,7 @@ def _make_settings(**overrides: Any) -> MagicMock:
     settings.orphaned_instance_cleanup_grace_period_minutes = 5
     settings.orphaned_instance_cleanup_horizon_minutes = 1440
     settings.aisha_cf_tunnel_domain = "gpu-domain.com"
+    settings.environment = "staging"
     for k, v in overrides.items():
         setattr(settings, k, v)
     return settings
@@ -189,6 +190,32 @@ def _make_orphan_session(
 
 
 class TestSweep:
+    @pytest.mark.parametrize("name", ["production-gpu-session-01234567", "gpu-session-01234567"])
+    async def test_another_environments_tunnel_is_kept(self, name: str) -> None:
+        """An environment must not delete tunnels its database does not know."""
+        worker, mocks = _make_worker()
+        mocks["cf_client"].list_tunnels.return_value = [_make_tunnel(name=name)]
+        with patch(_REPO_PATH) as repo:
+            repo.return_value = AsyncMock()
+            repo.return_value.list_by_status.return_value = []
+            repo.return_value.list_orphaned_instance_candidates.return_value = []
+            await worker.run_once()
+        mocks["cf_client"].delete_tunnel.assert_not_called()
+        mocks["cf_client"].delete_session_tunnel.assert_not_called()
+
+    async def test_orphan_lookup_uses_the_hostname_the_client_creates(self) -> None:
+        worker, mocks = _make_worker()
+        mocks["cf_client"].list_tunnels.return_value = [_make_tunnel()]
+        mocks["cf_client"].find_dns_record_by_hostname.return_value = "dns-x"
+        with patch(_REPO_PATH) as repo:
+            repo.return_value = AsyncMock()
+            repo.return_value.list_by_status.return_value = []
+            repo.return_value.list_orphaned_instance_candidates.return_value = []
+            await worker.run_once()
+        mocks["cf_client"].find_dns_record_by_hostname.assert_awaited_once_with(
+            "gpu-01234567.gpu-domain.com"
+        )
+
     async def test_tunnel_with_live_session_is_kept(self) -> None:
         """Tunnel claimed by a non-terminal session must NOT be deleted."""
         worker, mocks = _make_worker()
@@ -252,7 +279,7 @@ class TestSweep:
         mocks["cf_client"].delete_session_tunnel.assert_not_called()
 
     async def test_tunnel_without_our_prefix_is_ignored(self) -> None:
-        """Tunnels not named 'gpu-session-*' must be ignored."""
+        """Tunnels not named for this environment must be ignored."""
         worker, mocks = _make_worker()
 
         foreign_tunnel = _make_tunnel(tunnel_id="tun-foreign", name="not-our-tunnel")
@@ -279,7 +306,7 @@ class TestSweep:
         orphan_age = datetime.now(UTC) - timedelta(hours=2)
         soft_deleted_tunnel = _make_tunnel(
             tunnel_id="tun-soft-deleted",
-            name="gpu-session-deadbeef",
+            name="staging-gpu-session-deadbeef",
             created_at=orphan_age,
             deleted_at=datetime.now(UTC) - timedelta(minutes=30),
         )
@@ -302,8 +329,8 @@ class TestSweep:
         """If deleting one orphan fails, the worker must continue to the next."""
         worker, mocks = _make_worker()
 
-        tunnel_a = _make_tunnel(tunnel_id="tun-a", name="gpu-session-aaaaaaaa")
-        tunnel_b = _make_tunnel(tunnel_id="tun-b", name="gpu-session-bbbbbbbb")
+        tunnel_a = _make_tunnel(tunnel_id="tun-a", name="staging-gpu-session-aaaaaaaa")
+        tunnel_b = _make_tunnel(tunnel_id="tun-b", name="staging-gpu-session-bbbbbbbb")
         mocks["cf_client"].list_tunnels.return_value = [tunnel_a, tunnel_b]
         mocks["cf_client"].find_dns_record_by_hostname.return_value = "dns-x"
 
@@ -332,7 +359,8 @@ class TestSweep:
         worker, mocks = _make_worker()
 
         tunnels = [
-            _make_tunnel(tunnel_id=f"tun-{i}", name=f"gpu-session-0000000{i}") for i in range(3)
+            _make_tunnel(tunnel_id=f"tun-{i}", name=f"staging-gpu-session-0000000{i}")
+            for i in range(3)
         ]
         mocks["cf_client"].list_tunnels.return_value = tunnels
         mocks["cf_client"].find_dns_record_by_hostname.return_value = "dns-x"

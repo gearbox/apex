@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from src.api.services.cloudflare.naming import session_hostname, session_tunnel_prefix
 from src.api.services.vastai.exceptions import InstanceNotFoundError, VastAIRateLimitError
 from src.core.enums import TERMINAL_GPU_SESSION_STATUSES, GpuSessionStatus
 from src.db.repositories.gpu_session import GpuSessionRepository
@@ -66,8 +67,6 @@ class OrphanedTunnelCleanupWorker(PeriodicWorker):
     (default 60). Intentionally slow — orphans are not an emergency.
     """
 
-    _TUNNEL_NAME_PREFIX = "gpu-session-"
-
     def __init__(
         self,
         *,
@@ -90,6 +89,7 @@ class OrphanedTunnelCleanupWorker(PeriodicWorker):
         self._cf = cf_client
         self._vastai = vastai_client
         self._settings = settings
+        self._tunnel_name_prefix = session_tunnel_prefix(settings.environment)
 
     async def run_once(self) -> None:
         """One cleanup sweep: orphaned tunnels, orphaned Vast.ai instances, and
@@ -99,18 +99,18 @@ class OrphanedTunnelCleanupWorker(PeriodicWorker):
         await self._sweep_orphaned_deployments()
 
     async def _sweep_tunnels(self) -> None:
-        """Find and delete CF tunnels not claimed by any live session."""
+        """Find and delete this environment's CF tunnels not claimed by a live session."""
         started = time.monotonic()
 
-        # 1. Pull all CF tunnels we own (by name prefix, not deleted).
+        # 1. Pull this environment's CF tunnels (by name prefix, not deleted).
         # Client-side filter on deleted_at is defense-in-depth: list_tunnels
         # already sends is_deleted=false to Cloudflare, but we don't want to
         # re-delete (and log noise for) tunnels that slip through.
-        all_tunnels = await self._cf.list_tunnels(name_prefix=self._TUNNEL_NAME_PREFIX)
+        all_tunnels = await self._cf.list_tunnels(name_prefix=self._tunnel_name_prefix)
         session_tunnels = [
             t
             for t in all_tunnels
-            if t.name.startswith(self._TUNNEL_NAME_PREFIX) and t.deleted_at is None
+            if t.name.startswith(self._tunnel_name_prefix) and t.deleted_at is None
         ]
 
         # 2. Pull all non-terminal sessions' tunnel IDs in one shot.
@@ -161,11 +161,10 @@ class OrphanedTunnelCleanupWorker(PeriodicWorker):
         """Look up DNS record for tunnel and delete both.
 
         If DNS record is not found, deletes the tunnel only and logs a warning.
-        Hostname is reconstructed from the tunnel name:
-        "gpu-session-{short_id}" → "{short_id}.{aisha_cf_tunnel_domain}".
+        The hostname is rebuilt from the short session id in the tunnel name.
         """
-        short_id = tunnel.name[len(self._TUNNEL_NAME_PREFIX) :]
-        hostname = f"{short_id}.{self._settings.aisha_cf_tunnel_domain}"
+        short_id = tunnel.name[len(self._tunnel_name_prefix) :]
+        hostname = session_hostname(short_id, self._settings.aisha_cf_tunnel_domain or "")
 
         dns_record_id = await self._cf.find_dns_record_by_hostname(hostname)
 

@@ -238,6 +238,7 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 - `src/api/services/cloudflare/__init__.py` — Cloudflare Tunnel API client.
 - `src/api/services/cloudflare/client.py` — Async Cloudflare Tunnel API client.
 - `src/api/services/cloudflare/exceptions.py` — Exceptions for Cloudflare API errors.
+- `src/api/services/cloudflare/naming.py` — Names of per-session GPU tunnels shared by the creator and orphan sweep.
 - `src/api/services/cloudflare/schemas.py` — msgspec Structs for Cloudflare API responses.
 
 ## `src/api/services/email/`

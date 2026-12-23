@@ -15,6 +15,7 @@ from .exceptions import (
     TunnelCreationError,
     TunnelDeletionError,
 )
+from .naming import session_hostname, session_tunnel_prefix
 from .schemas import (
     CreateDNSResult,
     CreateTunnelResult,
@@ -49,6 +50,7 @@ class CloudflareTunnelClient:
         account_id: str,
         zone_id: str,
         tunnel_domain: str,
+        environment: str,
     ) -> None:
         self._http = http_client
         # SECURITY: self._headers contains the Bearer API token. Never log headers,
@@ -61,12 +63,13 @@ class CloudflareTunnelClient:
         self._account_id = account_id
         self._zone_id = zone_id
         self._tunnel_domain = tunnel_domain
+        self._session_tunnel_prefix = session_tunnel_prefix(environment)
 
     async def create_tunnel(self, name: str) -> tuple[str, str]:
         """Create a named tunnel.
 
         Args:
-            name: Tunnel name (e.g. "gpu-session-01jf8x3k").
+            name: Tunnel name (e.g. "staging-gpu-session-01jf8x3k").
 
         Returns:
             Tuple of (tunnel_id, tunnel_token).
@@ -461,8 +464,8 @@ class CloudflareTunnelClient:
         Returns:
             Tuple of (tunnel_id, tunnel_token, dns_record_id, hostname).
         """
-        tunnel_name = f"gpu-session-{session_id_short}"
-        hostname = f"gpu-{session_id_short}.{self._tunnel_domain}"
+        tunnel_name = f"{self._session_tunnel_prefix}{session_id_short}"
+        hostname = session_hostname(session_id_short, self._tunnel_domain)
         tunnel_id, tunnel_token = await self.create_tunnel(tunnel_name)
         try:
             await self.configure_tunnel_ingress(tunnel_id, hostname, comfyui_port)
