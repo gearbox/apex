@@ -217,6 +217,9 @@ comfyui-api/
 
 ## Development
 
+Docker-based development requires Docker Compose 2.31.0 or newer because `make secrets-check`
+uses `docker compose config --variables`.
+
 ```bash
 # Install dev dependencies
 uv sync --all-extras

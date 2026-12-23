@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Fail when a key of the encrypted document reaches no container.
+# Needs Compose 2.31.0 or newer: some older releases lack --variables or cut names at a digit.
 #
 #   deploy/check-secrets.sh <dev|prod>
 #

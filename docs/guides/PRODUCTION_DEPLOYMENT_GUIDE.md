@@ -52,7 +52,9 @@ sudo systemctl enable --now docker
 docker compose version
 ```
 
-Use Docker Compose 2.24.4 or newer because the production overlays use Compose's `!reset` tag.
+Use Docker Compose 2.31.0 or newer. The production overlay uses the `!reset` tag, and
+`deploy/check-secrets.sh` uses `config --variables`, which some releases before 2.31.0 lack or get
+wrong for names that contain a digit.
 
 ## 2. Install SOPS and age
 
