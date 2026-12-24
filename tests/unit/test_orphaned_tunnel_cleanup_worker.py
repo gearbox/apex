@@ -7,6 +7,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
+import httpx
 import pytest
 
 from src.api.services.cloudflare.client import CloudflareTunnelClient
@@ -190,6 +191,122 @@ def _make_orphan_session(
 
 
 class TestSweep:
+    async def test_sweep_uses_cloudflare_prefix_and_checks_dns_tunnel_owner(self) -> None:
+        """Exercise the real client against Cloudflare's exact-name/prefix semantics."""
+        created_at = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
+        state: dict[str, list[dict[str, str]]] = {
+            "tunnels": [
+                {
+                    "id": "tun-owned",
+                    "name": "staging-gpu-session-aaaaaaaa",
+                    "status": "healthy",
+                    "created_at": created_at,
+                },
+                {
+                    "id": "tun-shared-orphan",
+                    "name": "staging-gpu-session-bbbbbbbb",
+                    "status": "healthy",
+                    "created_at": created_at,
+                },
+                {
+                    "id": "tun-live",
+                    "name": "staging-gpu-session-bbbbbbbb",
+                    "status": "healthy",
+                    "created_at": created_at,
+                },
+                {
+                    "id": "tun-prod",
+                    "name": "production-gpu-session-cccccccc",
+                    "status": "healthy",
+                    "created_at": created_at,
+                },
+            ],
+            "dns_records": [
+                {
+                    "id": "dns-owned",
+                    "name": "gpu-aaaaaaaa.gpu-domain.com",
+                    "type": "CNAME",
+                    "content": "tun-owned.cfargotunnel.com",
+                },
+                {
+                    "id": "dns-live",
+                    "name": "gpu-bbbbbbbb.gpu-domain.com",
+                    "type": "CNAME",
+                    "content": "tun-live.cfargotunnel.com",
+                },
+                {
+                    "id": "dns-prod",
+                    "name": "gpu-cccccccc.gpu-domain.com",
+                    "type": "CNAME",
+                    "content": "tun-prod.cfargotunnel.com",
+                },
+            ],
+        }
+
+        async def api_handler(request: httpx.Request) -> httpx.Response:
+            path = request.url.path
+            if request.method == "GET" and path.endswith("/cfd_tunnel"):
+                name_filter = request.url.params.get("name")
+                include_prefix = request.url.params.get("include_prefix")
+                if name_filter is not None:
+                    matches = [t for t in state["tunnels"] if t["name"] == name_filter]
+                elif include_prefix is not None:
+                    matches = [t for t in state["tunnels"] if t["name"].startswith(include_prefix)]
+                else:
+                    matches = state["tunnels"]
+                return httpx.Response(
+                    200,
+                    json={"success": True, "errors": [], "messages": [], "result": matches},
+                )
+
+            if request.method == "GET" and path.endswith("/dns_records"):
+                hostname = request.url.params.get("name")
+                matches = [r for r in state["dns_records"] if r["name"] == hostname]
+                return httpx.Response(
+                    200,
+                    json={"success": True, "errors": [], "messages": [], "result": matches},
+                )
+
+            if request.method == "DELETE" and "/dns_records/" in path:
+                record_id = path.rsplit("/", maxsplit=1)[-1]
+                state["dns_records"] = [r for r in state["dns_records"] if r["id"] != record_id]
+                return httpx.Response(
+                    200,
+                    json={"success": True, "errors": [], "messages": [], "result": {}},
+                )
+
+            if request.method == "DELETE" and "/cfd_tunnel/" in path:
+                tunnel_id = path.rsplit("/", maxsplit=1)[-1]
+                state["tunnels"] = [t for t in state["tunnels"] if t["id"] != tunnel_id]
+                return httpx.Response(
+                    200,
+                    json={"success": True, "errors": [], "messages": [], "result": {}},
+                )
+
+            raise AssertionError(f"Unexpected Cloudflare request: {request.method} {path}")
+
+        transport = httpx.MockTransport(api_handler)
+        async with httpx.AsyncClient(transport=transport) as http_client:
+            cf_client = CloudflareTunnelClient(
+                http_client=http_client,
+                api_token="test-token",
+                account_id="acc-123",
+                zone_id="zone-456",
+                tunnel_domain="gpu-domain.com",
+                environment="staging",
+            )
+            worker, _ = _make_worker(cf_client=cf_client)
+
+            with patch(_REPO_PATH) as MockRepo:
+                mock_repo = AsyncMock()
+                MockRepo.return_value = mock_repo
+                mock_repo.list_by_status.return_value = [_make_gpu_session(cf_tunnel_id="tun-live")]
+                mock_repo.list_orphaned_instance_candidates.return_value = []
+                await worker.run_once()
+
+        assert {tunnel["id"] for tunnel in state["tunnels"]} == {"tun-live", "tun-prod"}
+        assert {record["id"] for record in state["dns_records"]} == {"dns-live", "dns-prod"}
+
     @pytest.mark.parametrize("name", ["production-gpu-session-01234567", "gpu-session-01234567"])
     async def test_another_environments_tunnel_is_kept(self, name: str) -> None:
         """An environment must not delete tunnels its database does not know."""
@@ -206,14 +323,14 @@ class TestSweep:
     async def test_orphan_lookup_uses_the_hostname_the_client_creates(self) -> None:
         worker, mocks = _make_worker()
         mocks["cf_client"].list_tunnels.return_value = [_make_tunnel()]
-        mocks["cf_client"].find_dns_record_by_hostname.return_value = "dns-x"
+        mocks["cf_client"].find_tunnel_dns_record.return_value = "dns-x"
         with patch(_REPO_PATH) as repo:
             repo.return_value = AsyncMock()
             repo.return_value.list_by_status.return_value = []
             repo.return_value.list_orphaned_instance_candidates.return_value = []
             await worker.run_once()
-        mocks["cf_client"].find_dns_record_by_hostname.assert_awaited_once_with(
-            "gpu-01234567.gpu-domain.com"
+        mocks["cf_client"].find_tunnel_dns_record.assert_awaited_once_with(
+            "gpu-01234567.gpu-domain.com", "tun-abc"
         )
 
     async def test_tunnel_with_live_session_is_kept(self) -> None:
@@ -243,7 +360,7 @@ class TestSweep:
         tunnel = _make_tunnel(tunnel_id="tun-term")
         # Only non-terminal sessions are fetched — terminal sessions aren't in live list
         mocks["cf_client"].list_tunnels.return_value = [tunnel]
-        mocks["cf_client"].find_dns_record_by_hostname.return_value = "dns-term"
+        mocks["cf_client"].find_tunnel_dns_record.return_value = "dns-term"
 
         with patch(_REPO_PATH) as MockRepo:
             mock_repo = AsyncMock()
@@ -323,7 +440,7 @@ class TestSweep:
         # Despite being orphaned + past the grace period, the soft-deleted
         # tunnel must not be touched.
         mocks["cf_client"].delete_tunnel.assert_not_called()
-        mocks["cf_client"].find_dns_record_by_hostname.assert_not_called()
+        mocks["cf_client"].find_tunnel_dns_record.assert_not_called()
 
     async def test_delete_failure_continues_to_next_candidate(self) -> None:
         """If deleting one orphan fails, the worker must continue to the next."""
@@ -332,7 +449,7 @@ class TestSweep:
         tunnel_a = _make_tunnel(tunnel_id="tun-a", name="staging-gpu-session-aaaaaaaa")
         tunnel_b = _make_tunnel(tunnel_id="tun-b", name="staging-gpu-session-bbbbbbbb")
         mocks["cf_client"].list_tunnels.return_value = [tunnel_a, tunnel_b]
-        mocks["cf_client"].find_dns_record_by_hostname.return_value = "dns-x"
+        mocks["cf_client"].find_tunnel_dns_record.return_value = "dns-x"
 
         call_count = 0
 
@@ -363,7 +480,7 @@ class TestSweep:
             for i in range(3)
         ]
         mocks["cf_client"].list_tunnels.return_value = tunnels
-        mocks["cf_client"].find_dns_record_by_hostname.return_value = "dns-x"
+        mocks["cf_client"].find_tunnel_dns_record.return_value = "dns-x"
 
         with patch(_REPO_PATH) as MockRepo:
             mock_repo = AsyncMock()
@@ -395,7 +512,7 @@ class TestSweep:
 
         tunnel = _make_tunnel(tunnel_id="tun-nodns")
         mocks["cf_client"].list_tunnels.return_value = [tunnel]
-        mocks["cf_client"].find_dns_record_by_hostname.return_value = None
+        mocks["cf_client"].find_tunnel_dns_record.return_value = None
 
         with patch(_REPO_PATH) as MockRepo:
             mock_repo = AsyncMock()

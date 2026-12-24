@@ -72,6 +72,7 @@ class DNSListRecordData(msgspec.Struct, kw_only=True, forbid_unknown_fields=Fals
     id: str
     name: str
     type: str
+    content: str
 
 
 class DNSRecordListResult(CFApiResult):

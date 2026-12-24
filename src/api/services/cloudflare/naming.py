@@ -16,3 +16,8 @@ def session_tunnel_prefix(environment: str) -> str:
 def session_hostname(session_id_short: str, tunnel_domain: str) -> str:
     """Return the public hostname used for a session's tunnel DNS record."""
     return f"gpu-{session_id_short}.{tunnel_domain}"
+
+
+def tunnel_dns_target(tunnel_id: str) -> str:
+    """Return the CNAME content that routes a hostname to a tunnel."""
+    return f"{tunnel_id}.cfargotunnel.com"

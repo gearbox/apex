@@ -363,7 +363,7 @@ A periodic cleanup task (runs hourly) reconciles this environment's CF tunnels a
 
 1. List tunnels with this environment's `{environment}-gpu-session-*` name prefix via CF API
 2. For each tunnel, check if a corresponding `gpu_sessions` row exists with status in (`pending`, `provisioning`, `active`, `stale`, `stopping`, `paused`, `resuming`)
-3. If no matching active session → delete tunnel + DNS record
+3. If no matching active session → delete the DNS record only if it points to that tunnel, then delete the tunnel
 
 This handles edge cases where Apex crashes after creating a tunnel but before recording it in the DB, or where session cleanup fails.
 

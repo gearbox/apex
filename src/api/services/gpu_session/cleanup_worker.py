@@ -160,13 +160,13 @@ class OrphanedTunnelCleanupWorker(PeriodicWorker):
     async def _delete_orphan(self, tunnel: TunnelListEntry) -> None:
         """Look up DNS record for tunnel and delete both.
 
-        If DNS record is not found, deletes the tunnel only and logs a warning.
+        If no DNS record points to this tunnel, deletes the tunnel only and logs a warning.
         The hostname is rebuilt from the short session id in the tunnel name.
         """
         short_id = tunnel.name[len(self._tunnel_name_prefix) :]
         hostname = session_hostname(short_id, self._settings.aisha_cf_tunnel_domain or "")
 
-        dns_record_id = await self._cf.find_dns_record_by_hostname(hostname)
+        dns_record_id = await self._cf.find_tunnel_dns_record(hostname, tunnel.id)
 
         if dns_record_id is not None:
             await self._cf.delete_session_tunnel(tunnel.id, dns_record_id)

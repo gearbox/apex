@@ -70,8 +70,8 @@ _LIST_OK = {
     "errors": [],
     "messages": [],
     "result": [
-        {"id": "tunnel-abc", "name": "gpu-session-01jf8x3k", "status": "healthy"},
-        {"id": "tunnel-def", "name": "gpu-session-02xx", "status": "inactive"},
+        {"id": "tunnel-abc", "name": "staging-gpu-session-01jf8x3k", "status": "healthy"},
+        {"id": "tunnel-def", "name": "staging-gpu-session-02xx", "status": "inactive"},
     ],
 }
 
@@ -297,14 +297,16 @@ class TestListTunnels:
         mock_http.get = AsyncMock(return_value=_mock_response(200, _LIST_OK))
         client = _make_client(mock_http)
 
-        entries = await client.list_tunnels(name_prefix="gpu-session-")
+        entries = await client.list_tunnels(name_prefix="staging-gpu-session-")
 
         assert len(entries) == 2
         assert entries[0].id == "tunnel-abc"
-        assert entries[1].name == "gpu-session-02xx"
+        assert entries[1].name == "staging-gpu-session-02xx"
 
         call_kwargs = mock_http.get.call_args[1]
-        assert call_kwargs["params"]["name"] == "gpu-session-"
+        assert call_kwargs["params"]["include_prefix"] == "staging-gpu-session-"
+        assert "name" not in call_kwargs["params"]
+        assert call_kwargs["params"]["per_page"] == "1000"
         assert call_kwargs["params"]["is_deleted"] == "false"
 
     async def test_list_tunnels_without_prefix(self) -> None:
@@ -514,3 +516,41 @@ class TestDeleteSessionTunnel:
         # Should not raise even if both resources are already gone
         await client.delete_session_tunnel("tunnel-abc", "dns-def")
         assert mock_http.delete.call_count == 2
+
+
+# ---------------------------------------------------------------------------
+# find_tunnel_dns_record
+# ---------------------------------------------------------------------------
+
+
+class TestFindTunnelDnsRecord:
+    @pytest.mark.parametrize(
+        ("owners", "expected"),
+        [
+            (["tunnel-abc"], "dns-0"),
+            (["other"], None),
+            (["other", "tunnel-abc"], "dns-1"),
+            ([], None),
+        ],
+    )
+    async def test_returns_only_a_record_that_points_to_the_tunnel(
+        self, owners: list[str], expected: str | None
+    ) -> None:
+        hostname = "gpu-01jf8x3k.gpu-domain.com"
+        records = [
+            {
+                "id": f"dns-{index}",
+                "name": hostname,
+                "type": "CNAME",
+                "content": f"{owner}.cfargotunnel.com",
+            }
+            for index, owner in enumerate(owners)
+        ]
+        mock_http = AsyncMock(spec=httpx.AsyncClient)
+        mock_http.get = AsyncMock(
+            return_value=_mock_response(200, {"success": True, "errors": [], "result": records})
+        )
+
+        found = await _make_client(mock_http).find_tunnel_dns_record(hostname, "tunnel-abc")
+
+        assert found == expected
