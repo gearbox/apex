@@ -15,6 +15,7 @@ from .exceptions import (
     TunnelCreationError,
     TunnelDeletionError,
 )
+from .naming import session_hostname, session_tunnel_prefix, tunnel_dns_target
 from .schemas import (
     CreateDNSResult,
     CreateTunnelResult,
@@ -41,6 +42,7 @@ class CloudflareTunnelClient:
     """
 
     _CF_API_BASE = "https://api.cloudflare.com/client/v4"
+    _MAX_PER_PAGE = "1000"
 
     def __init__(
         self,
@@ -49,6 +51,7 @@ class CloudflareTunnelClient:
         account_id: str,
         zone_id: str,
         tunnel_domain: str,
+        environment: str,
     ) -> None:
         self._http = http_client
         # SECURITY: self._headers contains the Bearer API token. Never log headers,
@@ -61,12 +64,13 @@ class CloudflareTunnelClient:
         self._account_id = account_id
         self._zone_id = zone_id
         self._tunnel_domain = tunnel_domain
+        self._session_tunnel_prefix = session_tunnel_prefix(environment)
 
     async def create_tunnel(self, name: str) -> tuple[str, str]:
         """Create a named tunnel.
 
         Args:
-            name: Tunnel name (e.g. "gpu-session-01jf8x3k").
+            name: Tunnel name (e.g. "staging-gpu-session-01jf8x3k").
 
         Returns:
             Tuple of (tunnel_id, tunnel_token).
@@ -180,7 +184,7 @@ class CloudflareTunnelClient:
             {
                 "type": "CNAME",
                 "name": hostname,
-                "content": f"{tunnel_id}.cfargotunnel.com",
+                "content": tunnel_dns_target(tunnel_id),
                 "proxied": True,
             }
         )
@@ -291,7 +295,8 @@ class CloudflareTunnelClient:
     async def list_tunnels(self, name_prefix: str | None = None) -> list[TunnelListEntry]:
         """List tunnels, optionally filtered by name prefix.
 
-        Used by orphan cleanup worker.
+        Used by orphan cleanup worker. Returns one page of the largest size Cloudflare allows;
+        the hourly sweep reaches anything beyond it on a later run.
 
         Args:
             name_prefix: Optional prefix to filter tunnel names.
@@ -303,9 +308,10 @@ class CloudflareTunnelClient:
             CloudflareError: If the list request fails.
         """
         url = f"{self._CF_API_BASE}/accounts/{self._account_id}/cfd_tunnel"
-        params: dict[str, str] = {"is_deleted": "false"}
+        params: dict[str, str] = {"is_deleted": "false", "per_page": self._MAX_PER_PAGE}
         if name_prefix is not None:
-            params["name"] = name_prefix
+            # Not `name`: that one matches a single tunnel by its whole name.
+            params["include_prefix"] = name_prefix
 
         resp = await self._http.get(url, headers=self._headers, params=params)
 
@@ -389,17 +395,18 @@ class CloudflareTunnelClient:
         logger.info("cloudflare.tunnel.get_token_success", tunnel_id=tunnel_id)
         return result.result
 
-    async def find_dns_record_by_hostname(self, hostname: str) -> str | None:
-        """Find a DNS record ID by its hostname.
+    async def find_tunnel_dns_record(self, hostname: str, tunnel_id: str) -> str | None:
+        """Find the ID of the DNS record that routes a hostname to one tunnel.
 
         Used by the orphaned tunnel cleanup worker to look up the DNS record ID
         before calling delete_session_tunnel.
 
         Args:
             hostname: Full hostname to search for (e.g. "gpu-01jf8x3k.your-gpu-domain.com").
+            tunnel_id: The tunnel the record must point to.
 
         Returns:
-            DNS record ID if found, None otherwise.
+            DNS record ID, or None if there is no record or it points to another tunnel.
 
         Raises:
             CloudflareError: If the DNS list request fails.
@@ -434,10 +441,11 @@ class CloudflareTunnelClient:
                 status_code=resp.status_code,
             )
 
-        if not result.result:
+        target = tunnel_dns_target(tunnel_id)
+        record_id = next((record.id for record in result.result if record.content == target), None)
+        if record_id is None:
             return None
 
-        record_id = result.result[0].id
         logger.info(
             "cloudflare.dns.found_by_hostname",
             hostname=hostname,
@@ -461,8 +469,8 @@ class CloudflareTunnelClient:
         Returns:
             Tuple of (tunnel_id, tunnel_token, dns_record_id, hostname).
         """
-        tunnel_name = f"gpu-session-{session_id_short}"
-        hostname = f"gpu-{session_id_short}.{self._tunnel_domain}"
+        tunnel_name = f"{self._session_tunnel_prefix}{session_id_short}"
+        hostname = session_hostname(session_id_short, self._tunnel_domain)
         tunnel_id, tunnel_token = await self.create_tunnel(tunnel_name)
         try:
             await self.configure_tunnel_ingress(tunnel_id, hostname, comfyui_port)

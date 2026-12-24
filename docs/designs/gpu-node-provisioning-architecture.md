@@ -316,7 +316,7 @@ src/api/services/
 
 | Method | CF API Endpoint | Purpose |
 |--------|----------------|---------|
-| `create_tunnel()` | `POST /accounts/{id}/cfd_tunnel` | Create named tunnel, get token |
+| `create_tunnel()` | `POST /accounts/{id}/cfd_tunnel` | Create an environment-scoped tunnel named `{environment}-gpu-session-{session_id}`, get token |
 | `configure_tunnel()` | `PUT /accounts/{id}/cfd_tunnel/{tunnel_id}/configurations` | Set ingress rules (port 8188 → localhost) |
 | `create_dns_record()` | `POST /zones/{id}/dns_records` | CNAME `gpu-{session_id}.gpu-domain.com` → `{tunnel_id}.cfargotunnel.com` |
 | `delete_tunnel()` | `DELETE /accounts/{id}/cfd_tunnel/{tunnel_id}` | Cleanup on session stop (not pause) |
@@ -359,11 +359,11 @@ Example: `gpu-01jf8x3k.gpu-domain.com` where `01jf8x3k` is the first 8 chars of 
 
 ### 5.5 Orphaned Tunnel Cleanup
 
-A periodic cleanup task (runs hourly) reconciles CF tunnels against active sessions:
+A periodic cleanup task (runs hourly) reconciles this environment's CF tunnels against active sessions. Tunnel names start with `{environment}-gpu-session-`, so environments sharing one Cloudflare account do not sweep each other's tunnels:
 
-1. List all tunnels with name prefix `gpu-session-*` via CF API
+1. List tunnels with this environment's `{environment}-gpu-session-*` name prefix via CF API
 2. For each tunnel, check if a corresponding `gpu_sessions` row exists with status in (`pending`, `provisioning`, `active`, `stale`, `stopping`, `paused`, `resuming`)
-3. If no matching active session → delete tunnel + DNS record
+3. If no matching active session → delete the DNS record only if it points to that tunnel, then delete the tunnel
 
 This handles edge cases where Apex crashes after creating a tunnel but before recording it in the DB, or where session cleanup fails.
 

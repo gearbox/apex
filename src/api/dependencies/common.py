@@ -1996,6 +1996,7 @@ async def init_services(settings: Settings) -> JWTService:
             account_id=settings.aisha_cf_account_id,
             zone_id=settings.aisha_cf_zone_id,
             tunnel_domain=settings.aisha_cf_tunnel_domain,
+            environment=settings.environment,
         )
         _services.bundle_index = BundleIndexService(
             repo_url=settings.ai_bundles_repo_url,
