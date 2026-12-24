@@ -684,7 +684,7 @@ callback need `Authorization: Bearer <access_token>`; mutations are legal-enforc
 | Method | Path | Notes |
 |---|---|---|
 | POST | `/v1/integrations/suno/authorize` | `{return_to?, generate?}` → 200 `{authorization_url}`, sets `apex_oauth_tx` (HttpOnly, `SameSite=Lax`, `Path=/v1/integrations/suno`, host-only). Send with `credentials: 'include'` to the callback's host, then navigate to the URL. 400 `invalid_return_to`, 503 `suno_unavailable`; `generate: true` also asks to allow spending (404 while generation is off) |
-| GET | `/v1/integrations/suno/callback` | Suno's redirect target, bound by `state` + cookie. Always 302 → `{app_url}{return_to or /app/studio/integrations}#suno=connected` (plus `&suno_generate=denied` when spending was asked for and declined) or `#suno_error=<code>` |
+| GET | `/v1/integrations/suno/callback` | Suno's redirect target, bound by `state` + cookie. Always 302 → `{app_url}{return_to or /integrations}#suno=connected` (plus `&suno_generate=denied` when spending was asked for and declined) or `#suno_error=<code>` |
 | GET | `/v1/integrations/suno` | `{connected, status, scopes, connected_at, can_generate}`; never a token. `no-store` |
 | DELETE | `/v1/integrations/suno` | 204: delete the stored tokens, revoke at Suno (best effort). Idempotent |
 | GET | `/v1/integrations/suno/songs?cursor&limit` | A page of the user's Suno library (`limit` 1–50, default 20), passed through, never stored. 400 `invalid_cursor`. `no-store` |
@@ -3365,10 +3365,10 @@ The backend maps a subset of the same real-time events used by SSE (§15) into p
 
 | SSE event | Pushed when | Notes |
 |-----------|-------------|-------|
-| `job.status_changed` | Only terminal states: `completed`, `failed` | `tag: "job-{job_id}"`, `url: "/app/library/groups/{job_id}"` |
-| `gpu_session.credit_warning` | Every level (`warning`, `critical`) | `tag: "gpu-credit-{session_id}"` — repeated warnings coalesce instead of stacking |
-| `system.notification` | Always — broadcast to **every** subscription | `tag: "system-notification"` |
-| `balance.updated` | Only `delta > 0` **and** `transaction_type` is `credit` or `admin_adjustment` | Per-generation debits and refunds never push (avoids spam) |
+| `job.status_changed` | Only terminal states: `completed`, `failed` | `tag: "job-{job_id}"`, `url: "/jobs/{job_id}"` |
+| `gpu_session.credit_warning` | Every level (`warning`, `critical`) | `tag: "gpu-credit-{session_id}"`, `url: "/sessions"` — repeated warnings coalesce instead of stacking |
+| `system.notification` | Always — broadcast to **every** subscription | `tag: "system-notification"`, `url: "/"` |
+| `balance.updated` | Only `delta > 0` **and** `transaction_type` is `credit` or `admin_adjustment` | `url: "/billing"`; per-generation debits and refunds never push (avoids spam) |
 | `job.progress`, `gpu_session.status_changed` | Never | Ignored entirely |
 
 ### Delivery Guarantees
