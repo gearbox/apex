@@ -340,6 +340,7 @@ async def test_an_unknown_state_is_refused(
         response = await _return(client, **query)
 
     assert _fragment(response) == {"suno_error": "invalid_state"}
+    assert response.headers["location"] == f"{_APP_URL}/integrations#suno_error=invalid_state"
     assert harness.oauth.exchanges == []
     assert await harness.row(user) is None
 

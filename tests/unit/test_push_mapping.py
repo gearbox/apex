@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import msgspec
 import pytest
@@ -58,7 +58,74 @@ class TestJobStatusChanged:
         assert notification is not None
         assert notification.category == "job"
         assert notification.tag == f"job-{job_id}"
-        assert notification.url == f"/app/library/groups/{job_id}"
+        assert notification.url == f"/jobs/{job_id}"
+
+    @pytest.mark.parametrize(
+        ("event_type", "payload", "expected_url"),
+        [
+            (
+                EventType.JOB_STATUS_CHANGED,
+                JobStatusPayload(
+                    job_id=UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
+                    status="completed",
+                    previous_status="running",
+                    generation_type="t2v",
+                    provider="grok",
+                ),
+                "/jobs/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            ),
+            (
+                EventType.JOB_STATUS_CHANGED,
+                JobStatusPayload(
+                    job_id=UUID("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"),
+                    status="failed",
+                    previous_status="running",
+                    generation_type="t2v",
+                    provider="grok",
+                ),
+                "/jobs/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            ),
+            (
+                EventType.GPU_SESSION_CREDIT_WARNING,
+                GpuSessionCreditWarningPayload(
+                    session_id=UUID("cccccccc-cccc-4ccc-8ccc-cccccccccccc"),
+                    level=NotificationLevel.WARNING,
+                    minutes_remaining=15,
+                    terminate_at=None,
+                    balance=1000,
+                ),
+                "/sessions",
+            ),
+            (
+                EventType.BALANCE_UPDATED,
+                BalanceUpdatedPayload(
+                    account_id=UUID("dddddddd-dddd-4ddd-8ddd-dddddddddddd"),
+                    balance=1500,
+                    delta=500,
+                    transaction_type="credit",
+                ),
+                "/billing",
+            ),
+            (
+                EventType.SYSTEM_NOTIFICATION,
+                SystemNotificationPayload(
+                    level=NotificationLevel.INFO,
+                    title="Scheduled maintenance",
+                    message="The service will be down for 10 minutes.",
+                ),
+                "/",
+            ),
+        ],
+        ids=["job-completed", "job-failed", "gpu-credit", "balance", "system"],
+    )
+    def test_notification_urls_match_frontend_routes(
+        self, event_type: EventType, payload: object, expected_url: str
+    ) -> None:
+        notification = map_event_to_notification(_envelope(event_type, payload))
+
+        assert notification is not None
+        assert notification.url == expected_url
+        assert not notification.url.startswith("/app/")
 
     @pytest.mark.parametrize("status", ["pending", "queued", "running", "cancelled", "moderated"])
     def test_non_terminal_status_is_ignored(self, status: str) -> None:
