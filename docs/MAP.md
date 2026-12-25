@@ -498,8 +498,10 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 - `src/audio_analysis/__init__.py` — Musical analysis of decoded audio: beats, bar positions, tempo, meter and key.
 - `src/audio_analysis/analyzer.py` — Compose a beat tracker and a key estimator into one musical analysis.
 - `src/audio_analysis/assembly.py` — Turn a tracker's raw beats into the stored `AudioAnalysis` (pure).
+- `src/audio_analysis/beat_this_tracker.py` — Beat This! adapter for the pure audio-analysis context.
 - `src/audio_analysis/key.py` — Key estimation from a pitch-class profile (pure numpy).
 - `src/audio_analysis/ports.py` — What the pipeline needs from a beat tracker and a key estimator.
+- `src/audio_analysis/smoke.py` — Exercise the real Beat This! model against a deterministic 120 BPM click track.
 - `src/audio_analysis/types.py` — Value types of the analysis pipeline.
 
 ## `src/cli/`

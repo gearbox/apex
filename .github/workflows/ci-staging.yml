@@ -253,13 +253,110 @@ jobs:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 
   # ---------------------------------------------------------------------------
-  # Job 5: Build & Push Docker Image
+  # Job 5: Build and exercise the isolated Beat This! analyzer
+  # ---------------------------------------------------------------------------
+  analyzer:
+    name: Analyzer Image
+    runs-on: ubuntu-latest
+    needs: [unit-tests, integration-tests]
+    permissions:
+      contents: read
+      packages: write
+
+    if: always() && !cancelled() && needs.unit-tests.result == 'success' && needs.integration-tests.result == 'success'
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069   # v4.4.1
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550   # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build analyzer image for pull requests from forks
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc   # v7.4.0
+        with:
+          context: .
+          file: Dockerfile
+          target: analyzer
+          load: true
+          tags: apex-api:ci-analyzer
+          build-args: |
+            BUILD_SHA=${{ github.sha }}
+
+      - name: Build analyzer image with registry cache
+        if: github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc   # v7.4.0
+        with:
+          context: .
+          file: Dockerfile
+          target: analyzer
+          load: true
+          tags: apex-api:ci-analyzer
+          cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache-analyzer
+          cache-to: ${{ github.ref == 'refs/heads/master' && format('type=registry,ref={0}/{1}:buildcache-analyzer,mode=max', env.REGISTRY, env.IMAGE_NAME) || '' }}
+          build-args: |
+            BUILD_SHA=${{ github.sha }}
+
+      - name: Smoke test final0 checkpoint
+        run: docker run --rm apex-api:ci-analyzer python -m src.audio_analysis.smoke --checkpoint final0
+
+      - name: Smoke test small0 checkpoint
+        run: docker run --rm apex-api:ci-analyzer python -m src.audio_analysis.smoke --checkpoint small0
+
+      - name: Verify the analyzer process module stays importable
+        run: docker run --rm apex-api:ci-analyzer python -c "import src.workers.audio_analysis"
+
+      - name: Extract analyzer image metadata
+        if: |
+          github.event_name == 'push' && github.ref == 'refs/heads/master' ||
+          github.event_name == 'workflow_dispatch' && github.event.inputs.deploy == 'true'
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302   # v6.2.0
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=staging,enable={{is_default_branch}}
+            type=raw,value=staging,enable=${{ github.ref == 'refs/heads/master' }}
+            type=sha,prefix=sha-,format=short
+            type=ref,event=branch
+          flavor: |
+            suffix=-analyzer
+            latest=false
+
+      - name: Push analyzer image
+        if: |
+          github.event_name == 'push' && github.ref == 'refs/heads/master' ||
+          github.event_name == 'workflow_dispatch' && github.event.inputs.deploy == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc   # v7.4.0
+        with:
+          context: .
+          file: Dockerfile
+          target: analyzer
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache-analyzer
+          cache-to: ${{ github.ref == 'refs/heads/master' && format('type=registry,ref={0}/{1}:buildcache-analyzer,mode=max', env.REGISTRY, env.IMAGE_NAME) || '' }}
+          build-args: |
+            BUILD_SHA=${{ github.sha }}
+
+  # ---------------------------------------------------------------------------
+  # Job 6: Build & Push Docker Image
   # Only runs on `master` branch (not PRs), after tests pass
   # ---------------------------------------------------------------------------
   build-and-push:
     name: Build & Push Image
     runs-on: ubuntu-latest
-    needs: [unit-tests, integration-tests]
+    needs: [unit-tests, integration-tests, analyzer]
 
     # Only push image on actual commits to master (not PRs)
     if: |
@@ -320,6 +417,14 @@ jobs:
           build-args: |
             BUILD_SHA=${{ github.sha }}
             BUILD_DATE=${{ github.event.repository.updated_at }}
+
+      - name: Verify the API image does not contain PyTorch
+        run: |
+          image="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}"
+          if docker run --rm --entrypoint python "$image" -c 'import torch'; then
+            echo "The API image unexpectedly imports torch"
+            exit 1
+          fi
 
   # ---------------------------------------------------------------------------
   # Job 6: Deploy to Staging (Portainer webhook)

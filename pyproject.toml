@@ -51,6 +51,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+analysis = [
+    "beat-this==1.1.0",
+    "torch>=2.6",
+    "torchaudio>=2.6",
+]
 dev = [
     "pytest>=9.0.3",
     "pytest-asyncio>=1.4.0",
@@ -64,6 +69,15 @@ dev = [
     "hypothesis>=6",
     "mcp>=2.3.0",
 ]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+torchaudio = { index = "pytorch-cpu" }
 
 [project.scripts]
 apex = "src.main:main"
@@ -178,6 +192,11 @@ module = [
     "pywebpush.*",
 ]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["torch.*", "beat_this.*"]
+ignore_missing_imports = true
+follow_imports = "skip"
 
 [[tool.mypy.overrides]]
 module = ["src.cli.*"]

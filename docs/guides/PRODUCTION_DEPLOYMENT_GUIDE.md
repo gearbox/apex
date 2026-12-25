@@ -173,11 +173,44 @@ sudo env SOPS_AGE_KEY_FILE=/etc/apex/age/prod.txt API_IMAGE=unused \
   /opt/apex/deploy/compose.sh prod logs -f api
 ```
 
-The script checks configuration and secret forwarding, pulls the pinned image, runs preflight,
-starts the database services, runs migrations, starts the stack and checks the reported build
-SHA. Deploying the previous SHA in `releases.log` is the rollback procedure. A rollback does not
-downgrade the schema; if a migration is incompatible with the previous image, fix forward with a
-new release. `API_IMAGE=unused` is only for read-only Compose commands such as `logs` and `ps`.
+The script checks configuration and secret forwarding, pulls the pinned images, runs preflight,
+checks the analyzer when its profile is active, starts the database services, runs migrations,
+starts the stack and checks the reported build SHA. Deploying the previous SHA in `releases.log` is
+the rollback procedure. A rollback does not downgrade the schema; if a migration is incompatible
+with the previous image, fix forward with a new release. `API_IMAGE=unused` is only for read-only
+Compose commands such as `logs` and `ps`.
+
+### Studio audio analyzer
+
+The analyzer image uses the API tag with `-analyzer` appended (for example,
+`sha-abc1234-analyzer`); it needs no separate image variable. Keep both switches unset while
+preparing production. Once the staging smoke and resource measurements are accepted, enable the
+service and API routes together in `apex-secrets/environments/prod/config.env`:
+
+```dotenv
+COMPOSE_PROFILES=audio-analyzer
+AUDIO_ANALYSIS_ENABLED=true
+```
+
+`STUDIO_ENABLED=true` and the R2 credentials must already be configured. During deploy, the script
+runs `python -m src.workers.audio_analysis --check` in the analyzer image after API preflight and
+before migrations. The check loads the selected checkpoint and makes no database, Redis or R2
+connections; a failure stops the deploy before migrations.
+
+Follow the analyzer's structured startup and job logs with:
+
+```bash
+sudo env SOPS_AGE_KEY_FILE=/etc/apex/age/prod.txt API_IMAGE=unused \
+  /opt/apex/deploy/compose.sh prod logs -f audio-analyzer
+```
+
+To turn the feature off, remove both `COMPOSE_PROFILES` and `AUDIO_ANALYSIS_ENABLED` from
+`config.env`, redeploy, then remove the stopped profile service:
+
+```bash
+sudo env SOPS_AGE_KEY_FILE=/etc/apex/age/prod.txt API_IMAGE=unused \
+  /opt/apex/deploy/compose.sh prod --profile audio-analyzer rm -sf audio-analyzer
+```
 
 ## 8. Verify reboot and ingress
 
@@ -210,8 +243,6 @@ deployed.
   `config --quiet` or `config --variables` in automation.
 - The migration service has a `tools` profile and runs only from the deploy script. Do not start
   it as part of a general `up`.
-- An upcoming `audio-analyzer` service will need its own `ANALYZER_IMAGE` exported in the deploy
-  script before it is included in the production stack.
 - The secrets repository uses 64-character SHA-256 Git object IDs. Do not assume its commit IDs
   are 40 characters.
 - Do not weaken the legal-document check or run production as `ENVIRONMENT=staging`. Legal

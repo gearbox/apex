@@ -17,6 +17,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 _BASE = _ROOT / "docker-compose.yml"
 _PROD = _ROOT / "docker-compose.prod.yml"
 _STAGING = _ROOT / "docker-compose.staging.yml"
+_PORTAINER = _ROOT / "docker-compose.portainer-staging.yml"
 _VARIABLE = re.compile(r"\$\{([A-Z][A-Z0-9_]*)")
 _REQUIRED = re.compile(r"\$\{([A-Z][A-Z0-9_]*):\?")
 _TUNNEL_TOKEN = "test-only-cloudflare-tunnel-token"
@@ -70,7 +71,7 @@ def _write_env_file(path: Path, values: dict[str, str]) -> None:
     )
 
 
-def _render_prod(tmp_path: Path) -> dict[str, object]:
+def _render_prod(tmp_path: Path, *, analyzer_profile: bool = False) -> dict[str, object]:
     secrets_dir = tmp_path / "apex-secrets"
     prod_dir = secrets_dir / "environments" / "prod"
     prod_dir.mkdir(parents=True)
@@ -85,6 +86,8 @@ def _render_prod(tmp_path: Path) -> dict[str, object]:
     sops.chmod(0o755)
     values = _required_values(_BASE, _PROD)
     env = _clean_environment((_BASE, _PROD), values)
+    if analyzer_profile:
+        env["COMPOSE_PROFILES"] = "audio-analyzer"
     env.update(
         {
             "APEX_SECRETS_DIR": str(secrets_dir),
@@ -104,11 +107,13 @@ def _render_prod(tmp_path: Path) -> dict[str, object]:
     return json.loads(result.stdout)
 
 
-def _render_staging(tmp_path: Path) -> dict[str, object]:
+def _render_staging(tmp_path: Path, *, analyzer_profile: bool = False) -> dict[str, object]:
     values = _required_values(_BASE, _STAGING)
     env_file = tmp_path / "staging.env"
     _write_env_file(env_file, values)
     env = _clean_environment((_BASE, _STAGING), {})
+    if analyzer_profile:
+        env["COMPOSE_PROFILES"] = "audio-analyzer"
     result = subprocess.run(  # noqa: S603 - invokes the local Compose CLI with synthetic values.
         [
             "docker",
@@ -136,6 +141,36 @@ def _render_staging(tmp_path: Path) -> dict[str, object]:
     return json.loads(result.stdout)
 
 
+def _render_portainer(tmp_path: Path) -> dict[str, object]:
+    values = _required_values(_PORTAINER)
+    env_file = tmp_path / "portainer.env"
+    _write_env_file(env_file, values)
+    env = _clean_environment((_PORTAINER,), {})
+    result = subprocess.run(  # noqa: S603 - invokes local Compose with synthetic values.
+        [
+            "docker",
+            "compose",
+            "--project-directory",
+            str(_ROOT),
+            "--env-file",
+            str(env_file),
+            "-f",
+            str(_PORTAINER),
+            "config",
+            "--format",
+            "json",
+        ],
+        cwd=_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
 def test_rendered_prod_has_no_published_ports_or_builds_or_api_volumes(
     tmp_path: Path,
 ) -> None:
@@ -147,6 +182,101 @@ def test_rendered_prod_has_no_published_ports_or_builds_or_api_volumes(
     assert all(not service.get("ports") for service in services.values())
     assert all(not service.get("build") for service in services.values())
     assert not services["api"].get("volumes")
+
+
+def test_prod_analyzer_is_hidden_without_profile_and_safe_when_enabled(tmp_path: Path) -> None:
+    _compose_available()
+    without_profile = _render_prod(tmp_path / "without-profile")
+    with_profile = _render_prod(tmp_path / "with-profile", analyzer_profile=True)
+    hidden_services = without_profile["services"]
+    services = with_profile["services"]
+    assert isinstance(hidden_services, dict)
+    assert isinstance(services, dict)
+
+    assert "audio-analyzer" not in hidden_services
+    assert "audio-analyzer" in services
+    assert all(not service.get("ports") for service in services.values())
+    assert all(not service.get("build") for service in services.values())
+
+    analyzer = services["audio-analyzer"]
+    environment = analyzer["environment"]
+    assert isinstance(environment, dict)
+    assert analyzer["image"] == "ghcr.io/gearbox/apex-api:sha-abcdef0-analyzer"
+    assert "AUDIO_ANALYSIS_ENABLED" not in environment
+    assert not any(
+        name.startswith(
+            (
+                "XAI_",
+                "MODEL_STUDIO_",
+                "STRIPE_",
+                "GOOGLE_",
+                "SUNO_",
+                "NOWPAYMENTS_",
+                "VASTAI_",
+                "AISHA_",
+            )
+        )
+        for name in environment
+    )
+
+
+def test_settings_accepts_rendered_analyzer_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _compose_available()
+    rendered = _render_prod(tmp_path, analyzer_profile=True)
+    services = rendered["services"]
+    assert isinstance(services, dict)
+    environment = services["audio-analyzer"]["environment"]
+    assert isinstance(environment, dict)
+    for name, value in environment.items():
+        monkeypatch.setenv(name, "" if value is None else str(value))
+
+    settings = Settings(_env_file=None)  # pyright: ignore[reportCallIssue]
+
+    assert settings.environment == "production"
+    assert settings.audio_analysis_checkpoint == "final0"
+    assert settings.audio_analysis_torch_threads == 2
+
+
+def test_split_staging_analyzer_image_is_profile_gated_and_uses_the_api_tag(
+    tmp_path: Path,
+) -> None:
+    _compose_available()
+    hidden = _render_staging(tmp_path / "hidden")
+    rendered = _render_staging(tmp_path / "enabled", analyzer_profile=True)
+    hidden_services = hidden["services"]
+    services = rendered["services"]
+    assert isinstance(hidden_services, dict)
+    assert isinstance(services, dict)
+
+    assert "audio-analyzer" not in hidden_services
+    assert "audio-analyzer" in services
+    analyzer = services["audio-analyzer"]
+    environment = analyzer["environment"]
+    assert isinstance(environment, dict)
+    assert analyzer["image"] == "ghcr.io/gearbox/apex-api:sha-abcdef0-analyzer"
+    assert not analyzer.get("build")
+    assert not analyzer.get("ports")
+    assert "AUDIO_ANALYSIS_ENABLED" not in environment
+
+
+def test_portainer_staging_runs_the_derived_analyzer_image_without_a_profile(
+    tmp_path: Path,
+) -> None:
+    _compose_available()
+    rendered = _render_portainer(tmp_path)
+    services = rendered["services"]
+    assert isinstance(services, dict)
+
+    analyzer = services["audio-analyzer"]
+    environment = analyzer["environment"]
+    assert isinstance(environment, dict)
+    assert analyzer["image"] == "ghcr.io/gearbox/apex-api:sha-abcdef0-analyzer"
+    assert "profiles" not in analyzer
+    assert not analyzer.get("build")
+    assert not analyzer.get("ports")
+    assert "AUDIO_ANALYSIS_ENABLED" not in environment
 
 
 def test_rendered_split_staging_has_no_published_ports(tmp_path: Path) -> None:

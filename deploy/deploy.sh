@@ -43,6 +43,11 @@ main() {
   # Settings, legal documents, LLM registry: fail here, while the old release still runs.
   "${compose[@]}" run --rm --no-deps -T api python -m src.cli.preflight || die "preflight failed"
 
+  if "${compose[@]}" config --services | grep -x audio-analyzer >/dev/null; then
+    "${compose[@]}" run --rm --no-deps -T audio-analyzer \
+      python -m src.workers.audio_analysis --check || die "analyzer check failed"
+  fi
+
   log "migrating"
   "${compose[@]}" up -d --wait postgres redis
   "${compose[@]}" run --rm migrations

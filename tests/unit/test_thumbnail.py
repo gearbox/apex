@@ -114,7 +114,12 @@ class TestFfmpegPathAssumption:
         contents = _read_dockerfile(dockerfile_name)
         from_lines = [line for line in contents.splitlines() if line.strip().startswith("FROM")]
         assert from_lines, f"{dockerfile_name} has no FROM line"
-        for line in from_lines:
+        base_lines = [
+            line
+            for line in from_lines
+            if line.split()[1].lower() not in {"scratch", "builder", "runtime-base"}
+        ]
+        for line in base_lines:
             assert re.search(r"-slim\b", line), (
                 f"{dockerfile_name} base image changed away from a Debian '-slim' "
                 f"variant ({line!r}). FFMPEG_PATH={FFMPEG_PATH!r} assumes apt-installed "
