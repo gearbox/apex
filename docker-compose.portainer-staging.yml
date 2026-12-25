@@ -36,9 +36,9 @@
 #                           SUNO_DOWNLOAD_HOST_SUFFIXES must then cover
 #                           suno-data-uploads.s3.amazonaws.com
 #
-# Optional, audio analysis (off by default; see docs/CONFIGURATION.md "Audio analysis"):
-#   AUDIO_ANALYSIS_ENABLED  true serves the "Analyze beats" job routes (also needs STUDIO_ENABLED);
-#                           nothing runs the queue until an analyzer service is added
+# Audio analysis (see docs/CONFIGURATION.md "Audio analysis"):
+#   AUDIO_ANALYSIS_ENABLED  true serves the "Analyze beats" job routes (also needs STUDIO_ENABLED)
+#   AUDIO_ANALYSIS_CHECKPOINT  final0 (default) or small0
 #
 # Optional, MCP connector (off by default; see docs/CONFIGURATION.md "MCP server"):
 #   MCP_ENABLED             true to switch on; needs API_PUBLIC_URL_VEX and API_PUBLIC_URL_SYNTHARA
@@ -292,8 +292,7 @@ services:
       SUNO_GENERATION_SUBMIT_DEADLINE_SECONDS: ${SUNO_GENERATION_SUBMIT_DEADLINE_SECONDS:-600}
       SUNO_GENERATION_DEADLINE_SECONDS: ${SUNO_GENERATION_DEADLINE_SECONDS:-900}
       # --- Audio analysis ("Analyze beats"; docs/CONFIGURATION.md) ---
-      # Off by default: the job routes answer 404 and nothing serves the queue until an analyzer
-      # service exists.
+      # Off by default; audio-analyzer runs independently and waits for queued work.
       AUDIO_ANALYSIS_ENABLED: ${AUDIO_ANALYSIS_ENABLED:-false}
       # MCP server and its OAuth server (docs/contracts/mcp-connect-contract.md). Off by
       # default; when on, needs API_PUBLIC_URL_VEX, API_PUBLIC_URL_SYNTHARA and REDIS_URL.
@@ -415,6 +414,45 @@ services:
       timeout: 5s
       retries: 3
       start_period: 15s
+
+  # ===========================================================================
+  # Studio Audio Analyzer (always on in this single-file staging stack)
+  # ===========================================================================
+  audio-analyzer:
+    image: ${API_IMAGE:?API_IMAGE is required}-analyzer
+    container_name: apex-audio-analyzer-staging
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: "postgresql+asyncpg://${POSTGRES_USER:-apex_staging}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-apex_staging}"
+      DB_POOL_SIZE: "2"
+      DB_MAX_OVERFLOW: "2"
+      REDIS_URL: "redis://:${REDIS_PASSWORD}@redis:6379/0"
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?JWT_SECRET_KEY is required}
+      STUDIO_ENABLED: ${STUDIO_ENABLED:-false}
+      R2_ACCOUNT_ID: ${R2_ACCOUNT_ID:?R2_ACCOUNT_ID is required}
+      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:?R2_ACCESS_KEY_ID is required}
+      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:?R2_SECRET_ACCESS_KEY is required}
+      R2_BUCKET_NAME: ${R2_BUCKET_NAME:-apex-staging}
+      AUDIO_ANALYSIS_CHECKPOINT: ${AUDIO_ANALYSIS_CHECKPOINT:-final0}
+      AUDIO_ANALYSIS_TORCH_THREADS: ${AUDIO_ANALYSIS_TORCH_THREADS:-2}
+      ENVIRONMENT: "staging"
+      LOG_LEVEL: "DEBUG"
+      LOG_FORMAT: "json"
+    mem_limit: ${AUDIO_ANALYZER_MEM_LIMIT:-3g}
+    cpus: ${AUDIO_ANALYZER_CPUS:-2}
+    stop_grace_period: 45s
+    networks:
+      - apex-network
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   # ===========================================================================
   # Cloudflare Tunnel

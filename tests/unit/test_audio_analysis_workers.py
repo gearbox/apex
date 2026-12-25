@@ -71,7 +71,7 @@ def test_the_analyzer_worker_has_a_stable_name_and_no_lease() -> None:
     assert worker.name == "audio_analysis"
     # Replicas may scale: SKIP LOCKED makes concurrent analyzers safe, so there is no leader.
     assert worker._lease._enabled is False
-    assert not hasattr(analyzer_module, "main")
+    assert callable(analyzer_module.main)
 
 
 async def test_a_tick_returns_at_once_and_one_job_runs_at_a_time() -> None:

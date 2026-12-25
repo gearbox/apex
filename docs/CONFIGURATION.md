@@ -462,7 +462,7 @@ A user generates songs from a track's plan and lyrics on **their own** Suno cred
 
 ### Audio analysis
 
-"Analyze beats": the tempo, bars and key of a track's audio, found by an analyzer that runs as **its own process** (contract `docs/contracts/studio-contract.md` "Audio analysis"). The API serves the job routes and sweeps the queue; it never runs an analysis. Served only when `AUDIO_ANALYSIS_ENABLED` **and** `STUDIO_ENABLED` are on and the product has the `studio` feature; otherwise the job routes answer `404` and no sweep runs. Reading the analyses of an audio version and choosing one of them (`PATCH /v1/studio/audio/{id}` with `analysis_source`) need only the studio. Until an analyzer is deployed nothing takes a job, and each one fails `analyzer_unavailable` after `AUDIO_ANALYSIS_QUEUE_TIMEOUT_SECONDS`.
+"Analyze beats": the tempo, bars and key of a track's audio, found by an analyzer that runs as **its own process** (contract `docs/contracts/studio-contract.md` "Audio analysis"). The API serves the job routes and sweeps the queue; it never runs an analysis. Served only when `AUDIO_ANALYSIS_ENABLED` **and** `STUDIO_ENABLED` are on and the product has the `studio` feature; otherwise the job routes answer `404` and no sweep runs. Reading the analyses of an audio version and choosing one of them (`PATCH /v1/studio/audio/{id}` with `analysis_source`) need only the studio. If no analyzer is running, queued jobs fail `analyzer_unavailable` after `AUDIO_ANALYSIS_QUEUE_TIMEOUT_SECONDS`.
 
 | Variable | Default | Type | Description |
 |----------|---------|------|-------------|
@@ -476,6 +476,13 @@ A user generates songs from a track's plan and lyrics on **their own** Suno cred
 | `AUDIO_ANALYSIS_JOBS_PER_USER_PER_HOUR` | `20` | `int (1–1000)` | Jobs one user may create per rolling hour; one more is `429 audio_analysis_rate_limited` (`detail.reason = "hourly"`). Nothing is charged for an analysis. |
 | `AUDIO_ANALYSIS_POLL_INTERVAL_SECONDS` | `5` | `int (1–300)` | Seconds between the analyzer's polls of the queue. |
 | `AUDIO_ANALYSIS_SWEEP_INTERVAL_SECONDS` | `60` | `int (5–3600)` | Seconds between sweeps of expired leases and stale queued jobs. The sweep runs in the API process (leader-elected), so jobs still fail while no analyzer is up. |
+| `AUDIO_ANALYSIS_CHECKPOINT` | `final0` | `final0 \| small0` | Beat This! checkpoint loaded by the standalone analyzer. `final0` is the default; `small0` uses less compute. |
+| `AUDIO_ANALYSIS_CHECKPOINT_DIR` | `/opt/beat_this` | `path` | Directory containing the local `final0.ckpt` and `small0.ckpt` files when running the analyzer process outside Docker. The analyzer refuses to start if its selected file is missing. |
+| `AUDIO_ANALYSIS_TORCH_THREADS` | `2` | `int (1–16)` | CPU threads used by PyTorch. Keep it at or below the container CPU limit. |
+| `AUDIO_ANALYZER_MEM_LIMIT` | `3g` | Docker memory limit | Analyzer container memory limit. `3g` is the default until staging measurements are available. |
+| `AUDIO_ANALYZER_CPUS` | `2` | Docker CPU limit | Analyzer container CPU limit; keep `AUDIO_ANALYSIS_TORCH_THREADS` at or below this value. |
+
+The analyzer has its own image, tagged by adding `-analyzer` to the API image tag. Production keeps it off unless `COMPOSE_PROFILES=audio-analyzer` is set. Its `--check` preflight loads the configured checkpoint before database migrations; logs are available with `deploy/compose.sh prod logs -f audio-analyzer`. Portainer staging includes the analyzer service directly.
 
 > **Operations.** Turning the switch off hides the job routes and stops the sweep: queued and running jobs stay as they are until it is on again (an expired lease is then taken back). `alembic upgrade 075` **refuses** while a `library_audio_analyses` row with source `apex` exists, because it cannot invent that row's analyzer: nothing wrote such rows before, and they are only a cache, so delete them and upgrade again. `alembic downgrade 074` drops the job table, `library_audio_analyses.analyzer` and `studio_track_audio.analysis_source` (a chosen analysis goes back to automatic); stored analyses stay.
 

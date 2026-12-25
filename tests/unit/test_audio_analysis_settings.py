@@ -4,6 +4,7 @@ and that every deployment surface forwards or documents them."""
 from __future__ import annotations
 
 import re
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,9 @@ _DEFAULTS: dict[str, Any] = {
     "audio_analysis_jobs_per_user_per_hour": 20,
     "audio_analysis_poll_interval_seconds": 5,
     "audio_analysis_sweep_interval_seconds": 60,
+    "audio_analysis_checkpoint": "final0",
+    "audio_analysis_checkpoint_dir": Path("/opt/beat_this"),
+    "audio_analysis_torch_threads": 2,
 }
 
 
@@ -102,6 +106,8 @@ def test_raising_the_deadline_alone_past_the_default_lease_is_refused() -> None:
         ("audio_analysis_poll_interval_seconds", 301),
         ("audio_analysis_sweep_interval_seconds", 4),
         ("audio_analysis_sweep_interval_seconds", 3601),
+        ("audio_analysis_torch_threads", 0),
+        ("audio_analysis_torch_threads", 17),
     ],
 )
 def test_a_value_out_of_bounds_is_refused_naming_the_setting(name: str, value: int) -> None:
@@ -136,6 +142,32 @@ def test_the_switch_is_read_from_its_environment_variable(
     assert settings.audio_analysis_queue_timeout_seconds == 600
 
 
+@pytest.mark.parametrize("checkpoint", ["final0", "small0"])
+def test_supported_checkpoint_names_are_accepted(checkpoint: str) -> None:
+    settings = hermetic_settings(audio_analysis_checkpoint=checkpoint)
+
+    assert settings.audio_analysis_checkpoint == checkpoint
+
+
+def test_another_checkpoint_name_is_refused() -> None:
+    with pytest.raises(ValidationError, match="audio_analysis_checkpoint"):
+        hermetic_settings(audio_analysis_checkpoint="unknown")
+
+
+def test_checkpoint_and_torch_settings_read_from_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AUDIO_ANALYSIS_CHECKPOINT", "small0")
+    monkeypatch.setenv("AUDIO_ANALYSIS_CHECKPOINT_DIR", "beat-checkpoints")
+    monkeypatch.setenv("AUDIO_ANALYSIS_TORCH_THREADS", "4")
+
+    settings = hermetic_settings()
+
+    assert settings.audio_analysis_checkpoint == "small0"
+    assert settings.audio_analysis_checkpoint_dir == Path("beat-checkpoints")
+    assert settings.audio_analysis_torch_threads == 4
+
+
 # -- deployment surfaces -------------------------------------------------------------------------
 
 _FORWARDING_COMPOSE_FILES = (
@@ -159,15 +191,22 @@ def test_compose_forwards_the_switch_off_with_a_plain_default(compose_path: Path
 @pytest.mark.parametrize(
     "compose_path", sorted(_ROOT.glob("docker-compose*.yml")), ids=lambda p: p.name
 )
-def test_no_compose_file_turns_the_feature_on_or_adds_an_analyzer_service(
-    compose_path: Path,
-) -> None:
+def test_no_compose_file_turns_the_feature_on(compose_path: Path) -> None:
     text = compose_path.read_text()
 
     assert not re.search(r"AUDIO_ANALYSIS_ENABLED:\s*[\"']?true", text), compose_path.name
-    assert not re.search(r"^  [a-z-]*analy[sz]er[a-z-]*:\s*$", text, re.MULTILINE), (
-        compose_path.name
-    )
+
+
+def test_analyzer_lock_uses_the_cpu_index_without_cuda_or_nvidia_packages() -> None:
+    lock = tomllib.loads((_ROOT / "uv.lock").read_text())
+    packages = lock["package"]
+    assert isinstance(packages, list)
+    names = {package["name"] for package in packages}
+
+    assert not any("cuda" in name or "nvidia" in name for name in names)
+    for name in ("torch", "torchaudio"):
+        package = next(package for package in packages if package["name"] == name)
+        assert package["source"] == {"registry": "https://download.pytorch.org/whl/cpu"}
 
 
 @pytest.mark.parametrize("template", [".env.example", ".env.staging.example"])

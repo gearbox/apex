@@ -498,8 +498,10 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 - `src/audio_analysis/__init__.py` — Musical analysis of decoded audio: beats, bar positions, tempo, meter and key.
 - `src/audio_analysis/analyzer.py` — Compose a beat tracker and a key estimator into one musical analysis.
 - `src/audio_analysis/assembly.py` — Turn a tracker's raw beats into the stored `AudioAnalysis` (pure).
+- `src/audio_analysis/beat_this_tracker.py` — Beat This! adapter for the pure audio-analysis context.
 - `src/audio_analysis/key.py` — Key estimation from a pitch-class profile (pure numpy).
 - `src/audio_analysis/ports.py` — What the pipeline needs from a beat tracker and a key estimator.
+- `src/audio_analysis/smoke.py` — Exercise the real Beat This! model against a deterministic 120 BPM click track.
 - `src/audio_analysis/types.py` — Value types of the analysis pipeline.
 
 ## `src/cli/`
@@ -862,7 +864,7 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 
 - `src/workers/__init__.py` — Apex background workers.
 - `src/workers/aisha_job_poller.py` — Background worker: polls ComfyUI for in-progress Aisha generation jobs.
-- `src/workers/audio_analysis.py` — The analyzer's worker: polls the queue and runs one audio-analysis job at a time.
+- `src/workers/audio_analysis.py` — The standalone analyzer process and its worker for audio-analysis jobs.
 - `src/workers/audio_analysis_sweep.py` — Periodic sweep of the audio-analysis queue, run in the API process.
 - `src/workers/base.py` — Uniform lifecycle base for periodic background workers.
 - `src/workers/content_retention.py` — Periodic background task that enforces content retention (expires_at).

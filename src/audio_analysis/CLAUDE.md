@@ -4,7 +4,7 @@ Scope: "Analyze beats" — the pure context `src/audio_analysis/`, its services 
 
 ## Invariants
 
-- **The context is pure.** `src/audio_analysis` imports no `src.api`, `src.db`, `litestar` or `sqlalchemy`. PyTorch and `beat_this` belong only to a beat-tracker adapter, imported inside its functions, never when a module loads: importing `src.api.app` must leave both out of `sys.modules`. The beat tracker and the key estimator are ports (`ports.py`); `MusicalAnalyzer` composes them and names the result `"<beats>+<key>"` (at most 64 characters).
+- **The context is pure.** `src/audio_analysis` imports no `src.api`, `src.db`, `litestar` or `sqlalchemy`. `torch`, `torchaudio` and `beat_this` are imported only inside functions in `beat_this_tracker.py`; importing the API or worker module leaves them out of `sys.modules`. The tracker returns beats before downbeats (Beat This! 1.1.0). `MusicalAnalyzer` composes it with the key estimator and names the result `"<beats>+<key>"` (at most 64 characters).
 - **One reader picks the analysis.** `read_audio_analysis` (`src/db/repositories/studio_audio_analysis.py`) is the only code that chooses between a file's analyses. A chosen `studio_track_audio.analysis_source` is the only candidate, with no fallback to the other source; automatic prefers a complete analysis over a partial one, then `suno` over `apex`. Never read `library_audio_analyses` to choose.
 - **`bar = 0` means "position unknown"; a downbeat is exactly `bar == 1`.** Assembly drops and counts beats that are out of range or not strictly increasing, and `partial` is "no downbeats". An `apex` row carries its `analyzer`; a `suno` row has none (a CHECK). The UI labels `apex` with the product brand, never "Apex".
 - **A job is a queue row**: `queued → running → succeeded | failed`. Claims use `FOR UPDATE SKIP LOCKED` and write a fresh `lease_token`; every later write is `UPDATE … WHERE status = 'running' AND lease_token = :claimed`, so a worker that lost its lease writes nothing and a job is terminal once. A job has no other terminal path than the runner's and the sweeps'.
@@ -14,6 +14,7 @@ Scope: "Analyze beats" — the pure context `src/audio_analysis/`, its services 
 - **One deadline** (`asyncio.timeout_at`) covers the storage read, the download, the decode and the analysis. The analysis runs in a dedicated one-thread executor; a thread cannot be killed, so after a timeout `runner.is_busy` stays true until it ends and the worker claims nothing meanwhile.
 - **Diagnostics carry ids, counts, codes and timings only**: never storage keys, file names, URLs or exception text. A failed tick raises an error that carries only the cause's type.
 - **The feature is off by default.** `AUDIO_ANALYSIS_ENABLED` false: the job routes answer `404` (after `studio_feature_guard`, before `auth_guard`) and no sweep starts. Reading the analyses and choosing one (`PATCH … analysis_source`) need only the studio.
+- **The analyzer is a separate process and image.** `python -m src.workers.audio_analysis --check` loads the selected local checkpoint without opening database, Redis or R2 connections. The API image does not install PyTorch.
 
 ## Locks
 
@@ -28,6 +29,8 @@ Scope: "Analyze beats" — the pure context `src/audio_analysis/`, its services 
 ## Tests that guard this
 
 - `tests/unit/audio_analysis/test_architecture.py`
+- `tests/unit/audio_analysis/test_beat_this_tracker.py`
+- `tests/unit/test_audio_analysis_process.py`
 - `tests/unit/test_audio_analysis_workers.py`
 - `tests/unit/test_audio_analysis_settings.py`
 - `tests/integration/test_audio_analysis_requests.py`

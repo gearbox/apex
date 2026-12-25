@@ -218,6 +218,7 @@ Choose **"Repository"** (not "Web editor"):
 | Variable | Value |
 |----------|-------|
 | `API_IMAGE` | `ghcr.io/yourorg/apex-api:staging` |
+| Analyzer image | `ghcr.io/yourorg/apex-api:staging-analyzer` (derived from `API_IMAGE`; CI publishes it) |
 | `POSTGRES_PASSWORD` | `your-strong-password` |
 | `JWT_SECRET_KEY` | `your-generated-secret` |
 | `R2_ACCOUNT_ID` | `your-account-id` |
@@ -304,14 +305,15 @@ Once everything is set up:
    You'll see the job graph: Lint and Unit Tests run in parallel, then Integration Tests,
    then Build & Push, then Deploy.
 
-3. **Build & Push job** logs will show the image being built and pushed to GHCR:
+3. **Analyzer and Build & Push jobs** build and push both images to GHCR:
    ```
    Successfully tagged ghcr.io/yourorg/apex-api:staging
+   Successfully tagged ghcr.io/yourorg/apex-api:staging-analyzer
    Successfully pushed
    ```
 
 4. **Deploy job** sends a POST to Portainer's webhook URL. Portainer:
-   - Pulls `ghcr.io/yourorg/apex-api:staging`
+   - Pulls `ghcr.io/yourorg/apex-api:staging` and `ghcr.io/yourorg/apex-api:staging-analyzer`
    - Stops the old `apex-api-staging` container
    - Starts the new one
    - The `migrations` service runs `alembic upgrade head` and exits

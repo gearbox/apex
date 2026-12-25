@@ -309,6 +309,41 @@ services:
       - "host.docker.internal:host-gateway"
 
   # ===========================================================================
+  # Studio Audio Analyzer (PyTorch CPU, profile-gated outside Portainer staging)
+  # ===========================================================================
+  audio-analyzer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: analyzer
+    container_name: apex-audio-analyzer
+    profiles: ["audio-analyzer"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: "postgresql+asyncpg://${POSTGRES_USER:-apex}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-apex}"
+      DB_POOL_SIZE: "2"
+      DB_MAX_OVERFLOW: "2"
+      REDIS_URL: ${REDIS_URL:-redis://:${REDIS_PASSWORD}@redis:6379/0}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?JWT_SECRET_KEY is required - see CONFIGURATION.md}
+      STUDIO_ENABLED: ${STUDIO_ENABLED:-false}
+      R2_ACCOUNT_ID: ${R2_ACCOUNT_ID:-}
+      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
+      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
+      R2_BUCKET_NAME: ${R2_BUCKET_NAME:-apex-user-content}
+      AUDIO_ANALYSIS_CHECKPOINT: ${AUDIO_ANALYSIS_CHECKPOINT:-final0}
+      AUDIO_ANALYSIS_TORCH_THREADS: ${AUDIO_ANALYSIS_TORCH_THREADS:-2}
+    mem_limit: ${AUDIO_ANALYZER_MEM_LIMIT:-3g}
+    cpus: ${AUDIO_ANALYZER_CPUS:-2}
+    stop_grace_period: 45s
+    networks:
+      - apex-network
+
+  # ===========================================================================
   # Database Migrations (run once)
   # ===========================================================================
   migrations:

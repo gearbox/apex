@@ -1370,6 +1370,29 @@ class Settings(BaseSettings):
             "process (env AUDIO_ANALYSIS_SWEEP_INTERVAL_SECONDS)."
         ),
     )
+    audio_analysis_checkpoint: Literal["final0", "small0"] = Field(
+        default="final0",
+        description=(
+            "Beat This! checkpoint to load in the standalone analyzer (env "
+            "AUDIO_ANALYSIS_CHECKPOINT)."
+        ),
+    )
+    audio_analysis_checkpoint_dir: Path = Field(
+        default=Path("/opt/beat_this"),
+        description=(
+            "Directory containing the Beat This! checkpoint files (env "
+            "AUDIO_ANALYSIS_CHECKPOINT_DIR)."
+        ),
+    )
+    audio_analysis_torch_threads: int = Field(
+        default=2,
+        ge=1,
+        le=16,
+        description=(
+            "PyTorch CPU threads used by the standalone analyzer (env "
+            "AUDIO_ANALYSIS_TORCH_THREADS). Keep this at or below the container CPU limit."
+        ),
+    )
 
     # Studio artist chat (S1-P2c): "interview your artist" - streamed replies, memory drafts.
     studio_chat_enabled: bool = Field(

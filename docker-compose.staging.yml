@@ -145,8 +145,7 @@ services:
       WAN_UNDELIVERED_OUTPUT_BILLING_POLICY: ${WAN_UNDELIVERED_OUTPUT_BILLING_POLICY:-charge}
 
       # --- Audio analysis ("Analyze beats"; docs/CONFIGURATION.md) ---
-      # Off by default: the job routes answer 404 and nothing serves the queue until an analyzer
-      # service exists.
+      # Off by default. Enable only when the audio-analyzer profile is deployed.
       AUDIO_ANALYSIS_ENABLED: ${AUDIO_ANALYSIS_ENABLED:-false}
 
       COMFYUI_HOST: ${COMFYUI_HOST:-host.docker.internal}
@@ -265,6 +264,24 @@ services:
 
     networks:
       - apex-network
+
+  audio-analyzer:
+    image: ${API_IMAGE:?API_IMAGE is required (e.g. ghcr.io/yourorg/apex-api:staging)}-analyzer
+    build: !reset null
+    container_name: apex-audio-analyzer-staging
+    environment:
+      # The API's staging defaults, not the base file's: same database, same bucket.
+      DATABASE_URL: "postgresql+asyncpg://${POSTGRES_USER:-apex_staging}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-apex_staging}"
+      R2_BUCKET_NAME: ${R2_BUCKET_NAME:-apex-staging}
+      ENVIRONMENT: "staging"
+      LOG_LEVEL: "DEBUG"
+      LOG_FORMAT: "json"
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
 
   # ===========================================================================
   # Migrations - Staging (runs once, then exits)

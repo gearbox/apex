@@ -250,7 +250,10 @@ def _deployment_fixture(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
         'case "$args" in\n'
         "  *'config --variables'*) printf 'NAME DESCRIPTION DEFAULT\\n'; "
         "printf '%s\\n' \"${SECRET_VARIABLES}\"; exit 0 ;;\n"
+        "  *'config --services'*) printf 'api\\nmigrations\\n'; "
+        "[ \"${ANALYZER_SERVICE:-}\" = true ] && printf 'audio-analyzer\\n'; exit 0 ;;\n"
         "  *'src.cli.preflight'*) [ \"${DOCKER_FAIL:-}\" = preflight ] && exit 31 ;;\n"
+        "  *'audio_analysis --check'*) [ \"${DOCKER_FAIL:-}\" = analyzer ] && exit 33 ;;\n"
         "  *'migrations'*) [ \"${DOCKER_FAIL:-}\" = migrations ] && exit 32 ;;\n"
         '  *\'exec -T api curl\'*) printf \'{"build_sha":"%s"}\\n\' "${READY_BUILD_SHA}" ;;\n'
         "esac\n"
@@ -281,7 +284,7 @@ def _run_deploy(script: Path, env: dict[str, str]) -> subprocess.CompletedProces
         capture_output=True,
         text=True,
         check=False,
-        timeout=10,
+        timeout=30,
     )
 
 
@@ -301,6 +304,7 @@ def test_deploy_orders_preflight_migrations_start_and_readiness(tmp_path: Path) 
         "config --variables",
         "pull --quiet",
         "src.cli.preflight",
+        "config --services",
         "up -d --wait postgres redis",
         "run --rm migrations",
         "up -d --wait --remove-orphans",
@@ -311,6 +315,45 @@ def test_deploy_orders_preflight_migrations_start_and_readiness(tmp_path: Path) 
         for fragment in ordered_fragments
     ]
     assert positions == sorted(positions)
+
+
+def test_deploy_checks_analyzer_after_api_preflight_and_before_migrations(
+    tmp_path: Path,
+) -> None:
+    script, _state, env = _deployment_fixture(tmp_path)
+    env["ANALYZER_SERVICE"] = "true"
+
+    result = _run_deploy(script, env)
+
+    assert result.returncode == 0, result.stderr
+    calls = _docker_calls(env)
+    preflight = next(i for i, call in enumerate(calls) if "src.cli.preflight" in call)
+    check = next(i for i, call in enumerate(calls) if "audio_analysis --check" in call)
+    migrations = next(i for i, call in enumerate(calls) if "run --rm migrations" in call)
+    assert preflight < check < migrations
+    assert "run --rm --no-deps -T audio-analyzer" in calls[check]
+
+
+def test_deploy_does_not_run_analyzer_check_without_its_profile(tmp_path: Path) -> None:
+    script, _state, env = _deployment_fixture(tmp_path)
+
+    result = _run_deploy(script, env)
+
+    assert result.returncode == 0, result.stderr
+    assert not any("audio_analysis --check" in call for call in _docker_calls(env))
+
+
+def test_analyzer_check_failure_stops_before_migrations(tmp_path: Path) -> None:
+    script, _state, env = _deployment_fixture(tmp_path)
+    env["ANALYZER_SERVICE"] = "true"
+    env["DOCKER_FAIL"] = "analyzer"
+
+    result = _run_deploy(script, env)
+
+    assert result.returncode != 0
+    calls = _docker_calls(env)
+    assert any("audio_analysis --check" in call for call in calls)
+    assert not any("run --rm migrations" in call for call in calls)
 
 
 @pytest.mark.parametrize("failure", ["preflight", "migrations"])
