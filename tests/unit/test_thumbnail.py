@@ -114,10 +114,13 @@ class TestFfmpegPathAssumption:
         contents = _read_dockerfile(dockerfile_name)
         from_lines = [line for line in contents.splitlines() if line.strip().startswith("FROM")]
         assert from_lines, f"{dockerfile_name} has no FROM line"
-        base_lines = [
-            line
+        stage_names = {
+            match.group(1).lower()
             for line in from_lines
-            if line.split()[1].lower() not in {"scratch", "builder", "runtime-base"}
+            if (match := re.match(r"\s*FROM\s+\S+\s+AS\s+(\S+)", line, re.IGNORECASE))
+        }
+        base_lines = [
+            line for line in from_lines if line.split()[1].lower() not in {"scratch", *stage_names}
         ]
         for line in base_lines:
             assert re.search(r"-slim\b", line), (
@@ -143,3 +146,24 @@ class TestFfmpegPathAssumption:
             f"FFMPEG_PATH={FFMPEG_PATH!r} assumes that install path — verify how ffmpeg "
             "is provided now and update FFMPEG_PATH if it moved."
         )
+
+    def test_analyzer_dependencies_do_not_install_the_project(self) -> None:
+        contents = _read_dockerfile("Dockerfile")
+        blocks = re.split(r"(?im)(?=^FROM\s)", contents)
+        stages: dict[str, tuple[str, str]] = {}
+        for block in blocks:
+            match = re.match(r"(?im)^FROM\s+(\S+)(?:\s+AS\s+(\S+))?", block)
+            if match and match.group(2):
+                stages[match.group(2).lower()] = (match.group(1).lower(), block)
+
+        assert "analyzer-builder" in stages
+        parent, analyzer_block = stages["analyzer-builder"]
+        assert "--no-install-project" in analyzer_block
+
+        ancestors = ["analyzer-builder"]
+        while parent in stages:
+            ancestors.append(parent)
+            parent = stages[parent][0]
+        for stage_name in ancestors:
+            block = stages[stage_name][1]
+            assert not re.search(r"(?im)^\s*COPY\b[^\n]*\bsrc/", block), stage_name

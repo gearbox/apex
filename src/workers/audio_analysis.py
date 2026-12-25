@@ -1,7 +1,8 @@
-"""The analyzer's worker: polls the queue and runs one audio-analysis job at a time.
+"""The standalone analyzer process and its worker for audio-analysis jobs.
 
-Only the class lives here; the analyzer process that composes a real beat tracker and runs it is
-a separate piece. **The API never starts this worker.** Its work is
+The process loads the configured Beat This! checkpoint, opens its service connections and polls
+the queue. Its ``--check`` preflight loads the checkpoint and exits without opening connections.
+**The API never starts this worker.** Its work is
 :class:`~src.api.services.audio_analysis.runner.AudioAnalysisRunner`'s.
 
 A tick claims at most one job and runs it **in its own task**: an analysis takes seconds to

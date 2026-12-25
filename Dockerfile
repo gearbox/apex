@@ -4,7 +4,7 @@
 # ============================================================================
 # Build stage - install dependencies
 # ============================================================================
-FROM python:3.13-slim AS builder
+FROM python:3.13-slim AS deps
 
 WORKDIR /app
 
@@ -26,6 +26,9 @@ RUN uv venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 ENV UV_PROJECT_ENVIRONMENT=/opt/venv
 RUN uv sync --frozen --no-dev --no-install-project
+
+# The API builder is the only dependency stage that installs this project.
+FROM deps AS builder
 
 # Install the project from the same committed lock after dependency caching.
 COPY src/ ./src/
@@ -57,9 +60,9 @@ ADD --checksum=sha256:6074be2c4d490c5f6101fcc374a1ec72ae93456e23bb6019783b849f5d
 # ============================================================================
 # Analyzer dependencies - PyTorch is installed only in this target's venv
 # ============================================================================
-FROM builder AS analyzer-builder
+FROM deps AS analyzer-builder
 
-RUN uv sync --frozen --no-dev --extra analysis
+RUN uv sync --frozen --no-dev --no-install-project --extra analysis
 
 # ============================================================================
 # Analyzer runtime - no HTTP port or health check

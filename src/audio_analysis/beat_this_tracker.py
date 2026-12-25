@@ -9,10 +9,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from src.audio_analysis.types import DECODE_SAMPLE_RATE, TrackedBeats
+
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from src.audio_analysis.types import DecodedAudio, TrackedBeats
+    from src.audio_analysis.types import DecodedAudio
 
 __all__ = ["BeatThisTracker"]
 
@@ -41,8 +43,6 @@ class BeatThisTracker:
 
     def track(self, audio: DecodedAudio) -> TrackedBeats:
         """Return beat and downbeat times in seconds, in that order."""
-        from src.audio_analysis.types import DECODE_SAMPLE_RATE, TrackedBeats
-
         if audio.sample_rate != DECODE_SAMPLE_RATE:
             raise ValueError(f"expected {DECODE_SAMPLE_RATE} Hz audio")
         beats, downbeats = self._model(audio.samples, audio.sample_rate)

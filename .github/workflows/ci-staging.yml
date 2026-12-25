@@ -345,7 +345,6 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache-analyzer
-          cache-to: ${{ github.ref == 'refs/heads/master' && format('type=registry,ref={0}/{1}:buildcache-analyzer,mode=max', env.REGISTRY, env.IMAGE_NAME) || '' }}
           build-args: |
             BUILD_SHA=${{ github.sha }}
 
@@ -421,13 +420,11 @@ jobs:
       - name: Verify the API image does not contain PyTorch
         run: |
           image="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}"
-          if docker run --rm --entrypoint python "$image" -c 'import torch'; then
-            echo "The API image unexpectedly imports torch"
-            exit 1
-          fi
+          docker run --rm --entrypoint python "$image" -c \
+            'import importlib.util, sys; sys.exit(importlib.util.find_spec("torch") is not None)'
 
   # ---------------------------------------------------------------------------
-  # Job 6: Deploy to Staging (Portainer webhook)
+  # Job 7: Deploy to Staging (Portainer webhook)
   # Triggers Portainer to pull the new :staging image and redeploy
   # ---------------------------------------------------------------------------
   deploy-staging:

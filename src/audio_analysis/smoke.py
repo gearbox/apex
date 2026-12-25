@@ -9,7 +9,7 @@ import resource
 import sys
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypedDict
 
 import numpy as np
 
@@ -18,12 +18,37 @@ from src.audio_analysis import (
     DecodedAudio,
     KrumhanslKeyEstimator,
     MusicalAnalyzer,
+    NoBeatsFound,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-__all__ = ["main", "synthesize_click_track"]
+    from src.audio_analysis.ports import BeatTracker
+
+
+class SmokeMeasurements(TypedDict):
+    """Metrics measured by one tracker evaluation."""
+
+    expected_beats: int
+    matched_beats: int
+    detected_beats: int
+    downbeats: int
+    bpm: float | None
+    failures: list[str]
+
+
+class SmokeResult(SmokeMeasurements):
+    """Measurements and process metadata printed by the CLI."""
+
+    checkpoint: str
+    seconds: int
+    model_load_ms: int
+    analysis_ms: int
+    peak_memory_bytes: int
+
+
+__all__ = ["evaluate", "main", "synthesize_click_track"]
 
 _CHECKPOINTS = ("final0", "small0")
 _CHECKPOINT_DIR = Path("/opt/beat_this")
@@ -68,29 +93,55 @@ def _matched_beats(expected: Sequence[float], actual: Sequence[float]) -> int:
     )
 
 
-def _run(checkpoint: str, seconds: int) -> dict[str, int | str]:
-    """Load a checkpoint, analyze the click track and enforce the smoke thresholds."""
-    from src.audio_analysis.beat_this_tracker import BeatThisTracker
-
+def evaluate(tracker: BeatTracker, seconds: int) -> SmokeMeasurements:
+    """Measure beat recall, tempo and downbeat output for a tracker on the click track."""
     audio = synthesize_click_track(seconds)
     expected = tuple(float(beat_s) for beat_s in np.arange(0.5, seconds, 0.5))
+    try:
+        result = MusicalAnalyzer(tracker, KrumhanslKeyEstimator()).analyze(audio, seconds * 1000)
+    except NoBeatsFound:
+        return {
+            "expected_beats": len(expected),
+            "matched_beats": 0,
+            "detected_beats": 0,
+            "downbeats": 0,
+            "bpm": None,
+            "failures": ["beat_recall"],
+        }
+
+    analysis = result.analysis
+    actual = tuple(beat.t_ms / 1000.0 for beat in analysis.beats)
+    match_count = _matched_beats(expected, actual)
+    detected_beats = len(analysis.beats)
+    downbeats = sum(beat.bar == 1 for beat in analysis.beats)
+    failures: list[str] = []
+    if not expected or match_count < math.ceil(0.8 * len(expected)):
+        failures.append("beat_recall")
+    if analysis.bpm is None or abs(analysis.bpm - 120.0) > 2.4:
+        failures.append("tempo")
+    if not 0 < downbeats < detected_beats:
+        failures.append("downbeats")
+
+    return {
+        "expected_beats": len(expected),
+        "matched_beats": match_count,
+        "detected_beats": detected_beats,
+        "downbeats": downbeats,
+        "bpm": analysis.bpm,
+        "failures": failures,
+    }
+
+
+def _run(checkpoint: str, seconds: int) -> SmokeResult:
+    """Load a checkpoint, evaluate it and return measurements with process timings."""
+    from src.audio_analysis.beat_this_tracker import BeatThisTracker
+
     started = time.perf_counter()
     tracker = BeatThisTracker(checkpoint, checkpoint_dir=_CHECKPOINT_DIR, threads=_TORCH_THREADS)
     loaded = time.perf_counter()
-    analyzer = MusicalAnalyzer(tracker, KrumhanslKeyEstimator())
     analysis_started = time.perf_counter()
-    result = analyzer.analyze(audio, seconds * 1000).analysis
+    result = evaluate(tracker, seconds)
     finished = time.perf_counter()
-
-    actual = tuple(beat.t_ms / 1000.0 for beat in result.beats)
-    match_count = _matched_beats(expected, actual)
-    if not expected or match_count < math.ceil(0.8 * len(expected)):
-        raise RuntimeError("beat recall is below 80 percent")
-    if result.bpm is None or abs(result.bpm - 120.0) > 2.4:
-        raise RuntimeError("tempo is outside two percent of 120 BPM")
-    downbeats = sum(beat.bar == 1 for beat in result.beats)
-    if not 0 < downbeats < len(result.beats):
-        raise RuntimeError("downbeat output is empty or was not distinguished from beats")
 
     peak_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     peak_bytes = int(peak_rss if sys.platform == "darwin" else peak_rss * 1024)
@@ -100,6 +151,12 @@ def _run(checkpoint: str, seconds: int) -> dict[str, int | str]:
         "model_load_ms": round((loaded - started) * 1000),
         "analysis_ms": round((finished - analysis_started) * 1000),
         "peak_memory_bytes": peak_bytes,
+        "expected_beats": result["expected_beats"],
+        "matched_beats": result["matched_beats"],
+        "detected_beats": result["detected_beats"],
+        "downbeats": result["downbeats"],
+        "bpm": result["bpm"],
+        "failures": result["failures"],
     }
 
 
@@ -115,11 +172,15 @@ def main() -> int:
         result = _run(args.checkpoint, args.seconds)
     except Exception as exc:
         sys.stdout.write(
-            json.dumps({"error_type": type(exc).__name__}, separators=(",", ":")) + "\n"
+            json.dumps(
+                {"error_type": type(exc).__name__, "error_message": str(exc)},
+                separators=(",", ":"),
+            )
+            + "\n"
         )
         return 1
     sys.stdout.write(json.dumps(result, separators=(",", ":")) + "\n")
-    return 0
+    return 1 if result["failures"] else 0
 
 
 if __name__ == "__main__":

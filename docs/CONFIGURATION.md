@@ -477,9 +477,9 @@ A user generates songs from a track's plan and lyrics on **their own** Suno cred
 | `AUDIO_ANALYSIS_POLL_INTERVAL_SECONDS` | `5` | `int (1–300)` | Seconds between the analyzer's polls of the queue. |
 | `AUDIO_ANALYSIS_SWEEP_INTERVAL_SECONDS` | `60` | `int (5–3600)` | Seconds between sweeps of expired leases and stale queued jobs. The sweep runs in the API process (leader-elected), so jobs still fail while no analyzer is up. |
 | `AUDIO_ANALYSIS_CHECKPOINT` | `final0` | `final0 \| small0` | Beat This! checkpoint loaded by the standalone analyzer. `final0` is the default; `small0` uses less compute. |
-| `AUDIO_ANALYSIS_CHECKPOINT_DIR` | `/opt/beat_this` | `path` | Directory containing the local `final0.ckpt` and `small0.ckpt` files. The analyzer refuses to start if its selected file is missing. |
+| `AUDIO_ANALYSIS_CHECKPOINT_DIR` | `/opt/beat_this` | `path` | Directory containing the local `final0.ckpt` and `small0.ckpt` files when running the analyzer process outside Docker. The analyzer refuses to start if its selected file is missing. |
 | `AUDIO_ANALYSIS_TORCH_THREADS` | `2` | `int (1–16)` | CPU threads used by PyTorch. Keep it at or below the container CPU limit. |
-| `AUDIO_ANALYZER_MEM_LIMIT` | `3g` | Docker memory limit | Analyzer container memory limit. Set this to at least 3 GB for the 15-minute maximum-length song. |
+| `AUDIO_ANALYZER_MEM_LIMIT` | `3g` | Docker memory limit | Analyzer container memory limit. `3g` is the default until staging measurements are available. |
 | `AUDIO_ANALYZER_CPUS` | `2` | Docker CPU limit | Analyzer container CPU limit; keep `AUDIO_ANALYSIS_TORCH_THREADS` at or below this value. |
 
 The analyzer has its own image, tagged by adding `-analyzer` to the API image tag. Production keeps it off unless `COMPOSE_PROFILES=audio-analyzer` is set. Its `--check` preflight loads the configured checkpoint before database migrations; logs are available with `deploy/compose.sh prod logs -f audio-analyzer`. Portainer staging includes the analyzer service directly.

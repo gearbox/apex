@@ -21,6 +21,27 @@ _PORTAINER = _ROOT / "docker-compose.portainer-staging.yml"
 _VARIABLE = re.compile(r"\$\{([A-Z][A-Z0-9_]*)")
 _REQUIRED = re.compile(r"\$\{([A-Z][A-Z0-9_]*):\?")
 _TUNNEL_TOKEN = "test-only-cloudflare-tunnel-token"
+_ANALYZER_ALLOWED_ENVIRONMENT = {
+    "AUDIO_ANALYSIS_CHECKPOINT",
+    "AUDIO_ANALYSIS_TORCH_THREADS",
+    "DATABASE_URL",
+    "DB_MAX_OVERFLOW",
+    "DB_POOL_SIZE",
+    "ENVIRONMENT",
+    "JWT_SECRET_KEY",
+    "LOG_FORMAT",
+    "LOG_LEVEL",
+    "R2_ACCESS_KEY_ID",
+    "R2_ACCOUNT_ID",
+    "R2_BUCKET_NAME",
+    "R2_SECRET_ACCESS_KEY",
+    "REDIS_URL",
+    "STUDIO_ENABLED",
+}
+
+
+def _assert_analyzer_environment_is_scoped(environment: dict[str, object]) -> None:
+    assert set(environment) == _ANALYZER_ALLOWED_ENVIRONMENT
 
 
 def _compose_available() -> None:
@@ -201,23 +222,9 @@ def test_prod_analyzer_is_hidden_without_profile_and_safe_when_enabled(tmp_path:
     analyzer = services["audio-analyzer"]
     environment = analyzer["environment"]
     assert isinstance(environment, dict)
+    _assert_analyzer_environment_is_scoped(environment)
     assert analyzer["image"] == "ghcr.io/gearbox/apex-api:sha-abcdef0-analyzer"
     assert "AUDIO_ANALYSIS_ENABLED" not in environment
-    assert not any(
-        name.startswith(
-            (
-                "XAI_",
-                "MODEL_STUDIO_",
-                "STRIPE_",
-                "GOOGLE_",
-                "SUNO_",
-                "NOWPAYMENTS_",
-                "VASTAI_",
-                "AISHA_",
-            )
-        )
-        for name in environment
-    )
 
 
 def test_settings_accepts_rendered_analyzer_environment(
@@ -255,6 +262,7 @@ def test_split_staging_analyzer_image_is_profile_gated_and_uses_the_api_tag(
     analyzer = services["audio-analyzer"]
     environment = analyzer["environment"]
     assert isinstance(environment, dict)
+    _assert_analyzer_environment_is_scoped(environment)
     assert analyzer["image"] == "ghcr.io/gearbox/apex-api:sha-abcdef0-analyzer"
     assert not analyzer.get("build")
     assert not analyzer.get("ports")
@@ -272,6 +280,7 @@ def test_portainer_staging_runs_the_derived_analyzer_image_without_a_profile(
     analyzer = services["audio-analyzer"]
     environment = analyzer["environment"]
     assert isinstance(environment, dict)
+    _assert_analyzer_environment_is_scoped(environment)
     assert analyzer["image"] == "ghcr.io/gearbox/apex-api:sha-abcdef0-analyzer"
     assert "profiles" not in analyzer
     assert not analyzer.get("build")

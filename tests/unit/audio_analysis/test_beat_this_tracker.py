@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import sys
-from types import ModuleType
-from typing import TYPE_CHECKING, Any
+from types import ModuleType, SimpleNamespace
+from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import Mock, call
 
 import numpy as np
@@ -14,6 +14,7 @@ from src.audio_analysis.beat_this_tracker import BeatThisTracker
 from src.audio_analysis.types import DECODE_SAMPLE_RATE, DecodedAudio
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
 pytestmark = pytest.mark.unit
@@ -22,18 +23,16 @@ pytestmark = pytest.mark.unit
 def _fake_modules(
     monkeypatch: pytest.MonkeyPatch,
     *,
-    beats: tuple[float, ...] = (0.5, 1.0),
-    downbeats: tuple[float, ...] = (0.5,),
+    beats: Sequence[float | np.floating[Any]] = (0.5, 1.0),
+    downbeats: Sequence[float | np.floating[Any]] = (0.5,),
 ) -> tuple[Mock, Mock]:
-    torch = ModuleType("torch")
-    torch.set_num_threads = Mock()
-    inference = ModuleType("beat_this.inference")
+    torch = SimpleNamespace(set_num_threads=Mock())
     model = Mock(return_value=(beats, downbeats))
-    inference.Audio2Beats = Mock(return_value=model)
+    inference = SimpleNamespace(Audio2Beats=Mock(return_value=model))
     beat_this = ModuleType("beat_this")
-    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setitem(sys.modules, "torch", cast("ModuleType", torch))
     monkeypatch.setitem(sys.modules, "beat_this", beat_this)
-    monkeypatch.setitem(sys.modules, "beat_this.inference", inference)
+    monkeypatch.setitem(sys.modules, "beat_this.inference", cast("ModuleType", inference))
     return torch.set_num_threads, inference.Audio2Beats
 
 
