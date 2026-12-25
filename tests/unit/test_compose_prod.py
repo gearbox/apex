@@ -343,3 +343,54 @@ def test_prod_uses_cf_client_ip_and_keeps_tunnel_token_out_of_commands(
     assert rendered["name"] == "apex-prod"
     assert environment["TRUSTED_IP_HEADER"] == "cf-connecting-ip"
     assert _TUNNEL_TOKEN not in str(cloudflared.get("command", ""))
+
+
+# Settings that size the analyzer or exist only for it; everything else it shares with the API.
+_ANALYZER_OWN_SETTINGS = {
+    "AUDIO_ANALYSIS_CHECKPOINT",
+    "AUDIO_ANALYSIS_TORCH_THREADS",
+    "DB_MAX_OVERFLOW",
+    "DB_POOL_SIZE",
+}
+_STACKS = {
+    "prod": (_BASE, _PROD),
+    "split-staging": (_BASE, _STAGING),
+    "portainer": (_PORTAINER,),
+}
+_OVERRIDES = {
+    "POSTGRES_DB": "other_db",
+    "POSTGRES_USER": "other_user",
+    "R2_BUCKET_NAME": "other-bucket",
+    "REDIS_URL": "redis://other-redis:6379/1",
+    "STUDIO_ENABLED": "true",
+}
+
+
+@pytest.mark.parametrize("overrides", [{}, _OVERRIDES], ids=["defaults", "overridden"])
+@pytest.mark.parametrize("stack", _STACKS)
+def test_the_analyzer_uses_the_same_backing_services_as_the_api(
+    stack: str, overrides: dict[str, str]
+) -> None:
+    _compose_available()
+    files = _STACKS[stack]
+    env = _clean_environment(files, {**_required_values(*files), **overrides})
+    env["COMPOSE_PROFILES"] = "audio-analyzer"
+    command = ["docker", "compose", "--project-directory", str(_ROOT), "--env-file", os.devnull]
+    for path in files:
+        command += ["-f", str(path)]
+    result = subprocess.run(  # noqa: S603 - invokes the local Compose CLI with synthetic values.
+        [*command, "config", "--format", "json"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    services = json.loads(result.stdout)["services"]
+    assert services["audio-analyzer"]["container_name"].endswith("-staging") is (stack != "prod")
+    api = services["api"]["environment"]
+    analyzer = services["audio-analyzer"]["environment"]
+
+    shared = _ANALYZER_ALLOWED_ENVIRONMENT - _ANALYZER_OWN_SETTINGS
+    assert {name: analyzer[name] for name in shared} == {name: api.get(name) for name in shared}

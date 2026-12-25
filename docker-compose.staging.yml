@@ -268,7 +268,11 @@ services:
   audio-analyzer:
     image: ${API_IMAGE:?API_IMAGE is required (e.g. ghcr.io/yourorg/apex-api:staging)}-analyzer
     build: !reset null
+    container_name: apex-audio-analyzer-staging
     environment:
+      # The API's staging defaults, not the base file's: same database, same bucket.
+      DATABASE_URL: "postgresql+asyncpg://${POSTGRES_USER:-apex_staging}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-apex_staging}"
+      R2_BUCKET_NAME: ${R2_BUCKET_NAME:-apex-staging}
       ENVIRONMENT: "staging"
       LOG_LEVEL: "DEBUG"
       LOG_FORMAT: "json"
