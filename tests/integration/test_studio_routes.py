@@ -55,7 +55,7 @@ from src.db.models.library import LibraryProject
 from src.db.models.studio import StudioDocumentVersion
 from src.db.models.user import User
 from src.studio.errors import StudioError
-from tests.legal_support import TEST_LEGAL_DIGEST, TEST_LEGAL_REGISTRY
+from tests.legal_support import TEST_LEGAL_REGISTRY, current_legal_digest
 from tests.library_holds_support import provide_track_service
 from tests.studio_support import make_lyrics, make_plan, make_section, to_json
 
@@ -139,11 +139,11 @@ def _build_app(
     return app
 
 
-def _bearer(
-    user_id: UUID, *, product: str = "vex", digest: str | None = TEST_LEGAL_DIGEST
-) -> dict[str, str]:
+def _bearer(user_id: UUID, *, product: str = "vex", digest: str | None = None) -> dict[str, str]:
     token, _ = JWTService(JWTConfig(secret_key=SECRET)).create_access_token(
-        user_id, product_id=product, legal_digest=digest
+        user_id,
+        product_id=product,
+        legal_digest=digest or current_legal_digest(product),
     )
     return {"Authorization": f"Bearer {token}"}
 

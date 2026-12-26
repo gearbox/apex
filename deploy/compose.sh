@@ -18,7 +18,9 @@ case "$env_name" in
     compose+=(-f "$root/docker-compose.dev.yml")
     ;;
   prod)
-    config="${APEX_SECRETS_DIR:-$root/../apex-secrets}/environments/prod/config.env"
+    # Exported: the overlay mounts the published legal documents from this checkout.
+    export APEX_SECRETS_DIR="${APEX_SECRETS_DIR:-$root/../apex-secrets}"
+    config="$APEX_SECRETS_DIR/environments/prod/config.env"
     [ -f "$config" ] || { echo "compose: no config at $config" >&2; exit 1; }
     # A fixed project name: volumes must not depend on the checkout's directory name.
     compose+=(--project-name apex-prod --env-file "$config" -f "$root/docker-compose.prod.yml")

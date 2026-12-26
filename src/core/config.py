@@ -22,7 +22,7 @@ from src.core.constants import (
     PROVISIONING_REF_PATTERN,
     validate_dev_ref_is_route_safe,
 )
-from src.core.enums import GitHubAuthMode, StudioRunKind, WorkerMode
+from src.core.enums import GitHubAuthMode, Product, StudioRunKind, WorkerMode
 from src.core.host_suffixes import host_matches_suffixes, is_host_suffix, parse_host_suffixes
 from src.core.llm_models import (
     LlmModelEntry,
@@ -34,7 +34,7 @@ from src.core.llm_models import (
 )
 from src.core.llm_tracing import TracingEnabledError, force_tracing_off
 from src.core.origins import normalize_allowed_origins
-from src.core.product import MCP_FEATURE
+from src.core.product import MCP_FEATURE, ProductConfig
 from src.core.product_registry import PRODUCT_REGISTRY
 from src.core.suno_scopes import SUNO_LINK_REQUIRED_SCOPES, SUNO_SPEND_SCOPE
 from src.core.topup_pricing import build_tiers
@@ -2293,9 +2293,18 @@ class Settings(BaseSettings):
     )
 
     # Product
+    served_products: Annotated[frozenset[Product], *JsonListFromEnv] = Field(
+        default=frozenset(PRODUCT_REGISTRY),
+        min_length=1,
+        description=(
+            "Products this deployment serves (env SERVED_PRODUCTS, a JSON array; blank = all). "
+            "A request for any other product is refused as unknown, and only served products need "
+            "legal documents, CORS origins and MCP endpoints."
+        ),
+    )
     default_product: str = Field(
         default="vex",
-        description="Default product slug for localhost/dev requests.",
+        description="Default product slug for localhost/dev requests. Must be a served product.",
     )
 
     # Per-product app URLs (for email links)
@@ -2850,6 +2859,13 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def validate_default_product_is_served(self) -> "Settings":
+        """The container health check calls localhost, which resolves to the default product."""
+        if self.default_product not in self.served_products:
+            raise ValueError("default_product must be one of served_products")
+        return self
+
+    @model_validator(mode="after")
     def validate_oauth_config(self) -> "Settings":
         """Fail loud on a half-configured OAuth client (per product, per provider).
 
@@ -2910,7 +2926,7 @@ class Settings(BaseSettings):
             )
         if not self.mcp_enabled:
             return self
-        for product in PRODUCT_REGISTRY.values():
+        for product in self.served_product_configs:
             if not product.has_feature(MCP_FEATURE):
                 continue
             name = f"API_PUBLIC_URL_{product.slug.upper()}"
@@ -3453,6 +3469,11 @@ class Settings(BaseSettings):
         """
         _secret, source = self._nowpayments_ipn_secret_with_source(product_id)
         return source
+
+    @property
+    def served_product_configs(self) -> tuple[ProductConfig, ...]:
+        """Configs of the served products, in registry order."""
+        return tuple(c for p, c in PRODUCT_REGISTRY.items() if p in self.served_products)
 
     def app_url_for(self, product_slug: str) -> str:
         """Frontend base URL for a product (``app_url_{slug}``).

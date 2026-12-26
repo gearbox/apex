@@ -15,6 +15,7 @@ from litestar.status_codes import (
     HTTP_201_CREATED,
     HTTP_202_ACCEPTED,
     HTTP_402_PAYMENT_REQUIRED,
+    HTTP_403_FORBIDDEN,
     HTTP_404_NOT_FOUND,
     HTTP_409_CONFLICT,
     HTTP_503_SERVICE_UNAVAILABLE,
@@ -59,7 +60,8 @@ from src.api.services.gpu_session.service import (
 )
 from src.api.services.vastai.exceptions import NoCapacityError, VastAIError
 from src.core.config import Settings
-from src.core.enums import GpuSessionStatus, UserRole
+from src.core.enums import GpuSessionStatus, ModelType, UserRole
+from src.core.product import ProductConfig
 from src.db.repositories.gpu_session_deployment import GpuSessionDeploymentRepository
 from src.db.repositories.gpu_session_operation import GpuSessionOperationRepository
 from src.db.repositories.job import JobRepository
@@ -123,8 +125,12 @@ class GpuSessionController(Controller):
         gpu_session_service: GpuSessionService,
         billing_service: BillingService,
         product_id: str,
+        product_config: ProductConfig,
     ) -> Response[GpuSessionResponse | ErrorEnvelope]:
         """Start a new GPU session for a model."""
+        if refused := _refuse_model(data.model, product_config):
+            return refused
+
         bundle_override = data.bundle_override
         if bundle_override is not None:
             from src.db.repositories import UserRepository
@@ -392,8 +398,12 @@ class GpuSessionController(Controller):
         data: Annotated[AttachDeploymentRequest, Body()],
         gpu_session_deployment_service: GpuSessionDeploymentService,
         product_id: str,
+        product_config: ProductConfig,
     ) -> Response[DeploymentMutationResponse | ErrorEnvelope]:
         """Attach a new model to a running session, provisioned additively (P4)."""
+        if refused := _refuse_model(data.model, product_config):
+            return refused
+
         try:
             deployment, operation = await gpu_session_deployment_service.attach(
                 session_id=session_id,
@@ -465,6 +475,17 @@ class GpuSessionController(Controller):
             ),
             status_code=HTTP_202_ACCEPTED,
         )
+
+
+def _refuse_model(model: ModelType, product: ProductConfig) -> Response[Any] | None:
+    """403 before anything is rented, for a model the product could never generate with."""
+    if product.is_model_allowed(model):
+        return None
+    return _error(
+        HTTP_403_FORBIDDEN,
+        "model_not_allowed",
+        f"Model '{model.value}' is not available on {product.display_name}",
+    )
 
 
 def _error(status_code: int, error: str, message: str) -> Response[Any]:

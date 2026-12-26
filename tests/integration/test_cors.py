@@ -12,7 +12,7 @@ from litestar import Litestar, get
 from litestar.testing import TestClient
 
 from src.api.cors import build_cors_config
-from src.core.product_registry import SYNTHARA_CONFIG, VEX_CONFIG
+from src.core.product_registry import PRODUCT_REGISTRY, SYNTHARA_CONFIG, VEX_CONFIG
 
 # Derived from the real registry rather than hardcoded, so this file never
 # needs to spell out the product's actual domain.
@@ -29,7 +29,10 @@ def _make_app(debug: bool = False) -> Litestar:
     async def dummy() -> dict[str, str]:
         return {"ok": "1"}
 
-    return Litestar(route_handlers=[dummy], cors_config=build_cors_config(debug=debug))
+    return Litestar(
+        route_handlers=[dummy],
+        cors_config=build_cors_config(PRODUCT_REGISTRY.values(), debug=debug),
+    )
 
 
 # ---------------------------------------------------------------------------

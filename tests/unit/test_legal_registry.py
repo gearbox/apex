@@ -19,8 +19,8 @@ import structlog
 from src.api.services.legal.errors import LegalDocumentNotFoundError, LegalRegistryError
 from src.api.services.legal.registry import LegalDocumentRegistry, content_sha256, normalize_content
 from src.core.enums import LegalDocumentType, Product
-from src.core.product_registry import SYNTHARA_CONFIG, VEX_CONFIG
-from tests.legal_support import make_legal_document, make_legal_registry
+from src.core.product_registry import VEX_CONFIG
+from tests.legal_support import NO_LEGAL_CONFIG, make_legal_document, make_legal_registry
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -221,7 +221,7 @@ class TestRequiredAvailability:
             _terms_manifest(("2026-10-01", True)),
             {"vex/terms/2026-10-01.md": "a\n"},
         )
-        _load(root, products=(TERMS_ONLY, SYNTHARA_CONFIG))
+        _load(root, products=(TERMS_ONLY, NO_LEGAL_CONFIG))
 
 
 class TestCurrentResolution:
@@ -413,7 +413,7 @@ class TestProductionHygiene:
 
 class TestRequiredDigest:
     def test_empty_required_set_has_no_digest(self) -> None:
-        assert make_legal_registry().required_digest(SYNTHARA_CONFIG, today=V2) is None
+        assert make_legal_registry().required_digest(NO_LEGAL_CONFIG, today=V2) is None
 
     def test_digest_format_matches_spec(self) -> None:
         registry = make_legal_registry()

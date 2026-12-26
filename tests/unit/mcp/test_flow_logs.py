@@ -138,8 +138,13 @@ async def test_no_secret_of_a_whole_flow_reaches_a_log(
     jwt = JWTService(JWTConfig(secret_key="unit-mcp-flow-secret-key-32-bytes-long"))
     app.state["jwt_service"] = jwt
     app.state["token_revocation"] = TokenRevocationService(None, max_token_ttl_seconds=0)
-    app.state["legal_registry"] = make_legal_registry()
-    session_token, _ = jwt.create_access_token(user_id, product_id="synthara")
+    legal = make_legal_registry()
+    app.state["legal_registry"] = legal
+    session_token, _ = jwt.create_access_token(
+        user_id,
+        product_id="synthara",
+        legal_digest=legal.required_digest(SYNTHARA_CONFIG, today=datetime.now(UTC).date()),
+    )
     signed_in = {"Authorization": f"Bearer {session_token}"}
     caplog.set_level(logging.DEBUG)
 

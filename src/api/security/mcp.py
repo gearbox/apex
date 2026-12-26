@@ -16,7 +16,6 @@ from urllib.parse import urlsplit
 from litestar.exceptions import NotFoundException
 
 from src.core.product import MCP_FEATURE
-from src.core.product_registry import PRODUCT_REGISTRY
 from src.oauth_server import AUTHORIZATION_SERVER_METADATA_PATH, PROTECTED_RESOURCE_METADATA_PREFIX
 
 if TYPE_CHECKING:
@@ -96,7 +95,7 @@ def build_mcp_endpoints(settings: Settings) -> dict[str, McpEndpoints]:
     if not settings.mcp_enabled:
         return {}
     endpoints: dict[str, McpEndpoints] = {}
-    for product in PRODUCT_REGISTRY.values():
+    for product in settings.served_product_configs:
         issuer = settings.api_public_url_for(product.slug)
         if not product.has_feature(MCP_FEATURE) or not issuer:
             continue

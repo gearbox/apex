@@ -211,7 +211,7 @@ class TestRegisterValidation:
         if case == "missing":
             submission = submission[1:]
         elif case == "extra":
-            product = "synthara"  # requires nothing → every entry is extra
+            product = "synthara"  # it requires no sensitive-data consent
         elif case == "duplicate":
             submission = [*submission, submission[0]]
         elif case == "version":
@@ -310,7 +310,7 @@ class TestRegisterRecords:
 
 
 class TestDigestInTokens:
-    """C8 — register/login/refresh tokens carry lgl; synthara tokens don't."""
+    """C8 — register/login/refresh tokens carry lgl, of the user's own product."""
 
     async def test_vex_register_login_refresh_carry_lgl(self, db_session: AsyncSession) -> None:
         registry = make_legal_registry()
@@ -335,14 +335,18 @@ class TestDigestInTokens:
             assert payload is not None
             assert payload.legal_digest == expected
 
-    async def test_synthara_tokens_have_no_lgl(self, db_session: AsyncSession) -> None:
+    async def test_synthara_tokens_carry_their_own_lgl(self, db_session: AsyncSession) -> None:
         registry = make_legal_registry()
+        expected = registry.required_digest(SYNTHARA_CONFIG, today=_today())
+        assert expected != registry.required_digest(VEX_CONFIG, today=_today())
         auth = _auth(db_session, registry, _jwt())
         _, registered = await auth.register(
             email="c8-synthara@example.com",
             password=PASSWORD,
             product_id="synthara",
-            accepted_documents=[],
+            accepted_documents=accept_all_current(
+                registry, product=Product.SYNTHARA, today=_today()
+            ),
             context=CONTEXT,
         )
         _, logged_in = await auth.login(
@@ -350,7 +354,7 @@ class TestDigestInTokens:
         )
         refreshed, _ = await auth.refresh_tokens(logged_in.refresh_token)
         for pair in (registered, logged_in, refreshed):
-            assert "lgl" not in _claims(pair.access_token)
+            assert _claims(pair.access_token)["lgl"] == expected
 
 
 class TestReacceptanceFlow:

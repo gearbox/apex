@@ -25,6 +25,7 @@ from litestar.response import Response, ServerSentEvent, Stream
 from litestar.status_codes import HTTP_200_OK, HTTP_400_BAD_REQUEST, HTTP_404_NOT_FOUND
 
 from src.core.enums import SoftDeleteOutcome
+from src.core.product_registry import VEX_CONFIG
 from tests.legal_support import TEST_REQUEST_CONTEXT
 
 if TYPE_CHECKING:
@@ -2664,6 +2665,7 @@ class TestGpuSessionRouteHandlers:
                 gpu_session_service=gpu_session_service,
                 billing_service=billing_service,
                 product_id="vex",
+                product_config=VEX_CONFIG,
             )
         assert response.status_code == 201
 
@@ -2688,6 +2690,7 @@ class TestGpuSessionRouteHandlers:
             gpu_session_service=gpu_session_service,
             billing_service=billing_service,
             product_id="vex",
+            product_config=VEX_CONFIG,
         )
         assert response.status_code == 409
 
@@ -2710,6 +2713,7 @@ class TestGpuSessionRouteHandlers:
             gpu_session_service=gpu_session_service,
             billing_service=billing_service,
             product_id="vex",
+            product_config=VEX_CONFIG,
         )
         assert response.status_code == 402
 
@@ -2732,6 +2736,7 @@ class TestGpuSessionRouteHandlers:
             gpu_session_service=gpu_session_service,
             billing_service=billing_service,
             product_id="vex",
+            product_config=VEX_CONFIG,
         )
         assert response.status_code == 503
 
@@ -2754,6 +2759,7 @@ class TestGpuSessionRouteHandlers:
             gpu_session_service=gpu_session_service,
             billing_service=billing_service,
             product_id="vex",
+            product_config=VEX_CONFIG,
         )
         assert response.status_code == 503
 
@@ -3062,6 +3068,7 @@ class TestGpuSessionRouteHandlers:
                     gpu_session_service=AsyncMock(),
                     billing_service=billing_service,
                     product_id="vex",
+                    product_config=VEX_CONFIG,
                 )
 
     def test_stop_confirmation_response_excludes_bundle_name(self) -> None:
@@ -3101,6 +3108,7 @@ class TestGpuSessionRouteHandlers:
                 data=data,
                 gpu_session_deployment_service=service,
                 product_id="vex",
+                product_config=VEX_CONFIG,
             )
         assert response.status_code == 202
 
@@ -3120,6 +3128,7 @@ class TestGpuSessionRouteHandlers:
             data=data,
             gpu_session_deployment_service=service,
             product_id="vex",
+            product_config=VEX_CONFIG,
         )
         assert response.status_code == 409
 
@@ -3143,6 +3152,7 @@ class TestGpuSessionRouteHandlers:
             data=data,
             gpu_session_deployment_service=service,
             product_id="vex",
+            product_config=VEX_CONFIG,
         )
         assert response.status_code == 409
 
@@ -3162,6 +3172,7 @@ class TestGpuSessionRouteHandlers:
             data=data,
             gpu_session_deployment_service=service,
             product_id="vex",
+            product_config=VEX_CONFIG,
         )
         assert response.status_code == 404
 
@@ -3181,6 +3192,7 @@ class TestGpuSessionRouteHandlers:
             data=data,
             gpu_session_deployment_service=service,
             product_id="vex",
+            product_config=VEX_CONFIG,
         )
         assert response.status_code == 404
 

@@ -17,7 +17,7 @@
 | Product | Required documents |
 |---|---|
 | `vex` | `terms`, `privacy`, `sensitive_data_consent` |
-| `synthara` | none yet. Send `accepted_documents: []`; nothing is enforced. |
+| `synthara` | `terms`, `privacy` |
 
 Always derive the list from `GET /v1/legal/current` instead of hardcoding it.
 
@@ -71,7 +71,7 @@ All endpoints are product-scoped by the usual `Origin` / `Host` / `X-Product-Id`
 
 ### `GET /v1/legal/current` (public)
 
-Returns the current version of each **required** document: `{ documents: LegalDocumentMeta[] }`. For synthara, `documents` is `[]`.
+Returns the current version of each **required** document: `{ documents: LegalDocumentMeta[] }`. `documents` is `[]` for a product that requires none.
 
 ### `GET /v1/legal/documents/{doc_type}` (public)
 
@@ -100,7 +100,7 @@ Returns `LegalStatusResponse` for the caller. The re-acceptance screen must show
   "email": "…",
   "password": "…",
   "display_name": "…",               // optional
-  "accepted_documents": [            // REQUIRED. [] for synthara.
+  "accepted_documents": [            // REQUIRED: exactly the /current set.
     { "doc_type": "terms", "version": "2026-10-01", "sha256": "…" },
     { "doc_type": "privacy", "version": "2026-10-01", "sha256": "…" },
     { "doc_type": "sensitive_data_consent", "version": "2026-10-01", "sha256": "…" }
@@ -173,6 +173,8 @@ A version published with `requires_reacceptance = false` (for example a typo fix
 
 Production startup rejects unresolved drafting placeholders. Markdown links are safe to use in any of these forms when their reference definition exists in the same document: inline (`[text](url)`), full reference (`[text][label]`), collapsed reference (`[text][]`), and shortcut reference (`[label]`). Definitions (`[label]: url`) and GFM task-list markers (`- [x]`) are also allowed. Undefined bracket spans are treated as placeholders and fail production startup.
 
+`legal/synthara` holds **templates**. Their bracketed operator fields are filled in by `tools/publish_legal.py` in the private `apex-secrets` repository, and production serves only those published copies (`LEGAL_DOCUMENTS_DIR`). The operator's identity therefore never enters this public repository. Staging serves the templates, so users there see the brackets. The `sha256` a client echoes back is the hash of the copy its environment serves.
+
 The manifest's `sha256` is the SHA-256 of the UTF-8 markdown after line endings are normalized to LF. Do not edit a published version in place: add a new dated file and its manifest entry. An operator may correct a manifest hash only for a version that has never been accepted anywhere.
 
 ---
@@ -186,5 +188,4 @@ Backend operators can commit a future-dated version up to 14 days ahead, as the 
 ## 7. Out of scope (next arcs)
 
 - **OAuth signup:** implemented — the post-callback signup screen reuses the same payload via `POST /v1/auth/oauth/complete-signup` (source `signup`). See `docs/contracts/oauth-contract.md`.
-- **Synthara documents:** `required_legal_documents` is empty until they exist.
 - **Email notification** of upcoming versions.

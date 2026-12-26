@@ -151,8 +151,8 @@ SYNTHARA_CONFIG = ProductConfig(
     ),
     features=frozenset({"organizations", "studio", "mcp"}),
     cookie_domain="synthara.app",
-    # required_legal_documents deliberately left empty: synthara legal documents
-    # are a named follow-up (see docs/contracts/legal-documents-contract.md).
+    # No sensitive-data consent: synthara is SFW-only.
+    required_legal_documents=frozenset({LegalDocumentType.TERMS, LegalDocumentType.PRIVACY}),
 )
 
 

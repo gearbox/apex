@@ -32,6 +32,7 @@ from src.db.models.legal import LegalAcceptance
 from src.db.repositories.legal import LegalAcceptanceRepository
 from tests.legal_support import (
     DEFAULT_LEGAL_VERSION,
+    NO_LEGAL_CONFIG,
     accept_all_current,
     accepted,
     make_legal_document,
@@ -116,12 +117,12 @@ class TestValidateSubmission:
 
     def test_empty_required_set_accepts_empty_submission(self) -> None:
         service, _, _ = _service()
-        assert service.validate_submission(SYNTHARA_CONFIG, [], today=TODAY) == ()
+        assert service.validate_submission(NO_LEGAL_CONFIG, [], today=TODAY) == ()
 
     def test_empty_required_set_rejects_any_submission(self) -> None:
         service, _, _ = _service()
         with pytest.raises(LegalSubmissionIncompleteError):
-            service.validate_submission(SYNTHARA_CONFIG, accept_all_current(), today=TODAY)
+            service.validate_submission(NO_LEGAL_CONFIG, accept_all_current(), today=TODAY)
 
     def test_wrong_version_is_stale_with_current_detail(self) -> None:
         service, _, _ = _service()
@@ -381,10 +382,10 @@ class TestSatisfiedDigestAndStatus:
     async def test_empty_required_set_skips_db(self) -> None:
         service, repo, _ = _service()
         assert (
-            await service.satisfied_digest(user_id=uuid4(), product=SYNTHARA_CONFIG, today=TODAY)
+            await service.satisfied_digest(user_id=uuid4(), product=NO_LEGAL_CONFIG, today=TODAY)
             is None
         )
-        status = await service.status(user_id=uuid4(), product=SYNTHARA_CONFIG, today=TODAY)
+        status = await service.status(user_id=uuid4(), product=NO_LEGAL_CONFIG, today=TODAY)
         assert status.documents == ()
         assert status.all_satisfied is True
         repo.latest_per_type.assert_not_awaited()

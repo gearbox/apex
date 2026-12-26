@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import re
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from litestar.config.cors import CORSConfig
 
-from src.core.product_registry import PRODUCT_REGISTRY
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from src.core.product import ProductConfig
 
 CORS_ALLOWED_HEADERS: Final = (
     "Authorization",
@@ -28,10 +31,10 @@ CORS_EXPOSED_HEADERS: Final = (
 )
 
 
-def build_cors_config(*, debug: bool) -> CORSConfig:
-    """Origins come from the product registry, never hard-coded brand strings. A wildcard
+def build_cors_config(products: Iterable[ProductConfig], *, debug: bool) -> CORSConfig:
+    """Origins come from the served products, never hard-coded brand strings. A wildcard
     origin is invalid with credentials, so matching is done by regex."""
-    domains = sorted({d for pc in PRODUCT_REGISTRY.values() for d in pc.domains})
+    domains = sorted({d for pc in products for d in pc.domains})
     escaped = "|".join(re.escape(d) for d in domains)
     if debug:
         origin_regex = rf"^(https://([a-z0-9-]+\.)?({escaped})|http://localhost(:\d+)?)$"

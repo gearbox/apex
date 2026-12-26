@@ -9,24 +9,54 @@ from __future__ import annotations
 
 import sys
 from datetime import UTC, datetime
+from pathlib import Path
+from typing import Final
 
-from src.api.services.legal.errors import LegalRegistryError
-from src.api.services.legal.registry import LegalDocumentRegistry
+import msgspec
+
+from src.api.services.legal.errors import LegalDocumentNotFoundError, LegalRegistryError
+from src.api.services.legal.registry import (
+    MANIFEST_FILENAME,
+    LegalDocumentRegistry,
+    LegalManifest,
+)
 from src.core.config import Settings
-from src.core.product_registry import PRODUCT_REGISTRY
 from src.llm.registry import LlmModelRegistry, LlmRegistryError
+
+RELEASE_LEGAL_DIR: Final = Path("legal")
+"""The templates in this image. Production serves filled copies of them from elsewhere."""
+
+
+def _unpublished(published: LegalDocumentRegistry, settings: Settings) -> list[str]:
+    """Name every document version of this release that has no published copy."""
+    templates = msgspec.toml.decode(
+        (RELEASE_LEGAL_DIR / MANIFEST_FILENAME).read_bytes(), type=LegalManifest
+    )
+    problems: list[str] = []
+    for product in sorted(settings.served_products):
+        for doc_type, entries in templates.get(product, {}).items():
+            for entry in entries:
+                try:
+                    published.get(product, doc_type, entry.version)
+                except LegalDocumentNotFoundError:
+                    problems.append(
+                        f"{product}/{doc_type}/{entry.version} is in this release but not in "
+                        f"{settings.legal_documents_dir}: publish it first"
+                    )
+    return problems
 
 
 def check(settings: Settings) -> list[str]:
     """Return one message per failed check; empty means the API can start."""
     problems: list[str] = []
     try:
-        LegalDocumentRegistry.load(
+        published = LegalDocumentRegistry.load(
             settings.legal_documents_dir,
-            products=PRODUCT_REGISTRY.values(),
+            products=settings.served_product_configs,
             environment=settings.environment,
             today=datetime.now(UTC).date(),
         )
+        problems.extend(_unpublished(published, settings))
     except LegalRegistryError as exc:
         problems.append(str(exc))
     if settings.llm_required:

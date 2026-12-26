@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -11,6 +12,10 @@ import sys
 from pathlib import Path
 
 import pytest
+
+from src.cli.preflight import check
+from src.core.config import Settings
+from src.core.enums import Product
 
 _ROOT = Path(__file__).resolve().parents[2]
 _DEPLOY = _ROOT / "deploy"
@@ -408,9 +413,6 @@ def test_deploy_lock_busy_exits_before_git_or_compose(tmp_path: Path) -> None:
 def test_preflight_reports_production_placeholders_and_llm_setting_names(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from src.cli.preflight import check
-    from src.core.config import Settings
-
     legal_root = tmp_path / "legal"
     shutil.copytree(_ROOT / "legal", legal_root)
     monkeypatch.delenv("XAI_API_KEY", raising=False)
@@ -438,6 +440,50 @@ def test_preflight_reports_production_placeholders_and_llm_setting_names(
     assert not any("placeholder" in problem.lower() for problem in staging_problems)
     assert any("llm_models[grok]" in problem for problem in production_problems)
     assert all("XAI_API_KEY=" not in problem for problem in production_problems)
+
+
+def _published_synthara(root: Path, versions: dict[str, str]) -> Path:
+    """A private legal folder: synthara only, filled in, one version per document."""
+    lines = ["[synthara]"]
+    for doc_type, version in versions.items():
+        path = root / "synthara" / doc_type / f"{version}.md"
+        path.parent.mkdir(parents=True)
+        path.write_text("Filled in.\n", encoding="utf-8")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        lines.append(
+            f'{doc_type} = [{{ version = {version}, requires_reacceptance = true, sha256 = "{digest}" }}]'
+        )
+    (root / "manifest.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return root
+
+
+def _synthara_production(legal_documents_dir: Path) -> Settings:
+    return Settings(
+        _env_file=None,  # pyright: ignore[reportCallIssue]
+        jwt_secret_key="test-only-jwt-secret-for-preflight-tests",
+        environment="production",
+        served_products=frozenset({Product.SYNTHARA}),
+        default_product="synthara",
+        legal_documents_dir=legal_documents_dir,
+    )
+
+
+def test_preflight_passes_for_one_product_with_its_documents_published(tmp_path: Path) -> None:
+    released = {
+        path.parent.name: path.stem for path in (_ROOT / "legal" / "synthara").glob("*/*.md")
+    }
+
+    assert check(_synthara_production(_published_synthara(tmp_path, released))) == []
+
+
+def test_preflight_names_a_released_version_that_is_not_published(tmp_path: Path) -> None:
+    published = _published_synthara(tmp_path, {"terms": "2026-01-01", "privacy": "2026-01-01"})
+
+    problems = check(_synthara_production(published))
+
+    assert len(problems) == 2
+    assert all("publish it first" in problem for problem in problems)
+    assert any("synthara/privacy/" in problem for problem in problems)
 
 
 def test_makefile_dev_targets_use_compose_wrapper() -> None:

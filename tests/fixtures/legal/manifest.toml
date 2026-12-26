@@ -11,3 +11,7 @@ privacy = [
 sensitive_data_consent = [
   { version = 2020-01-01, requires_reacceptance = true, sha256 = "4da064c58c19bd4c0df948aa75937b1c05949a84bcefde9ad59b0681fe9e9c00" },
 ]
+
+[synthara]
+terms = [{ version = 2020-01-01, requires_reacceptance = true, sha256 = "594939d856885cbadd69d0f112fd67f5f98fa5827e18d906b12cc6f47f6152c1" }]
+privacy = [{ version = 2020-01-01, requires_reacceptance = true, sha256 = "85cca84db8f44756f4f441486e49d8c418f9763ad7303982d1d342264fbc150e" }]

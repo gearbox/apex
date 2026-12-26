@@ -18,7 +18,7 @@ from litestar.testing import TestClient
 from src.api.app import external_provider_error_handler
 from src.api.cors import CORS_EXPOSED_HEADERS, build_cors_config
 from src.core.external_providers import ExternalProviderError
-from src.core.product_registry import VEX_CONFIG
+from src.core.product_registry import PRODUCT_REGISTRY, VEX_CONFIG
 from src.integrations.suno.errors import PROCESSING_RETRY_AFTER_S, SunoProcessing
 
 pytestmark = pytest.mark.unit
@@ -43,7 +43,7 @@ def _app() -> Litestar:
 
     return Litestar(
         route_handlers=[processing],
-        cors_config=build_cors_config(debug=False),
+        cors_config=build_cors_config(PRODUCT_REGISTRY.values(), debug=False),
         exception_handlers={ExternalProviderError: external_provider_error_handler},
     )
 
@@ -64,7 +64,7 @@ def test_the_app_uses_the_shared_policy(monkeypatch: pytest.MonkeyPatch, debug: 
         cors = app_module.create_app().cors_config
     finally:
         get_settings.cache_clear()
-    expected = build_cors_config(debug=debug)
+    expected = build_cors_config(PRODUCT_REGISTRY.values(), debug=debug)
     assert cors is not None
     assert cors.expose_headers == expected.expose_headers
     assert cors.allow_origin_regex == expected.allow_origin_regex
