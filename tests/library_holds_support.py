@@ -65,7 +65,7 @@ from src.studio.services.track import TrackService
 from src.studio.services.track_audio import TrackAudioService
 from src.studio.services.track_release import TrackReleaseService
 from src.studio.services.version import DocumentVersionService
-from tests.legal_support import TEST_LEGAL_DIGEST, TEST_LEGAL_REGISTRY
+from tests.legal_support import TEST_LEGAL_REGISTRY, current_legal_digest
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -369,12 +369,12 @@ SECRET = "test_secret_key_for_testing_only_256bits_long"
 RETENTION_DAYS = 7
 
 
-def bearer(
-    user_id: UUID, *, product: str = "vex", digest: str | None = TEST_LEGAL_DIGEST
-) -> dict[str, str]:
+def bearer(user_id: UUID, *, product: str = "vex", digest: str | None = None) -> dict[str, str]:
     """An ``Authorization`` header for ``user_id`` (a stale ``digest`` makes mutations 428)."""
     token, _ = JWTService(JWTConfig(secret_key=SECRET)).create_access_token(
-        user_id, product_id=product, legal_digest=digest
+        user_id,
+        product_id=product,
+        legal_digest=digest or current_legal_digest(product),
     )
     return {"Authorization": f"Bearer {token}"}
 

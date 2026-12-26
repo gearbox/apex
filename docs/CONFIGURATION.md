@@ -328,6 +328,13 @@ enabled (independently of `*_VIDEO_WORKER_IN_PROCESS`); a standalone worker is o
 
 ---
 
+### Products
+
+| Variable | Default | Type | Description |
+|----------|---------|------|-------------|
+| `SERVED_PRODUCTS` | every product (blank = every product) | JSON array | Products this deployment serves, e.g. `["synthara"]`. A request for any other product is refused as unknown (`400 unknown_product`), and only served products need legal documents, CORS origins and MCP endpoints. **Required in production.** |
+| `DEFAULT_PRODUCT` | `vex` | `str` | Product of a `localhost` request, the container health check included. Must be a served product. **Required in production.** |
+
 ### Legal Documents
 
 | Variable | Default | Type | Description |

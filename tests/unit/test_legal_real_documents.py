@@ -2,7 +2,7 @@
 
 Runs with ``environment="development"`` because the real vex documents still
 contain template placeholders (which would, by design, fail a production
-start). ``today`` is pinned to the first effective date so this test doesn't
+start). ``today`` is pinned to the first date on which every product has its documents so this test doesn't
 depend on the calendar.
 """
 
@@ -20,7 +20,7 @@ from src.core.product_registry import PRODUCT_REGISTRY
 pytestmark = pytest.mark.unit
 
 REPO_LEGAL_DIR = Path(__file__).resolve().parents[2] / "legal"
-FIRST_EFFECTIVE = date(2026, 10, 1)
+FIRST_EFFECTIVE = date(2026, 12, 25)
 
 
 def test_real_legal_directory_loads_for_every_product() -> None:

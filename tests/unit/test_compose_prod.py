@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from src.core.config import Settings
+from src.core.enums import Product
 
 _ROOT = Path(__file__).resolve().parents[2]
 _BASE = _ROOT / "docker-compose.yml"
@@ -69,6 +70,8 @@ def _required_values(*paths: Path) -> dict[str, str]:
             "VAPID_PUBLIC_KEY": "test-only-vapid-public-key",
             "VAPID_SUBJECT": "mailto:ops@example.invalid",
             "CLOUDFLARE_TUNNEL_TOKEN": _TUNNEL_TOKEN,
+            "SERVED_PRODUCTS": '["synthara"]',
+            "DEFAULT_PRODUCT": "synthara",
         }
     )
     return values
@@ -192,7 +195,7 @@ def _render_portainer(tmp_path: Path) -> dict[str, object]:
     return json.loads(result.stdout)
 
 
-def test_rendered_prod_has_no_published_ports_or_builds_or_api_volumes(
+def test_rendered_prod_publishes_no_port_and_mounts_only_the_legal_documents(
     tmp_path: Path,
 ) -> None:
     _compose_available()
@@ -202,7 +205,14 @@ def test_rendered_prod_has_no_published_ports_or_builds_or_api_volumes(
 
     assert all(not service.get("ports") for service in services.values())
     assert all(not service.get("build") for service in services.values())
-    assert not services["api"].get("volumes")
+    (mount,) = services["api"]["volumes"]
+    assert mount["source"] == str(tmp_path / "apex-secrets" / "legal" / "published")
+    assert mount["target"] == services["api"]["environment"]["LEGAL_DOCUMENTS_DIR"]
+    assert mount["read_only"] is True
+    # Compose omits false-valued fields when it renders its normalized JSON model.
+    # Pin the source YAML setting as well as the rendered mount to prove a missing
+    # published folder will fail instead of being created as an empty directory.
+    assert re.search(r"^\s+create_host_path: false$", _PROD.read_text(), re.MULTILINE)
 
 
 def test_prod_analyzer_is_hidden_without_profile_and_safe_when_enabled(tmp_path: Path) -> None:
@@ -327,6 +337,7 @@ def test_settings_accepts_rendered_prod_api_environment(
     settings = Settings(_env_file=None)  # pyright: ignore[reportCallIssue]
 
     assert settings.environment == "production"
+    assert settings.served_products == {Product.SYNTHARA}
 
 
 def test_prod_uses_cf_client_ip_and_keeps_tunnel_token_out_of_commands(

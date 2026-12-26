@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -20,7 +21,12 @@ from src.api.services.legal.registry import (
     content_sha256,
 )
 from src.core.enums import LegalDocumentType, Product
-from src.core.product_registry import VEX_CONFIG
+from src.core.product_registry import (
+    PRODUCT_REGISTRY,
+    SYNTHARA_CONFIG,
+    VEX_CONFIG,
+    get_product_config_by_slug,
+)
 from src.db.repositories.legal import LegalAcceptanceRepository
 
 if TYPE_CHECKING:
@@ -32,6 +38,8 @@ if TYPE_CHECKING:
 
 FIXTURE_LEGAL_DIR = Path(__file__).parent / "fixtures" / "legal"
 DEFAULT_LEGAL_VERSION = date(2020, 1, 1)
+NO_LEGAL_CONFIG = replace(SYNTHARA_CONFIG, required_legal_documents=frozenset())
+"""A product that requires no legal documents; no real product does."""
 ALL_LEGAL_TYPES: tuple[LegalDocumentType, ...] = tuple(sorted(LegalDocumentType))
 
 
@@ -55,9 +63,13 @@ def make_legal_document(
 
 
 def make_legal_registry(*documents: LegalDocument) -> LegalDocumentRegistry:
-    """Registry of the given documents, or vex x all three types at 2020-01-01."""
+    """Registry of the given documents, or every product's required ones at 2020-01-01."""
     if not documents:
-        documents = tuple(make_legal_document(t) for t in ALL_LEGAL_TYPES)
+        documents = tuple(
+            make_legal_document(t, product=config.product)
+            for config in PRODUCT_REGISTRY.values()
+            for t in sorted(config.required_legal_documents)
+        )
     return LegalDocumentRegistry(documents)
 
 
@@ -115,6 +127,13 @@ TEST_LEGAL_DIGEST = TEST_LEGAL_REGISTRY.required_digest(
     VEX_CONFIG,
     today=date.today(),  # noqa: DTZ011 — test helper
 )
+
+
+def current_legal_digest(product_id: str) -> str | None:
+    """The ``lgl`` claim of a user of ``product_id`` who accepted ``make_legal_registry()``."""
+    config = get_product_config_by_slug(product_id)
+    today = date.today()  # noqa: DTZ011 — test helper
+    return make_legal_registry().required_digest(config, today=today)
 
 
 def vex_product_scope(app: ASGIApp) -> ASGIApp:

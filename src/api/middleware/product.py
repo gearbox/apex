@@ -29,7 +29,8 @@ class ProductMiddleware(AbstractMiddleware):
 
     Sets scope["state"]["product_config"] and scope["state"]["product_id"].
     Adds X-Product-Id response header.
-    Returns 400 if no product can be resolved (404 on the MCP and OAuth server paths).
+    Returns 400 if no product can be resolved, or if this deployment does not serve it
+    (404 on the MCP and OAuth server paths).
     """
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -67,6 +68,13 @@ class ProductMiddleware(AbstractMiddleware):
             if host in ("localhost", "127.0.0.1", "0.0.0.0"):  # noqa: S104
                 settings = get_settings()
                 product_config = resolve_product_by_slug(settings.default_product)
+
+        # A known product that this deployment does not serve is as unknown as any other host.
+        if (
+            product_config is not None
+            and product_config.product not in get_settings().served_products
+        ):
+            product_config = None
 
         if product_config is None:
             import msgspec

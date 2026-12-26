@@ -630,7 +630,7 @@ def create_app() -> Litestar:
     settings = get_settings()
     configure_logging(settings)
 
-    cors_config = build_cors_config(debug=settings.debug)
+    cors_config = build_cors_config(settings.served_product_configs, debug=settings.debug)
 
     # /mcp and its tools exist only when MCP is served; the other MCP routes are always
     # mounted and answer 404 through mcp_feature_guard.

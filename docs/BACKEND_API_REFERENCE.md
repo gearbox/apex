@@ -1408,7 +1408,7 @@ Request: {
 Response: GpuSessionResponse
 Status:   201 Created
 Errors:   402 insufficient_balance,
-          403 (bundle_override is admin-only),
+          403 (model_not_allowed: the product can't use this model; or bundle_override is admin-only),
           409 session_already_exists (active session for same user+product+model),
           503 (no_gpu_capacity | provisioning_failed)
 Note:     `in_flight_job_count` is always 0 in the creation response.

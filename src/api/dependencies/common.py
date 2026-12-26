@@ -138,7 +138,7 @@ from src.core.config import Settings, get_settings
 from src.core.enums import Provider, WorkerMode
 from src.core.llm_tracing import force_tracing_off
 from src.core.product import ProductConfig  # noqa: TC001
-from src.core.product_registry import PRODUCT_REGISTRY, get_product_config_by_slug
+from src.core.product_registry import get_product_config_by_slug
 from src.core.redis import get_redis_client
 from src.db import DatabaseManager, init_db
 from src.db.repositories import (
@@ -1529,7 +1529,7 @@ async def init_services(settings: Settings) -> JWTService:
     # validates startup; every request re-resolves "current" with its own date.
     _services.legal_registry = LegalDocumentRegistry.load(
         settings.legal_documents_dir,
-        products=PRODUCT_REGISTRY.values(),
+        products=settings.served_product_configs,
         environment=settings.environment,
         today=datetime.now(UTC).date(),
     )
@@ -1539,7 +1539,7 @@ async def init_services(settings: Settings) -> JWTService:
     # registry of the (product, provider) pairs that are allowed + configured.
     _services.oauth_http_client = httpx.AsyncClient(timeout=settings.oauth_http_timeout_seconds)
     _services.oauth_registry = OAuthProviderRegistry.build(
-        settings, _services.oauth_http_client, PRODUCT_REGISTRY.values()
+        settings, _services.oauth_http_client, settings.served_product_configs
     )
 
     # Initialize database

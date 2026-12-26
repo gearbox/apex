@@ -32,8 +32,15 @@ services:
     build: !reset null
     # cloudflared (below) is the only way in; publish nothing (Docker bypasses ufw).
     ports: !reset []
-    # Drop the base bind mount of ./config: nothing reads it.
-    volumes: !reset []
+    # Replaces the base bind mount of ./config, which nothing reads. The operator's identity
+    # stays out of this public repo: the filled documents come from the private one.
+    volumes: !override
+      - type: bind
+        source: ${APEX_SECRETS_DIR:?set by deploy/compose.sh}/legal/published
+        target: /app/legal-published
+        read_only: true
+        bind:
+          create_host_path: false
     environment:
       DEBUG: "false"
       # --- Deployment identity ---
@@ -41,6 +48,12 @@ services:
       # (app.build_info). MUST differ between staging and production — with the
       # default (`development`) both would use identical lease keys.
       ENVIRONMENT: "production"
+
+      # --- Products and legal documents ---
+      # A JSON array. Required, so that a product never goes live by default.
+      SERVED_PRODUCTS: ${SERVED_PRODUCTS:?SERVED_PRODUCTS is required}
+      DEFAULT_PRODUCT: ${DEFAULT_PRODUCT:?DEFAULT_PRODUCT is required}
+      LEGAL_DOCUMENTS_DIR: /app/legal-published
 
       # --- Rate limiting: client IP trust ---
       # cloudflared is the only path in and no port is published, so Cloudflare's

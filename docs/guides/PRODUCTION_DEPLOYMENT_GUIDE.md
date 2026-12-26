@@ -113,7 +113,9 @@ production credentials; do not copy credentials from development or staging.
 Generate the database passwords with `openssl rand -hex 32`. These values are embedded in
 connection URLs, so do not use `@`, `/`, `#` or `%` in them.
 
-Create `environments/prod/config.env` for non-secret settings. It must include the production
+Create `environments/prod/config.env` for non-secret settings. `SERVED_PRODUCTS` (a JSON array)
+and `DEFAULT_PRODUCT` are required: a product that is not listed does not exist on this host. Leave
+out the settings of products and features that are not served. It must include the production
 R2 account and private bucket, public asset bucket and URLs, product app/API URLs, Google OAuth
 client IDs, email sender and support addresses, VAPID public key and subject, LLM/Studio/Suno/MCP
 settings, external token active key, Model Studio base URL, and GPU session IDs/domains and pinned
@@ -121,6 +123,21 @@ provisioning script ref when GPU sessions are enabled. Keep placeholders out of 
 file; the secrets-repository validator rejects `CHANGE_ME` and secret-looking keys there.
 `EMAIL_FROM_ADDRESS` and `SUPPORT_EMAIL` must use real product addresses, never the Compose
 `@apex.ai` defaults.
+
+### Publish the legal documents
+
+Production serves the copies in `legal/published/` of the secrets repository, which the Compose
+overlay mounts read-only. This keeps the operator's name and address out of the public repository.
+Fill in `legal/operator.toml` once, then publish from an Apex checkout of the commit to deploy:
+
+```bash
+uv run --script tools/publish_legal.py ../apex/legal
+git add legal && git commit
+```
+
+Repeat this before deploying a release with a new document version; preflight names a version that
+is not published. The tool never changes a published version. When the operator's details change,
+publish a new dated version in Apex first, then update `operator.toml` and publish.
 
 ## 5. Check out both repositories
 

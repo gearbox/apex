@@ -23,8 +23,8 @@ from src.api.security.guards import LEGAL_EXEMPT_OPT, _enforce_legal_acceptance
 from src.api.security.jwt import JWTConfig, JWTService, TokenPayload
 from src.api.services.legal.errors import LegalAcceptanceRequiredError
 from src.api.services.token_revocation import TokenRevocationService
-from src.core.product_registry import SYNTHARA_CONFIG, VEX_CONFIG
-from tests.legal_support import make_legal_registry
+from src.core.product_registry import VEX_CONFIG
+from tests.legal_support import NO_LEGAL_CONFIG, make_legal_registry
 
 if TYPE_CHECKING:
     from litestar.handlers import BaseRouteHandler
@@ -136,10 +136,10 @@ class TestGuardBlocksMutations:
             resp = client.post("/exempt", headers=_headers(jwt_service))
         assert resp.status_code == HTTP_201_CREATED
 
-    def test_product_without_requirements_passes(self, jwt_service: JWTService) -> None:
+    def test_synthara_is_enforced_too(self, jwt_service: JWTService) -> None:
         with TestClient(app=_app(jwt_service)) as client:
             resp = client.post("/mutate", headers=_headers(jwt_service, product="synthara"))
-        assert resp.status_code == HTTP_201_CREATED
+        assert resp.status_code == 428
 
     def test_missing_registry_is_a_wiring_error(self, jwt_service: JWTService) -> None:
         app = _app(jwt_service)
@@ -234,8 +234,8 @@ def _connection(method: str, product: Any = VEX_CONFIG) -> MagicMock:
     return connection
 
 
-def test_synthara_connection_never_enforced() -> None:
+def test_a_product_without_requirements_is_never_enforced() -> None:
     handler = MagicMock()
     handler.opt = {}
     payload = TokenPayload(sub=str(uuid4()), exp=0, iat=0, jti="j", product_id="synthara")
-    _enforce_legal_acceptance(_connection("POST", SYNTHARA_CONFIG), handler, payload)
+    _enforce_legal_acceptance(_connection("POST", NO_LEGAL_CONFIG), handler, payload)

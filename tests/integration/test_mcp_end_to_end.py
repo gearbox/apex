@@ -51,7 +51,7 @@ from src.db.repositories.user import UserRepository
 from src.studio.services.memory import MemoryService
 from src.studio.services.track_release import TrackReleaseService
 from tests.integration.pg_locks import wait_for_row_lock_waiter
-from tests.legal_support import make_legal_registry
+from tests.legal_support import current_legal_digest, make_legal_registry
 from tests.mcp_support import ISSUER, RESOURCE, FakeStoreRedis, no_revocation
 from tests.oauth_server_fakes import CHALLENGE, CLAUDE_CALLBACK, VERIFIER
 from tests.revocation_support import FakeRedis
@@ -93,7 +93,11 @@ class Apex:
 
     def signed_in(self, user: User) -> dict[str, str]:
         """The headers of this user's browser session."""
-        token, _ = self.jwt.create_access_token(user.id, product_id=user.product_id)
+        token, _ = self.jwt.create_access_token(
+            user.id,
+            product_id=user.product_id,
+            legal_digest=current_legal_digest(user.product_id),
+        )
         return {"Authorization": f"Bearer {token}"}
 
 
@@ -1230,7 +1234,9 @@ async def test_approval_after_termination_is_refused(
         # A new sign-in can approve the still-pending request.
         revocation.revoked_on_call = None
         revocation.calls = 0
-        token, _ = apex.jwt.create_access_token(user_id, product_id=product_id)
+        token, _ = apex.jwt.create_access_token(
+            user_id, product_id=product_id, legal_digest=current_legal_digest(product_id)
+        )
         approved = await _decide(http, request_id, {"Authorization": f"Bearer {token}"}, "approve")
 
     assert approved.status_code == 200, approved.text
@@ -1385,9 +1391,10 @@ async def test_the_decision_is_behind_the_legal_gate(
     apex = build_apex()
     registry = make_legal_registry()
     assert registry.required_digest(VEX_CONFIG, today=datetime.now(UTC).date()) is not None
+    stale, _ = apex.jwt.create_access_token(user.id, product_id="vex")
 
     async with apex.http(VEX_ISSUER) as http:
-        response = await _decide(http, "any", apex.signed_in(user), "approve")
+        response = await _decide(http, "any", {"Authorization": f"Bearer {stale}"}, "approve")
 
     assert response.status_code == 428, response.text
     assert response.json()["error"] == "legal_acceptance_required"
@@ -1430,7 +1437,7 @@ async def test_nothing_of_mcp_exists_where_it_is_not_served(
     if case == "product_without_mcp":
         without = replace(SYNTHARA_CONFIG, features=SYNTHARA_CONFIG.features - {"mcp"})
         registry = {**PRODUCT_REGISTRY, Product.SYNTHARA: without}
-        monkeypatch.setattr("src.api.security.mcp.PRODUCT_REGISTRY", registry)
+        monkeypatch.setattr("src.core.config.PRODUCT_REGISTRY", registry)
     overrides: dict[str, Any] = {"mcp_enabled": False} if case == "mcp_off" else {}
     apex = build_apex(**overrides)
 
