@@ -158,7 +158,7 @@ class AuthController(Controller):
 
         The first verification also pays out the product's sign-up bonus, if it has one.
         The token is single-use and expires after 24 hours.
-        Returns 400 for invalid, expired, or already-used tokens.
+        Returns 400 for invalid, expired, or already-used tokens, and for a closed account.
         """
         try:
             verified = await email_verification_service.verify_email(data.token, session=session)
@@ -173,7 +173,7 @@ class AuthController(Controller):
                 ),
                 status_code=HTTP_200_OK,
             )
-        except InvalidTokenError:
+        except (InvalidTokenError, UserNotFoundError):
             return Response(
                 content=ErrorEnvelope(
                     error="invalid_token",

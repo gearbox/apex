@@ -6,6 +6,8 @@ Revises: 075
 * ``signup_bonus_settings``: one row per product, edited in the admin panel. Synthara starts at
   300 tokens and 100 bonuses per day; a product without a row gives no bonus.
 * ``signup_bonuses``: at most one row per user, and per inbox and product.
+* Every admin with a linked Telegram account is subscribed to ``signup_bonus.held``, as in 029, 032
+  and 034: nothing else tells them that users are waiting.
 
 Users who verified their email before this revision get nothing. The values are literals on
 purpose: this migration does not move when the application does.
@@ -22,6 +24,8 @@ revision: str = "076"
 down_revision: str | Sequence[str] | None = "075"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
+
+_NOTIFICATION_CLASS = "signup_bonus.held"
 
 
 def upgrade() -> None:
@@ -78,8 +82,23 @@ def upgrade() -> None:
         ["product_id", "status", "created_at"],
     )
 
+    op.execute(
+        sa.text("""
+            INSERT INTO admin_notification_preferences
+                (id, user_id, product_id, notification_class, min_interval_seconds)
+            SELECT gen_random_uuid(), atl.user_id, atl.product_id, :notification_class, 0
+            FROM admin_telegram_links atl
+            ON CONFLICT (user_id, product_id, notification_class) DO NOTHING
+        """).bindparams(notification_class=_NOTIFICATION_CLASS)
+    )
+
 
 def downgrade() -> None:
-    # The ledger keeps its ``signup_bonus`` rows: balances don't change.
+    # ``token_transactions`` keeps its rows of type ``signup_bonus``: balances don't change.
+    op.execute(
+        sa.text(
+            "DELETE FROM admin_notification_preferences WHERE notification_class = :notification_class"
+        ).bindparams(notification_class=_NOTIFICATION_CLASS)
+    )
     op.drop_table("signup_bonuses")
     op.drop_table("signup_bonus_settings")

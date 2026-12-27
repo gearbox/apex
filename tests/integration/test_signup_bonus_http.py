@@ -251,6 +251,21 @@ async def test_verifying_reports_the_bonus_and_publishes_after_the_commit(api: A
     assert api.committed_before_publish == [True]
 
 
+async def test_a_closed_account_gets_the_ordinary_invalid_link_answer(api: Api) -> None:
+    user = await api.user()
+    token = await AuthTokenRepository(api.session).create_verification_token(user.id)
+    user.is_active = False
+    await api.session.flush()
+
+    async with api.client() as client:
+        response = await client.post("/v1/auth/verify-email", json={"token": token})
+
+    assert response.status_code == 400
+    assert response.json()["error"] == "invalid_token"
+    assert user.email_verified_at is None
+    assert api.published == []
+
+
 async def test_a_held_bonus_is_released_from_the_panel(api: Api) -> None:
     admin = await api.user(UserRole.SUPERADMIN)
     first, second = await api.user(), await api.user()

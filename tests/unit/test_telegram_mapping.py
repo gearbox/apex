@@ -492,7 +492,7 @@ class TestSignupBonusHeld:
         assert notification is not None
         assert notification.notification_class == NotificationClass.SIGNUP_BONUS_HELD
         assert notification.product_id == "synthara"
-        assert "100 bonuses in 24 hours" in notification.text
+        assert "daily limit reached: <b>100</b>" in notification.text
         assert "release it" in notification.text
 
     def test_the_class_is_product_scoped_and_catalogued(self) -> None:

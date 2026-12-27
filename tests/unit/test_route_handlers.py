@@ -225,7 +225,7 @@ class TestUserRouteHandlers:
         response = await UserController.update_profile.fn(  # type: ignore[attr-defined]
             MagicMock(),
             current_user_id=uuid4(),
-            data=self._make_data(display_name="Alice", email="alice@example.com"),
+            data=self._make_data(display_name="Alice"),
             user_service=user_service,
             product_config=MagicMock(),
         )
@@ -246,22 +246,6 @@ class TestUserRouteHandlers:
                 user_service=user_service,
                 product_config=MagicMock(),
             )
-
-    async def test_update_profile_returns_400_on_email_exists(self) -> None:
-        from src.api.routes.user import UserController
-        from src.api.services.user import EmailAlreadyExistsError
-
-        user_service = AsyncMock()
-        user_service.update_profile = AsyncMock(side_effect=EmailAlreadyExistsError("email taken"))
-
-        response = await UserController.update_profile.fn(  # type: ignore[attr-defined]
-            MagicMock(),
-            current_user_id=uuid4(),
-            data=self._make_data(email="taken@example.com"),
-            user_service=user_service,
-            product_config=MagicMock(),
-        )
-        assert response.status_code == HTTP_400_BAD_REQUEST
 
     async def test_update_profile_returns_400_on_age_verification_error(self) -> None:
         from src.api.routes.user import UserController

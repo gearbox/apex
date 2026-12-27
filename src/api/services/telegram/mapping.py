@@ -261,8 +261,8 @@ def _map_signup_bonus_held(envelope: OpsEventEnvelope) -> OpsNotification:
     payload = msgspec.json.decode(envelope.payload, type=SignupBonusHeldOpsPayload)
     text = (
         f"{_tag(envelope.product_id)} ⏸ <b>Sign-up bonuses on hold</b>\n"
-        f"the limit of {payload.daily_limit} bonuses in 24 hours is reached. New users can sign "
-        f"up, but their bonus waits until you release it in the admin panel"
+        f"daily limit reached: <b>{payload.daily_limit}</b> · new users can still sign up, but "
+        f"their bonus waits until you release it in the admin panel"
     )
     return OpsNotification(
         notification_class=NotificationClass.SIGNUP_BONUS_HELD,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import cast
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -39,6 +40,11 @@ def _make_session() -> AsyncMock:
 
 _APP_URLS = {"vex": "https://vex.test", "synthara": "https://synthara.test"}
 _BRANDS = {"vex": "vex.pics", "synthara": "Synthara"}
+
+
+def _grant(svc: EmailVerificationService) -> AsyncMock:
+    """The bonus double's ``grant``, typed as the mock it is."""
+    return cast("AsyncMock", svc._signup_bonus.grant)
 
 
 def _make_user(
@@ -158,7 +164,7 @@ class TestVerifyEmail:
 
         assert result.user is user
         assert result.bonus is None
-        svc._signup_bonus.grant.assert_not_awaited()
+        _grant(svc).assert_not_awaited()
 
     async def test_raises_invalid_token_error(self) -> None:
         session = AsyncMock()
@@ -268,7 +274,7 @@ class TestResetPassword:
 
         assert result is user
         user_repo.revoke_all_refresh_tokens.assert_awaited_once()
-        svc._signup_bonus.grant.assert_awaited_once_with(user, session=session)
+        _grant(svc).assert_awaited_once_with(user, session=session)
 
     async def test_bulk_revokes_access_tokens(self) -> None:
         """R1 (issue #142) — the highest-impact bulk-revocation gap: password
@@ -368,7 +374,7 @@ class TestResetPassword:
             await svc.reset_password("token", "new_password", session=session)
 
         user_repo.mark_email_verified_once.assert_not_awaited()
-        svc._signup_bonus.grant.assert_not_awaited()
+        _grant(svc).assert_not_awaited()
 
     async def test_raises_invalid_token_on_bad_token(self) -> None:
         session = AsyncMock()

@@ -48,30 +48,23 @@ class SignupBonusRepository:
             statement = statement.with_for_update().execution_options(populate_existing=True)
         return (await self._session.execute(statement)).scalar_one_or_none()
 
-    async def upsert_settings(
-        self,
-        product_id: str,
-        *,
-        tokens: int,
-        daily_limit: int,
-        updated_by: UUID,
-        updated_at: datetime,
+    async def lock_or_create_settings(
+        self, product_id: str, *, default_daily_limit: int
     ) -> SignupBonusSettings:
-        """Write the product's setting, creating its row on first use."""
-        values = {
-            "tokens": tokens,
-            "daily_limit": daily_limit,
-            "updated_by": updated_by,
-            "updated_at": updated_at,
-        }
-        statement = (
+        """The product's locked setting, created without a bonus on first use.
+
+        ``FOR UPDATE`` can't lock a row that doesn't exist, so two first changes would each start
+        from the defaults and one would undo the other. The insert makes the second one wait.
+        """
+        await self._session.execute(
             insert(SignupBonusSettings)
-            .values(product_id=product_id, **values)
-            .on_conflict_do_update(index_elements=["product_id"], set_=values)
-            .returning(SignupBonusSettings)
-            .execution_options(populate_existing=True)
+            .values(product_id=product_id, tokens=0, daily_limit=default_daily_limit)
+            .on_conflict_do_nothing()
         )
-        return (await self._session.execute(statement)).scalar_one()
+        settings = await self.get_settings(product_id, for_update=True)
+        if settings is None:
+            raise RuntimeError("signup_bonus_settings row vanished after its insert")
+        return settings
 
     # Bonuses
 
@@ -105,7 +98,7 @@ class SignupBonusRepository:
         return (await self._session.execute(statement)).scalar_one_or_none() is not None
 
     async def count_since(self, product_id: str, status: SignupBonusStatus, since: datetime) -> int:
-        """Bonuses in ``status`` that were earned at or after ``since``."""
+        """Bonuses in ``status`` that were *earned* at or after ``since``, whenever they were paid."""
         statement = select(func.count()).where(
             SignupBonus.product_id == product_id,
             SignupBonus.status == status.value,

@@ -22,23 +22,15 @@ from src.api.dependencies.common import get_product_config, get_product_id
 from src.api.dependencies.request_context import provide_request_context
 from src.api.middleware.product import ProductMiddleware
 from src.api.routes.auth import AuthController
-from src.api.services.age_verification import AgeVerificationService
 from src.api.services.email_verification import EmailVerificationService
-from src.api.services.token_revocation import TokenRevocationService
-from src.api.services.user import EmailAlreadyExistsError, UserService
 from src.core.config import Settings
 from src.core.product_registry import (
-    SYNTHARA_CONFIG,
-    VEX_CONFIG,
     get_product_config_by_slug,
 )
 from src.db.models.auth_tokens import PasswordResetToken
 from src.db.models.user import User
-from src.db.repositories.user import UserRepository
-from src.db.repositories.user_identity import UserIdentityRepository
 from tests.email_support import RecordingEmailService
-from tests.legal_support import make_legal_acceptance_service
-from tests.revocation_support import make_session_termination, make_session_termination_factory_noop
+from tests.revocation_support import make_session_termination_factory_noop
 from tests.signup_bonus_support import no_signup_bonus
 
 if TYPE_CHECKING:
@@ -180,59 +172,3 @@ async def test_w2_c_the_reset_token_belongs_to_the_requesting_products_account(
         owners = (await session.execute(PasswordResetToken.__table__.select())).all()
     owner_ids = {row.user_id for row in owners} & set(two_products.values())
     assert owner_ids == {two_products["synthara"]}
-
-
-def _user_service(session: AsyncSession) -> UserService:
-    repo = UserRepository(session)
-    return UserService(
-        repository=repo,
-        password_service=MagicMock(),
-        age_verification_service=AgeVerificationService(),
-        legal_acceptance_service=make_legal_acceptance_service(),
-        identity_repository=UserIdentityRepository(session),
-        session_termination=make_session_termination(
-            user_repo=repo,
-            token_revocation=TokenRevocationService(None, max_token_ttl_seconds=0),
-            session=session,
-        ),
-    )
-
-
-async def test_w2_d_email_change_only_collides_within_the_same_product(
-    db_session: AsyncSession, make_user: Any
-) -> None:
-    vex_user = await make_user(email="mover@example.com", product_id="vex")
-    vex_user_id = vex_user.id
-    await make_user(email="synthara-only@example.com", product_id="synthara")
-    await make_user(email="vex-taken@example.com", product_id="vex")
-    config = MagicMock()
-    config.age_gate = VEX_CONFIG.age_gate
-    service = _user_service(db_session)
-
-    # An address only the other brand knows is free for this product...
-    profile = await service.update_profile(
-        vex_user_id, product_config=config, email="synthara-only@example.com"
-    )
-    assert profile.email == "synthara-only@example.com"
-
-    # ...but one already used on this product is still rejected.
-    with pytest.raises(EmailAlreadyExistsError):
-        await service.update_profile(
-            vex_user_id, product_config=config, email="vex-taken@example.com"
-        )
-
-
-async def test_w2_d_synthara_user_can_take_an_address_only_vex_uses(
-    db_session: AsyncSession, make_user: Any
-) -> None:
-    synthara_user = await make_user(email="s-mover@example.com", product_id="synthara")
-    synthara_user_id = synthara_user.id
-    await make_user(email="vex-only@example.com", product_id="vex")
-    config = MagicMock()
-    config.age_gate = SYNTHARA_CONFIG.age_gate
-
-    profile = await _user_service(db_session).update_profile(
-        synthara_user_id, product_config=config, email="vex-only@example.com"
-    )
-
-    assert profile.email == "vex-only@example.com"

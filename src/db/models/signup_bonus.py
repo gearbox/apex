@@ -32,7 +32,7 @@ class SignupBonusSettings(Base):
     product_id: Mapped[str] = mapped_column(String(32), primary_key=True)
     tokens: Mapped[int] = mapped_column(Integer, nullable=False)
     daily_limit: Mapped[int] = mapped_column(Integer, nullable=False)
-    """Bonuses paid out in any 24 hours before further ones are held."""
+    """Of the bonuses earned in the last 24 hours, how many are paid immediately; the rest are held."""
     updated_by: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True),
         ForeignKey(
@@ -72,6 +72,8 @@ class SignupBonus(Base):
     inbox_key: Mapped[str] = mapped_column(String(64), nullable=False)
     tokens: Mapped[int] = mapped_column(Integer, nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False)
+    # When it was earned. No server default on purpose: CURRENT_TIMESTAMP is the start of the
+    # transaction, which may be long before the settings lock was won.
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     granted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 

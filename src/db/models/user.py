@@ -33,6 +33,9 @@ class User(Base):
         PG_UUID(as_uuid=True),
         primary_key=True,
     )
+    # Fixed for the life of the account. ``email_verified_at``, verification and reset links,
+    # Google account linking and the sign-up bonus all mean *this* address. A future email change
+    # must prove the new address first and only then switch.
     email: Mapped[str] = mapped_column(
         String(255),
         nullable=False,

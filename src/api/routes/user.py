@@ -32,7 +32,6 @@ from src.api.services.auth import AuthService
 from src.api.services.external_accounts import ExternalAccountClosure
 from src.api.services.legal.acceptance import RequestContext
 from src.api.services.user import (
-    EmailAlreadyExistsError,
     InvalidPasswordError,
     PasswordNotSetError,
     UserNotFoundError,
@@ -100,7 +99,6 @@ class UserController(Controller):
                 current_user_id,
                 product_config=product_config,
                 display_name=data.display_name,
-                email=data.email,
                 locale=data.locale.value if data.locale is not None else None,
                 age_confirmed=data.age_confirmed,
                 date_of_birth=data.date_of_birth,
@@ -109,16 +107,6 @@ class UserController(Controller):
 
         except UserNotFoundError as e:
             raise NotFoundException(detail="User not found") from e
-
-        except EmailAlreadyExistsError as e:
-            return Response(
-                content=ErrorEnvelope(
-                    error="email_exists",
-                    message=str(e),
-                    status_code=HTTP_400_BAD_REQUEST,
-                ),
-                status_code=HTTP_400_BAD_REQUEST,
-            )
 
         except AgeVerificationError as e:
             return Response(

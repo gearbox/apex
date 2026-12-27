@@ -13,6 +13,8 @@ Scope: billing events, top-up pricing, the sign-up bonus, and NowPayments operat
 **Sign-up bonus** (`src/api/services/signup_bonus.py`) — every path that sets `email_verified_at` for the first time calls `SignupBonusService.grant` in the same transaction: the verification link, a password reset, a Google claim, a Google signup. A new such path must do the same.
    - `signup_bonuses` allows one row per user and one per `(product_id, inbox_key)`. `inbox_key` folds case, `+tags` and Gmail dots, so a closed account or an alias earns nothing. Never check for an earlier bonus in the ledger.
    - Over `daily_limit` in 24 hours, a bonus is recorded as `held` at its amount, never dropped. Only an admin's release pays it.
+   - `daily_limit` counts bonuses by the day they were **earned** (`created_at`), never by `granted_at`: releasing a backlog must not hold today's users.
+   - The guard trusts that an address belongs to its account for good. `User.email` never changes; `PATCH /v1/users/me` refuses it.
    - The amount lives in `signup_bonus_settings`, never in `Settings`: admins change it at runtime.
 
 ## NowPayments dashboard requirements

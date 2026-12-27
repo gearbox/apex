@@ -275,6 +275,23 @@ async def test_releasing_pays_the_promised_amount_once(world: World) -> None:
     assert released.granted_at is not None
 
 
+async def test_releasing_a_backlog_does_not_hold_todays_users(world: World) -> None:
+    """The limit counts the day a bonus was earned, not the day it was released."""
+    await world.configure(300, daily_limit=1)
+    old = [await world.user() for _ in range(2)]
+    assert [await world.grant(user) for user in old] == [300, None]
+    async with world.session() as session, session.begin():
+        await session.execute(
+            update(SignupBonus)
+            .where(SignupBonus.product_id == PRODUCT)
+            .values(created_at=datetime.now(UTC) - timedelta(days=2))
+        )
+        await world.service.release_held(PRODUCT, actor_id=old[0].id, session=session)
+
+    assert await world.balance(old[1].id) == 300
+    assert await world.grant(await world.user()) == 300
+
+
 async def test_configure_audits_real_changes_only(world: World) -> None:
     admin = await world.user()
 
@@ -354,6 +371,36 @@ async def test_two_requests_verifying_one_user(world: World) -> None:
 
     assert await _race(world, user, user) == (300, None)
     assert await world.balance(user.id) == 300
+
+
+async def test_two_first_changes_keep_both_values(world: World) -> None:
+    """No row exists yet, so there is nothing for ``FOR UPDATE`` alone to lock."""
+    admin = await world.user()
+    pid: asyncio.Future[int] = asyncio.get_running_loop().create_future()
+
+    async def change(session: AsyncSession, tokens: int | None, daily_limit: int | None) -> None:
+        await world.service.configure(
+            PRODUCT, tokens=tokens, daily_limit=daily_limit, actor_id=admin.id, session=session
+        )
+
+    async def change_the_limit() -> None:
+        async with world.session() as session, session.begin():
+            pid.set_result(await backend_pid(session))
+            await change(session, None, 50)
+
+    async with world.session() as session, session.begin():
+        await change(session, 300, None)
+        task = asyncio.create_task(change_the_limit())
+        try:
+            await wait_until_blocked(world.engine, await pid)
+        except BaseException:
+            task.cancel()
+            raise
+    await task
+
+    async with world.session() as session:
+        overview = await world.service.overview(PRODUCT, session=session)
+    assert (overview.tokens, overview.daily_limit) == (300, 50)
 
 
 async def test_a_change_of_the_amount_applies_to_a_waiting_request(world: World) -> None:

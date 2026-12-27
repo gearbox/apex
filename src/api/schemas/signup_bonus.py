@@ -32,9 +32,10 @@ class SignupBonusResponse(msgspec.Struct, frozen=True, kw_only=True):
 
     tokens: int
     daily_limit: int
-    """Bonuses paid out in any 24 hours before further ones are held."""
+    """Of the bonuses earned in the last 24 hours, how many are paid immediately; the rest are held."""
     updated_at: datetime | None
     granted_last_24h: int
+    """Earned in the last 24 hours and paid: what ``daily_limit`` counts."""
     granted_total: int
     granted_tokens_total: int
     held: int

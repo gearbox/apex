@@ -13,14 +13,14 @@ from src.core.enums import SupportedLocale
 # -----------------------------------------------------------------------------
 
 
-class UpdateProfileRequest(msgspec.Struct, kw_only=True):
+class UpdateProfileRequest(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
     """Update user profile request.
 
-    All fields are optional - only provided fields are updated.
+    All fields are optional - only provided fields are updated. ``email`` is refused, not
+    ignored: see ``User.email``.
     """
 
     display_name: str | None = None
-    email: str | None = None
     locale: SupportedLocale | None = None
     age_confirmed: bool | None = None
     date_of_birth: date | None = None

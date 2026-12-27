@@ -35,10 +35,6 @@ class UserNotFoundError(UserServiceError):
     """User not found."""
 
 
-class EmailAlreadyExistsError(UserServiceError):
-    """Email is already taken."""
-
-
 class InvalidPasswordError(UserServiceError):
     """Current password is incorrect."""
 
@@ -112,7 +108,6 @@ class UserService:
         *,
         product_config: ProductConfig,
         display_name: str | None = None,
-        email: str | None = None,
         locale: str | None = None,
         age_confirmed: bool | None = None,
         date_of_birth: date | None = None,
@@ -123,7 +118,6 @@ class UserService:
             user_id: User ID.
             product_config: Active product config (used for age gate policy).
             display_name: New display name (optional).
-            email: New email (optional).
             locale: New locale (optional).
             age_confirmed: Age checkbox value (optional, for CHECKBOX products).
             date_of_birth: Date of birth (optional, for DATE_OF_BIRTH products).
@@ -133,22 +127,11 @@ class UserService:
 
         Raises:
             UserNotFoundError: If user not found.
-            EmailAlreadyExistsError: If new email is taken.
             AgeVerificationError: If age claim is invalid or DOB conflicts.
         """
         user = await self._repo.get_user(user_id)
         if user is None:
             raise UserNotFoundError(f"User {user_id} not found")
-
-        # Check email uniqueness if changing
-        if (
-            email is not None
-            and email.lower() != user.email
-            and await self._repo.email_exists(
-                email, product_id=user.product_id, exclude_user_id=user_id
-            )
-        ):
-            raise EmailAlreadyExistsError(f"Email {email} is already taken")
 
         # Validate age claim and compute desired values
         desired_verified_at, desired_dob = self._age_verification.verify(
@@ -172,7 +155,6 @@ class UserService:
 
         updated_user = await self._repo.update_user(
             user_id,
-            email=email,
             display_name=display_name,
             locale=locale,
             age_verified_at=new_age_verified_at,

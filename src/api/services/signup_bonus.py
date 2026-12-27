@@ -104,7 +104,8 @@ class SignupBonusService:
         if settings is None or settings.tokens == 0:
             return None
 
-        # Read after the lock: the wait for it must not shift the window.
+        # Read after the lock: the wait for it must not shift the window. The limit counts the
+        # bonuses *earned* in the window, so releasing a backlog doesn't hold today's users.
         now = datetime.now(UTC)
         since = now - LIMIT_WINDOW
         paid = await repo.count_since(user.product_id, SignupBonusStatus.GRANTED, since)
@@ -168,19 +169,18 @@ class SignupBonusService:
     ) -> SignupBonusOverview:
         """Change the amount or the limit; ``None`` keeps a value. Audited when it changes."""
         repo = SignupBonusRepository(session)
-        before = await repo.get_settings(product_id, for_update=True)
-        old_tokens = before.tokens if before is not None else 0
-        old_limit = before.daily_limit if before is not None else DEFAULT_DAILY_LIMIT
+        settings = await repo.lock_or_create_settings(
+            product_id, default_daily_limit=DEFAULT_DAILY_LIMIT
+        )
+        old_tokens, old_limit = settings.tokens, settings.daily_limit
         new_tokens = old_tokens if tokens is None else tokens
         new_limit = old_limit if daily_limit is None else daily_limit
         if (new_tokens, new_limit) != (old_tokens, old_limit):
-            await repo.upsert_settings(
-                product_id,
-                tokens=new_tokens,
-                daily_limit=new_limit,
-                updated_by=actor_id,
-                updated_at=datetime.now(UTC),
-            )
+            settings.tokens = new_tokens
+            settings.daily_limit = new_limit
+            settings.updated_by = actor_id
+            settings.updated_at = datetime.now(UTC)
+            await session.flush()
             await self._audit(
                 "signup_bonus.configure",
                 {

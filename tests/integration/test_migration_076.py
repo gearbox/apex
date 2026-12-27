@@ -31,6 +31,38 @@ _BONUS = """INSERT INTO signup_bonuses
     VALUES (gen_random_uuid(), :user, 'synthara', 'k', :tokens, :status, now(), {granted_at})"""
 
 
+_SUBSCRIBERS = """SELECT user_id FROM admin_notification_preferences
+    WHERE notification_class = 'signup_bonus.held'"""
+
+
+async def test_linked_admins_are_subscribed_to_the_alert(
+    fresh_database_url: str,  # noqa: F811
+) -> None:
+    url = fresh_database_url
+    _alembic(url, "upgrade", "075")
+    engine = create_async_engine(url, poolclass=NullPool)
+    try:
+        async with engine.begin() as connection:
+            admin = await connection.scalar(text(_USER))
+            await connection.execute(
+                text(
+                    "INSERT INTO admin_telegram_links (id, user_id, product_id, chat_id)"
+                    " VALUES (gen_random_uuid(), :user, 'synthara', 555)"
+                ),
+                {"user": admin},
+            )
+
+        _alembic(url, "upgrade", "076")
+        async with engine.connect() as connection:
+            assert (await connection.scalars(text(_SUBSCRIBERS))).all() == [admin]
+
+        _alembic(url, "downgrade", "075")
+        async with engine.connect() as connection:
+            assert (await connection.scalars(text(_SUBSCRIBERS))).all() == []
+    finally:
+        await engine.dispose()
+
+
 async def test_up_down_up_seeds_synthara_only_and_check_is_clean(
     fresh_database_url: str,  # noqa: F811
 ) -> None:
@@ -70,11 +102,9 @@ async def test_the_database_refuses_an_impossible_bonus(
 ) -> None:
     async with _rolled_back(db_engine) as connection:
         user = await connection.scalar(text(_USER))
+        statement = text(_BONUS.format(granted_at=granted_at))
         with pytest.raises(IntegrityError, match=constraint):
-            await connection.execute(
-                text(_BONUS.format(granted_at=granted_at)),
-                {"user": user, "tokens": tokens, "status": status},
-            )
+            await connection.execute(statement, {"user": user, "tokens": tokens, "status": status})
 
 
 async def test_a_deleted_user_takes_the_bonus_along(db_engine: AsyncEngine) -> None:

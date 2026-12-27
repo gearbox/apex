@@ -34,7 +34,12 @@ from uuid import UUID, uuid4
 import pytest
 from litestar import Litestar
 from litestar.di import Provide
-from litestar.status_codes import HTTP_200_OK, HTTP_201_CREATED, HTTP_401_UNAUTHORIZED
+from litestar.status_codes import (
+    HTTP_200_OK,
+    HTTP_201_CREATED,
+    HTTP_400_BAD_REQUEST,
+    HTTP_401_UNAUTHORIZED,
+)
 from litestar.testing import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -102,8 +107,10 @@ class TestUserControllerSmoke:
     def _make_app(self, user_service: AsyncMock) -> Litestar:
         return Litestar(
             route_handlers=[UserController],
+            middleware=[vex_product_scope],
             dependencies={
                 "user_service": Provide(lambda: user_service, sync_to_thread=False),
+                "product_config": Provide(lambda: VEX_CONFIG, sync_to_thread=False),
             },
         )
 
@@ -136,6 +143,26 @@ class TestUserControllerSmoke:
 
         assert resp.status_code == HTTP_401_UNAUTHORIZED
         mock_service.get_profile.assert_not_called()
+
+    def test_the_email_of_an_account_cannot_be_changed(
+        self, jwt_service: JWTService, auth_header: dict[str, str]
+    ) -> None:
+        """``email_verified_at`` must always mean the current address: see ``User.email``."""
+        mock_service = AsyncMock(spec=UserService)
+        app = self._make_app(mock_service)
+        app.state["jwt_service"] = jwt_service
+        app.state["token_revocation"] = TokenRevocationService(None, max_token_ttl_seconds=0)
+        app.state["legal_registry"] = TEST_LEGAL_REGISTRY
+
+        with TestClient(app=app) as client:
+            resp = client.patch(
+                "/v1/users/me",
+                headers=auth_header,
+                json={"display_name": "Ilka", "email": "other@example.com"},
+            )
+
+        assert resp.status_code == HTTP_400_BAD_REQUEST
+        mock_service.update_profile.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
