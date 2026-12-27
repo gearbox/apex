@@ -69,7 +69,8 @@ async def validate_and_patch_user(
 
     Raises:
         PermissionDeniedException: Self-modification or target is superadmin.
-        ValidationException: Invalid role value (system, superadmin).
+        ValidationException: Invalid role value (system, superadmin), or reactivating an account
+            its owner closed.
         NotFoundException: User not found.
     """
     if user_id == admin_user_id:
@@ -90,6 +91,12 @@ async def validate_and_patch_user(
         if target_role == UserRole.SUPERADMIN.value:
             raise PermissionDeniedException(
                 detail="Cannot modify superadmin users via this endpoint. Use /v1/admin/manage/"
+            )
+    elif data.is_active:
+        inactive = await repo.get_user(user_id)
+        if inactive is not None and inactive.closed_at is not None:
+            raise ValidationException(
+                detail="The owner closed this account, and it will be erased. It can't be reactivated"
             )
 
     user = await repo.update_user_admin(

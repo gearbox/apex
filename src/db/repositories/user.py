@@ -227,7 +227,10 @@ class UserRepository:
         return user
 
     async def soft_delete_user(self, user_id: UUID) -> User | None:
-        """Soft delete a user by setting is_active to False.
+        """Close a user's own account: inactive now, erased after ``ACCOUNT_ERASURE_DELAY_DAYS``.
+
+        Only an active account gets ``closed_at``. One that is closed already keeps its first date,
+        and one an admin deactivated is not erased because its user still had an access token.
 
         Args:
             user_id: User ID to deactivate.
@@ -235,7 +238,14 @@ class UserRepository:
         Returns:
             Updated User if found, None otherwise.
         """
-        return await self.update_user(user_id, is_active=False)
+        user = await self.get_user(user_id)
+        if user is None:
+            return None
+        if user.is_active:
+            user.is_active = False
+            user.closed_at = datetime.now(UTC)
+            await self._session.flush()
+        return user
 
     async def mark_email_verified_once(self, user_id: UUID) -> tuple[User | None, bool]:
         """Mark an active user's email verified only if it was not already verified.

@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.exc import DBAPIError, IntegrityError
 
 
 def violated_constraint(exc: IntegrityError, candidates: frozenset[str]) -> str | None:
@@ -32,3 +32,9 @@ def violated_constraint(exc: IntegrityError, candidates: frozenset[str]) -> str 
         if any(quoted in message for message in messages):
             return candidate
     return None
+
+
+def constraint_name(exc: DBAPIError) -> str | None:
+    """Return the constraint the driver names, if it names one, for a log line."""
+    name = getattr(getattr(exc.orig, "__cause__", None), "constraint_name", None)
+    return name if isinstance(name, str) else None

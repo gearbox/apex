@@ -6,7 +6,17 @@ from datetime import date, datetime
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Index, String, Text, text
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKey,
+    Index,
+    String,
+    Text,
+    text,
+)
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -98,6 +108,11 @@ class User(Base):
         index=True,
     )
 
+    # Set by self-closure only, never by an admin: the account is erased some time after it.
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Set by an operator while a closed account must be preserved.
+    erasure_hold_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
     email_verified_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
@@ -178,6 +193,8 @@ class User(Base):
         ),
         Index("ix_users_email_active", "email", "is_active"),
         Index("ix_users_product", "product_id"),
+        Index("ix_users_closed_at", "closed_at", postgresql_where=text("closed_at IS NOT NULL")),
+        CheckConstraint("closed_at IS NULL OR NOT is_active", name="ck_users_closed_is_inactive"),
     )
 
     def __repr__(self) -> str:

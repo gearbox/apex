@@ -328,6 +328,18 @@ enabled (independently of `*_VIDEO_WORKER_IN_PROCESS`); a standalone worker is o
 
 ---
 
+### Account erasure
+
+Closing an account deactivates it. A worker then erases it: files under `users/{id}/` first, then the rows. The privacy policy promises this within 30 days.
+
+| Variable | Default | Type | Description |
+|----------|---------|------|-------------|
+| `ACCOUNT_ERASURE_ENABLED` | `true` | `bool` | Switch it off only to stop a malfunction. |
+| `ACCOUNT_ERASURE_DELAY_DAYS` | `14` | `1–25` | Days between closing and erasing. The rest of the 30 days is time to fix a failure. Also how long an inbox waits before it can earn a second sign-up bonus. |
+| `ACCOUNT_ERASURE_INTERVAL_SECONDS` | `3600` | `60–86400` | Seconds between runs. |
+
+No Compose file forwards these: the defaults are the policy. An account that can't be erased makes the `account_erasure` worker unhealthy, and `account_erasure.blocked` or `account_erasure.failed` names it in the log.
+
 ### Products
 
 | Variable | Default | Type | Description |

@@ -30,6 +30,7 @@ from src.api.security import CLEAR_SITE_DATA_HEADER, auth_guard
 from src.api.services.age_verification import AgeVerificationError
 from src.api.services.auth import AuthService
 from src.api.services.external_accounts import ExternalAccountClosure
+from src.api.services.gpu_session.closure import GpuSessionClosure
 from src.api.services.legal.acceptance import RequestContext
 from src.api.services.user import (
     InvalidPasswordError,
@@ -179,17 +180,19 @@ class UserController(Controller):
         request_context: RequestContext,
         session: AsyncSession,
         external_account_closure: ExternalAccountClosure,
+        gpu_session_closure: GpuSessionClosure,
     ) -> Response[DeleteAccountResponse]:
-        """Deactivate current user's account.
+        """Close the current user's account.
 
-        This is a soft delete - the account can be recovered. Closing the
+        It can't be used again, and it is erased with everything in it after
+        ``ACCOUNT_ERASURE_DELAY_DAYS``. Closing the
         account is also how sensitive-data consent is withdrawn: a
         ``withdraw`` event is recorded in the same transaction (products
         that require that consent only). Legal-exempt, so a user who hasn't
         accepted updated terms can still leave.
         Connected external accounts (Suno) are disconnected: their stored
         tokens are deleted with the account, then revoked at the provider
-        (best effort).
+        (best effort). Running GPU sessions are stopped after the commit, also best effort.
         All sessions will be invalidated, including the caller's own — so
         on success the response also sends
         `Clear-Site-Data: "cache", "storage"` to purge this origin's HTTP
@@ -203,6 +206,7 @@ class UserController(Controller):
             grants = await external_account_closure.detach(current_user_id)
             await session.commit()
             await external_account_closure.revoke(grants)
+            await gpu_session_closure.stop_all(current_user_id, product_config.slug)
             return Response(
                 content=DeleteAccountResponse(
                     message="Account has been deactivated",

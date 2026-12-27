@@ -252,6 +252,20 @@ deployed.
 | `EXTERNAL_TOKEN_KEYS` | Add a key and select its id with `EXTERNAL_TOKEN_ACTIVE_KEY`. Keep the old key until no rows use it. |
 | Leaked age identity | Remove its recipient, run `sops updatekeys` and `sops rotate -i`, then replace every credential it could decrypt. Old Git revisions remain decryptable with the old identity. |
 
+## Hold or inspect an account erasure
+
+Accounts are erased 14 days after their owner closes them. To see what is waiting, or to preserve one account for a legal request:
+
+```bash
+apex() { sudo env SOPS_AGE_KEY_FILE=/etc/apex/age/prod.txt API_IMAGE=unused \
+  /opt/apex/deploy/compose.sh prod exec api python -m src.cli.account_erasure "$@"; }
+apex pending
+apex hold <user-id> --reason "case number"
+apex release <user-id>
+```
+
+A hold keeps the rows. Files still expire under the normal retention rules, so copy them first if they must be preserved.
+
 ## Operational notes
 
 - Never pass secrets through `docker compose --env-file`; that file is for non-secret production

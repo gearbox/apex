@@ -11,7 +11,7 @@ from uuid import UUID
 import aioboto3
 import structlog
 from botocore.config import Config
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 
 from src.core.uid import new_id
 from src.core.upload_limits import upload_size_limit_bytes
@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
     from types_aiobotocore_s3.client import S3Client
+    from types_aiobotocore_s3.type_defs import ObjectIdentifierTypeDef
 
 logger = structlog.get_logger(__name__)
 
@@ -468,6 +469,40 @@ class R2StorageService:
                 f"Failed to delete files: {_get_error_message(e)}",
                 cause=e,
             ) from e
+
+    async def delete_user_files(self, user_id: UUID) -> int:
+        """Delete everything stored under the user's prefix, database row or not.
+
+        Raises:
+            StorageDeleteError: Something could not be listed or deleted. Unlike
+                ``list_user_files``, a failure never looks like "no files".
+        """
+        prefix = f"users/{user_id}/"
+        deleted = 0
+        try:
+            async with self._get_client() as client:
+                paginator = client.get_paginator("list_objects_v2")
+                async for page in paginator.paginate(
+                    Bucket=self._settings.bucket_name, Prefix=prefix
+                ):
+                    # A page holds at most 1000 keys, which is also the limit of one delete.
+                    objects: list[ObjectIdentifierTypeDef] = [
+                        {"Key": key}
+                        for item in page.get("Contents", [])
+                        if (key := item.get("Key"))
+                    ]
+                    if not objects:
+                        continue
+                    response = await client.delete_objects(
+                        Bucket=self._settings.bucket_name,
+                        Delete={"Objects": objects, "Quiet": True},
+                    )
+                    if errors := response.get("Errors"):
+                        raise StorageDeleteError(f"{len(errors)} file(s) could not be deleted")
+                    deleted += len(objects)
+        except (ClientError, BotoCoreError) as e:  # refused, or never reached (network, timeout)
+            raise StorageDeleteError(f"Failed to delete user files: {e}", cause=e) from e
+        return deleted
 
     async def exists(self, storage_key: str) -> bool:
         """Check if a file exists in R2 storage."""

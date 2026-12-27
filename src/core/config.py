@@ -2025,6 +2025,29 @@ class Settings(BaseSettings):
         le=200,
         description="Upper bound on batches drained in a single sweep run (backlog control).",
     )
+    # Erasure of closed accounts
+    account_erasure_enabled: bool = Field(
+        default=True,
+        description=(
+            "Erase closed accounts. The privacy policy promises it, so switch it off only to stop "
+            "a malfunction."
+        ),
+    )
+    account_erasure_delay_days: int = Field(
+        default=14,
+        ge=1,
+        le=25,
+        description=(
+            "Days between closing an account and erasing it. The policy promises 30 at most; the "
+            "rest is time to notice and fix a failed erasure."
+        ),
+    )
+    account_erasure_interval_seconds: int = Field(
+        default=3600,
+        ge=60,
+        le=86400,
+        description="Seconds between erasure runs.",
+    )
     max_upload_size_mb: int = Field(
         default=20,
         ge=1,
