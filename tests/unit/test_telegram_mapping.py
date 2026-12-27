@@ -17,6 +17,7 @@ from src.api.schemas.ops_events import (
     OpsEventEnvelope,
     OpsEventType,
     PushSubscriptionsCleanupFailedOpsPayload,
+    SignupBonusHeldOpsPayload,
     TokenRevocationFailedOpsPayload,
     UserRegisteredOpsPayload,
     VideoTaskOrphanedOpsPayload,
@@ -478,3 +479,25 @@ class TestVideoTaskReceipts:
         ):
             assert cls not in PLATFORM_SCOPED_NOTIFICATION_CLASSES
             assert _CATALOG_DESCRIPTIONS[cls]
+
+
+class TestSignupBonusHeld:
+    def test_maps_the_limit_to_an_alert_that_says_what_to_do(self) -> None:
+        envelope = _envelope(
+            OpsEventType.SIGNUP_BONUS_HELD, "synthara", SignupBonusHeldOpsPayload(daily_limit=100)
+        )
+
+        notification = map_ops_event(envelope)
+
+        assert notification is not None
+        assert notification.notification_class == NotificationClass.SIGNUP_BONUS_HELD
+        assert notification.product_id == "synthara"
+        assert "daily limit reached: <b>100</b>" in notification.text
+        assert "release it" in notification.text
+
+    def test_the_class_is_product_scoped_and_catalogued(self) -> None:
+        from src.api.services.admin_notifications import _CATALOG_DESCRIPTIONS
+        from src.core.enums import PLATFORM_SCOPED_NOTIFICATION_CLASSES
+
+        assert NotificationClass.SIGNUP_BONUS_HELD not in PLATFORM_SCOPED_NOTIFICATION_CLASSES
+        assert _CATALOG_DESCRIPTIONS[NotificationClass.SIGNUP_BONUS_HELD]

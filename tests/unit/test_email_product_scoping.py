@@ -18,6 +18,7 @@ from src.core.config import Settings
 from src.core.product_registry import get_product_config_by_slug
 from tests.email_support import RecordingEmailService
 from tests.revocation_support import make_session_termination_factory_noop
+from tests.signup_bonus_support import no_signup_bonus
 
 if TYPE_CHECKING:
     from src.api.services.email.base import EmailMessage
@@ -39,6 +40,7 @@ def _service(email: RecordingEmailService, settings: Settings) -> EmailVerificat
         app_url_for=settings.app_url_for,
         brand_for=lambda slug: get_product_config_by_slug(slug).display_name,
         session_termination_factory=make_session_termination_factory_noop(),
+        signup_bonus=no_signup_bonus(),
     )
 
 
@@ -136,6 +138,7 @@ class TestW2fNoHiddenFallbacks:
             EmailVerificationService(  # type: ignore[call-arg]
                 email_service=RecordingEmailService(),
                 session_termination_factory=make_session_termination_factory_noop(),
+                signup_bonus=no_signup_bonus(),
             )
 
     def test_w2_f_service_no_longer_accepts_a_global_app_url_or_app_name(self) -> None:
@@ -145,6 +148,7 @@ class TestW2fNoHiddenFallbacks:
                 app_url="https://global.test",  # pyright: ignore[reportCallIssue]
                 app_name="Apex",  # pyright: ignore[reportCallIssue]
                 session_termination_factory=make_session_termination_factory_noop(),
+                signup_bonus=no_signup_bonus(),
             )
 
     async def test_w2_f_verification_sender_requires_app_name(self) -> None:

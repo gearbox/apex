@@ -69,6 +69,7 @@ from src.api.routes.payment_provider_admin import PaymentProviderAdminController
 from src.api.routes.providers import ProvidersController
 from src.api.routes.provisioning import ProvisioningController
 from src.api.routes.push import PushController
+from src.api.routes.signup_bonus_admin import SignupBonusAdminController
 from src.api.routes.sse import SSEController
 from src.api.routes.storage import StorageController
 from src.api.routes.studio_artists import StudioArtistController
@@ -661,6 +662,7 @@ def create_app() -> Litestar:
             AdminNotificationController,
             AdminFeedbackController,
             PaymentProviderAdminController,
+            SignupBonusAdminController,
             # Generation (unified)
             UnifiedGenerationController,  # POST /v1/generate
             ProvidersController,  # GET /v1/providers

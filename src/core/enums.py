@@ -651,6 +651,15 @@ class TransactionType(StrEnum):
     DEBIT = "debit"
     REFUND = "refund"
     ADMIN_ADJUSTMENT = "admin_adjustment"
+    SIGNUP_BONUS = "signup_bonus"
+
+
+class SignupBonusStatus(StrEnum):
+    """State of a bonus a user earned by verifying an email address."""
+
+    GRANTED = "granted"
+    HELD = "held"
+    """Earned over the product's daily limit; waits for an admin to release it."""
 
 
 class PaymentStatus(StrEnum):
@@ -994,6 +1003,7 @@ class NotificationClass(StrEnum):
     FEEDBACK_SUBMITTED = "feedback.submitted"
     VIDEO_TASK_ORPHANED = "video_task.orphaned"
     VIDEO_TASK_RECEIPT_UNRECORDED = "video_task.receipt_unrecorded"
+    SIGNUP_BONUS_HELD = "signup_bonus.held"
 
 
 # Platform-scoped classes are delivered to every subscribed admin/superadmin

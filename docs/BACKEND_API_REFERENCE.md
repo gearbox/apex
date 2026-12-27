@@ -1,5 +1,12 @@
 # Backend API Reference — Apex REST API
 
+> _Last updated: 2026-12-27 — **Sign-up bonus (migration 076).** The first verified email of an
+> account earns the product's sign-up bonus. New routes: public `GET /v1/billing/signup-bonus`,
+> and `GET` / `PATCH /v1/admin/signup-bonus` plus `POST /v1/admin/signup-bonus/release`.
+> `POST /v1/auth/verify-email` also returns `bonus_tokens`. New transaction type `signup_bonus`
+> and notification class `signup_bonus.held`. **`PATCH /v1/users/me` no longer accepts `email`** and
+> answers `400` to any unknown field. **Frontend must re-run `gen:api`.**_
+
 > _Last updated: 2026-12-16 — **Studio final cut (migration 073).** A storyboard's picked takes and
 > its song are assembled into one music video for a flat price. New routes: the final-cut quote,
 > queue, list, read and delete (below), the `studio.final_cut.updated` event, and the errors
@@ -572,9 +579,12 @@ Note:     Does NOT delete the caller's Web Push subscription server-side — del
 
 ```
 Request:  { token: string }  // from email link query param (20-100 chars)
-Response: { message: string }
+Response: { message: string, bonus_tokens: int }
 Errors:   400 (invalid_token | expired)
 ```
+
+`bonus_tokens` is the sign-up bonus this request added to the balance. It is `0` when the product
+has no bonus, the inbox already had one, or the bonus is held (see `GET /v1/admin/signup-bonus`).
 
 #### `POST /v1/auth/forgot-password`
 
@@ -829,14 +839,14 @@ Response: {
 ```
 Request:  {
   display_name?: string | null,
-  email?: string,
   locale?: SupportedLocale,
   age_confirmed?: bool,        // "I am 18+" checkbox — for CHECKBOX-policy products
   date_of_birth?: date         // for DATE_OF_BIRTH-policy products (e.g. vex)
 }
 Response: same as GET /v1/users/me
-Errors:   400 (email_exists | validation_error)
-Note:     Age capture is policy-driven by the active product's age_gate (see GET /v1/auth/product-info):
+Errors:   400 (validation_error)
+Note:     The email of an account can't be changed. `email`, like any unknown field, is a 400.
+          Age capture is policy-driven by the active product's age_gate (see GET /v1/auth/product-info):
             • Omitting both age fields is a no-op — ordinary profile edits never touch age state.
             • CHECKBOX product: age_confirmed=true sets age_verified_at=now(); age_confirmed=false → 400 validation_error.
             • DATE_OF_BIRTH product (vex): a DOB computing to ≥18 verifies; <18 → 400 validation_error.
@@ -2189,7 +2199,7 @@ Response: {
 #### `GET /v1/billing/transactions`
 
 ```
-Query:    limit? (default 50), type? ("debit" | "credit" | "refund" | "admin_adjustment"), cursor? (opaque token)
+Query:    limit? (default 50), type? ("debit" | "credit" | "refund" | "admin_adjustment" | "signup_bonus"), cursor? (opaque token)
 Response: CursorPage<TransactionResponse>
 
 TransactionResponse: {
@@ -2338,6 +2348,16 @@ Returns the ordered effective provider set for the product resolved from the req
 Effective means the provider is present in the product's static capability set and is not disabled
 by a runtime override. An absent override row means enabled. Disabled providers are omitted.
 Checkout UIs should render this list rather than hardcoding provider availability.
+
+#### `GET /v1/billing/signup-bonus`
+
+```
+Auth:     none
+Response: { tokens: int }  // 0: no bonus
+```
+
+What a new user gets now for verifying an email address. The amount is fixed when the email is
+verified, so it can differ from the one shown at registration.
 
 #### `GET /v1/billing/currencies`
 
@@ -2686,6 +2706,48 @@ state, so a broken rule can always be deactivated.
 Response: { message: string }
 Note:     Deactivates the rule (sets is_active=false), does not hard-delete
 ```
+
+### Sign-up Bonus
+
+Scoped to the product of the request. Any admin may read; writes need SUPERADMIN, or ADMIN with
+`billing_adjust` (`401` otherwise). Changes and releases are written to the admin audit log
+(`signup_bonus.configure`, `signup_bonus.release`).
+
+#### `GET /v1/admin/signup-bonus`
+
+```
+Response: SignupBonusResponse
+
+SignupBonusResponse: {
+  tokens: int,                // 0: off
+  daily_limit: int,           // of the bonuses earned in the last 24 hours, how many are paid immediately
+  updated_at: datetime | null,
+  granted_last_24h: int,      // earned in the last 24 hours and paid: what daily_limit counts
+  granted_total: int,
+  granted_tokens_total: int,
+  held: int                   // waiting for a release; closed accounts are left out
+}
+```
+
+#### `PATCH /v1/admin/signup-bonus`
+
+```
+Request:  { tokens?: int (0-10000), daily_limit?: int (1-10000) }  // at least one
+Response: SignupBonusResponse
+Errors:   400
+```
+
+Applies to the next verified email. Bonuses already granted or held keep their amount.
+
+#### `POST /v1/admin/signup-bonus/release`
+
+```
+Response: { released: int, held: int }
+```
+
+Pays out the oldest held bonuses, at most 200 per call: repeat until `held` is `0`. Each is paid
+once, so no `Idempotency-Key` is needed. A released bonus counts towards the limit on the day it
+was earned, not the day it is released: working through a backlog doesn't hold today's sign-ups.
 
 ### Payment Management
 
@@ -3159,7 +3221,7 @@ interface BalanceUpdatedPayload {
   account_id: string;       // UUID
   balance: number;          // new balance (tokens)
   delta: number;            // change (negative = debit)
-  transaction_type: string; // "debit" | "credit" | "refund" | "admin_adjustment"
+  transaction_type: string; // "debit" | "credit" | "refund" | "admin_adjustment" | "signup_bonus"
 }
 
 // system.notification
@@ -3193,7 +3255,7 @@ Events are automatically published by the backend at:
 | `gpu_session.deployment_status_changed` | A deployment is attached, provisioned, restarted, activated, removed, or has its routing state changed |
 | `gpu_session.operation_updated` | A durable GPU operation receives a new accepted telemetry state |
 | `gpu_session.credit_warning` | `SessionCreditGuard` cycle detects balance at warning or critical level (emitted once per upward transition) |
-| `balance.updated` | `check_and_reserve` (debit), `refund`, `credit`, `admin_adjustment`, `settle_session_usage` |
+| `balance.updated` | `check_and_reserve` (debit), `refund`, `credit`, `admin_adjustment`, `signup_bonus`, `settle_session_usage` |
 | `system.notification` | Admin calls `POST /v1/admin/broadcast` |
 
 ### Admin Broadcast
@@ -3444,10 +3506,11 @@ Backend-driven **operational alerting for admins/superadmins**, delivered as Tel
 | `feedback.submitted` | product | A user submitted an in-product problem report (§12b). The message carries the report id, user id, category and optional job id only — never the text |
 | `video_task.orphaned` | product | An async video task (Wan/Grok) was accepted upstream but its request failed before commit. It was `cancelled` or left to finish (`absorbed`); the user was **not** charged. IDs and enums only. An absorbed task may still bill the provider account — audit it by task id |
 | `video_task.receipt_unrecorded` | product | A video task was accepted upstream but its receipt could not be written. The task id is in the alert — cancel or audit it by hand |
+| `signup_bonus.held` | product | The first bonus held in 24 hours: more users earned the sign-up bonus than `daily_limit`. Release them in the admin panel |
 
-- **Product-scoped** classes (`user.registered`, `generation.created`, `gpu_node.started`, `generation.failed`, `feedback.submitted`, `video_task.orphaned`, `video_task.receipt_unrecorded`) are delivered only to admins whose own account product matches the event's product — a `synthara` admin never sees a `vex` registration.
+- **Product-scoped** classes (`user.registered`, `generation.created`, `gpu_node.started`, `generation.failed`, `feedback.submitted`, `video_task.orphaned`, `video_task.receipt_unrecorded`, `signup_bonus.held`) are delivered only to admins whose own account product matches the event's product — a `synthara` admin never sees a `vex` registration.
 - **Platform-scoped** classes (`provider_authentication.failed`, `health.*`, `token_revocation.failed`, `push_subscriptions.cleanup_failed`) are delivered to every subscribed admin/superadmin regardless of product, since these describe the health/safety of the whole platform rather than any single product.
-- `token_revocation.failed` ships with a one-time seed (migration `029`); `push_subscriptions.cleanup_failed` ships with the same treatment (migration `032`); `provider_authentication.failed` ships the same way in migration `034` (kept separate from the `033` migration that introduced the class's schema/mapping, because Alembic never re-runs an already-applied revision — appending the seed to `033` would silently skip any environment already at `033`) — every admin who already has a Telegram link gets a subscription automatically, so existing installs don't start blind. It's still an ordinary preference row after that — a subsequent full-set `PUT /v1/admin/notifications/preferences` that omits it un-subscribes the admin, same as any other class. Unlike `token_revocation.failed`, `push_subscriptions.cleanup_failed` and `provider_authentication.failed` have no second, preference-independent channel (no health checker watches them), which is why seeding — not just a release note — was judged necessary there.
+- `token_revocation.failed` ships with a one-time seed (migration `029`); `push_subscriptions.cleanup_failed` ships with the same treatment (migration `032`); `provider_authentication.failed` ships the same way in migration `034` (kept separate from the `033` migration that introduced the class's schema/mapping, because Alembic never re-runs an already-applied revision — appending the seed to `033` would silently skip any environment already at `033`) — every admin who already has a Telegram link gets a subscription automatically, so existing installs don't start blind. It's still an ordinary preference row after that — a subsequent full-set `PUT /v1/admin/notifications/preferences` that omits it un-subscribes the admin, same as any other class. Unlike `token_revocation.failed`, `push_subscriptions.cleanup_failed` and `provider_authentication.failed` have no second, preference-independent channel (no health checker watches them), which is why seeding — not just a release note — was judged necessary there. `signup_bonus.held` is seeded for the same reason, in migration `076`, which introduces it.
 - Subscription is **row-presence**, not a flag: `PUT /v1/admin/notifications/preferences` is a full-set replace — a class omitted from the request body is unsubscribed.
 - Each subscribed class carries an optional `min_interval_seconds` throttle (default `0` = unthrottled, max `86400`). Messages suppressed during the cooldown are counted; the next delivered message for that class appends `(+N suppressed)` to the text.
 
@@ -3723,7 +3786,7 @@ Values: `"info"`, `"warning"`, `"critical"`
 
 ### TransactionType
 
-Values: `"debit"`, `"credit"`, `"refund"`, `"admin_adjustment"`
+Values: `"debit"`, `"credit"`, `"refund"`, `"admin_adjustment"`, `"signup_bonus"`
 
 ### SubscriptionTier
 

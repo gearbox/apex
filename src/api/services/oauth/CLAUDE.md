@@ -9,6 +9,7 @@ Scope: Google sign-in and OIDC account linking in `src/api/services/oauth/` and 
 
 ## Gotchas
 
+- Linking trusts `email_verified_at`, so it must always mean the current address: `User.email` never changes after signup.
 - Unknown identities create no account rows before legal acceptance at signup.
 
 ## Tests that guard this

@@ -82,6 +82,7 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 - `src/api/routes/providers.py` — Provider discovery endpoint (v2).
 - `src/api/routes/provisioning.py` — Public provisioning endpoints for Vast.ai GPU nodes (D3, Change 1 + Change 3).
 - `src/api/routes/push.py` — Web Push subscription endpoints.
+- `src/api/routes/signup_bonus_admin.py` — Admin management of the sign-up bonus of the current product.
 - `src/api/routes/sse.py` — SSE (Server-Sent Events) endpoints for real-time updates.
 - `src/api/routes/storage.py` — Storage API routes for user content management.
 - `src/api/routes/studio_artists.py` — Studio artists — reusable artist personas (`/v1/studio/artists`).
@@ -134,6 +135,7 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 - `src/api/schemas/providers.py` — Provider discovery response schemas (v2).
 - `src/api/schemas/provisioning.py` — HTTP schemas for the public provisioning endpoints (bootstrap script + failure webhook).
 - `src/api/schemas/push.py` — Web Push API schemas — subscription CRUD requests/responses and the wire payload.
+- `src/api/schemas/signup_bonus.py` — Sign-up bonus API schemas.
 - `src/api/schemas/storage.py` — Response structures for uploaded assets and aggregate storage statistics.
 - `src/api/schemas/studio.py` — Request / response DTOs for `/v1/studio` (msgspec; see `docs/contracts/studio-contract.md`).
 - `src/api/schemas/studio_audio_analysis.py` — Wire types of the audio-analysis job and analyses routes.
@@ -209,6 +211,7 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 - `src/api/services/push_cleanup.py` — Shared push-subscription cleanup for bulk-revocation call sites.
 - `src/api/services/push_mapping.py` — Pure event -> push-notification mapping.
 - `src/api/services/session_termination.py` — Terminate every session of one user — the shared "revoke all" sequence.
+- `src/api/services/signup_bonus.py` — Sign-up bonus: tokens for a new user who has proved an email address.
 - `src/api/services/sse_ticket.py` — Short-lived one-time tickets for SSE authentication.
 - `src/api/services/suno_account.py` — The user's own Suno account: its credits, plan and voices (S2b, SG-7). Pass-through reads, never stored. Voice names are the user's content: nothing here logs…
 - `src/api/services/suno_analysis.py` — Fetch Suno analysis outside the request transaction and cache it by library asset.
@@ -529,6 +532,7 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 - `src/core/generation_config.py` — Per-model generation defaults and constraints parsed from bundle.yaml.
 - `src/core/generation_mode.py` — Per-generation-mode input contracts.
 - `src/core/host_suffixes.py` — A comma-separated allow-list of host-name suffixes: the one parser of the setting and its check.
+- `src/core/inbox_key.py` — The key of the inbox behind an email address, so one inbox is recognized under its aliases.
 - `src/core/library_limits.py` — Shared limits and sentinels for library assets.
 - `src/core/library_ref.py` — Library asset reference — typed, parseable identity for uploads and outputs.
 - `src/core/llm_models.py` — Model registry entries for structured-output LLM calls (`LLM_MODELS`).
@@ -580,6 +584,7 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 - `src/db/models/mcp_oauth.py` — The MCP OAuth server's durable state: registered clients, grants and token digests.
 - `src/db/models/media_hash.py` — Durable PDQ ledger rows, intentionally independent of expiring content.
 - `src/db/models/push_subscription.py` — Web Push subscription model.
+- `src/db/models/signup_bonus.py` — Sign-up bonus: the per-product setting and one row per user who earned a bonus.
 - `src/db/models/storage.py` — Database models for storage tracking.
 - `src/db/models/studio.py` — Database models for the Media Project Studio (`src/studio`).
 - `src/db/models/studio_cast.py` — Database models of the studio cast (S1-P3, migration 061).
@@ -622,6 +627,7 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 - `src/db/repositories/payment_currency.py` — Persistence for the DB-cached payment currency catalog.
 - `src/db/repositories/payment_provider_state.py` — Persistence for per-product payment provider runtime state.
 - `src/db/repositories/push_subscription.py` — Repository for Web Push subscription database operations.
+- `src/db/repositories/signup_bonus.py` — Persistence for the sign-up bonus setting and the bonuses users earned.
 - `src/db/repositories/studio.py` — Repositories for the Media Project Studio.
 - `src/db/repositories/studio_artwork.py` — Read the image metadata behind Studio artwork holds.
 - `src/db/repositories/studio_audio_analysis.py` — Read library analysis through an owned audio version and its asset hold.

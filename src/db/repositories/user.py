@@ -153,7 +153,6 @@ class UserRepository:
         email: str,
         *,
         product_id: str,
-        exclude_user_id: UUID | None = None,
     ) -> bool:
         """Check if email is already registered by an active user on a product.
 
@@ -161,7 +160,6 @@ class UserRepository:
             email: Email to check.
             product_id: Product to scope the check to (required — the same
                 address may legitimately exist on another product).
-            exclude_user_id: Optional user ID to exclude from check.
 
         Returns:
             True if an active user with this email exists, False otherwise.
@@ -175,8 +173,6 @@ class UserRepository:
                 User.product_id == product_id,
             )
         )
-        if exclude_user_id:
-            query = query.where(User.id != exclude_user_id)
         result = await self._session.execute(query)
         return int(result.scalar() or 0) > 0
 
@@ -184,7 +180,6 @@ class UserRepository:
         self,
         user_id: UUID,
         *,
-        email: str | None = None,
         password_hash: str | None = None,
         display_name: str | None = None,
         subscription_tier: str | None = None,
@@ -193,11 +188,10 @@ class UserRepository:
         age_verified_at: datetime | None = None,
         date_of_birth: date | None = None,
     ) -> User | None:
-        """Update user fields.
+        """Update user fields. The email is not one of them: see ``User.email``.
 
         Args:
             user_id: User ID to update.
-            email: New email (optional).
             password_hash: New password hash (optional).
             display_name: New display name (optional).
             subscription_tier: New subscription tier (optional).
@@ -213,8 +207,6 @@ class UserRepository:
         if user is None:
             return None
 
-        if email is not None:
-            user.email = email.lower()
         if password_hash is not None:
             user.password_hash = password_hash
         if display_name is not None:
@@ -245,20 +237,29 @@ class UserRepository:
         """
         return await self.update_user(user_id, is_active=False)
 
-    async def mark_email_verified(self, user_id: UUID) -> User | None:
-        """Set email_verified_at to now() for a user.
+    async def mark_email_verified_once(self, user_id: UUID) -> tuple[User | None, bool]:
+        """Mark an active user's email verified only if it was not already verified.
 
         Args:
             user_id: User to verify.
 
         Returns:
-            Updated User, or None if not found.
+            The active user and whether this call changed the timestamp. The boolean is the
+            atomic first-verification decision used for sign-up bonuses.
         """
-        await self._session.execute(
-            update(User).where(User.id == user_id).values(email_verified_at=datetime.now(UTC))
+        result = await self._session.execute(
+            update(User)
+            .where(
+                User.id == user_id,
+                User.is_active.is_(True),
+                User.email_verified_at.is_(None),
+            )
+            .values(email_verified_at=datetime.now(UTC))
+            .returning(User.id)
         )
         await self._session.flush()
-        return await self.get_active_user(user_id)
+        first_verified = result.scalar_one_or_none() is not None
+        return await self.get_active_user(user_id), first_verified
 
     async def claim_unverified_email(self, user_id: UUID) -> bool:
         """Atomically mark the email verified AND clear the password, only if still unverified.

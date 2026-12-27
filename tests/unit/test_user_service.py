@@ -13,7 +13,6 @@ import src.api.services.user as user_module
 from src.api.services.age_verification import AgeVerificationError, AgeVerificationService
 from src.api.services.token_revocation import TokenRevocationService
 from src.api.services.user import (
-    EmailAlreadyExistsError,
     InvalidPasswordError,
     UserNotFoundError,
     UserService,
@@ -128,7 +127,6 @@ class TestUpdateProfile:
         user = _make_user()
         updated = _make_user(id=user.id, email=user.email, display_name="New Name")
         svc, repo, _ = _make_service(user)
-        repo.email_exists = AsyncMock(return_value=False)
         repo.update_user = AsyncMock(return_value=updated)
 
         result = await svc.update_profile(
@@ -143,31 +141,9 @@ class TestUpdateProfile:
                 uuid4(), product_config=_make_product_config(), display_name="X"
             )
 
-    async def test_raises_when_email_already_taken(self) -> None:
-        user = _make_user(email="old@example.com")
-        svc, repo, _ = _make_service(user)
-        repo.email_exists = AsyncMock(return_value=True)
-
-        with pytest.raises(EmailAlreadyExistsError):
-            await svc.update_profile(
-                user.id, product_config=_make_product_config(), email="taken@example.com"
-            )
-
-    async def test_no_email_uniqueness_check_when_email_unchanged(self) -> None:
-        user = _make_user(email="same@example.com")
-        svc, repo, _ = _make_service(user)
-        repo.email_exists = AsyncMock(return_value=False)
-        repo.update_user = AsyncMock(return_value=user)
-
-        await svc.update_profile(
-            user.id, product_config=_make_product_config(), email="same@example.com"
-        )
-        repo.email_exists.assert_not_called()
-
     async def test_raises_when_update_returns_none(self) -> None:
         user = _make_user()
         svc, repo, _ = _make_service(user)
-        repo.email_exists = AsyncMock(return_value=False)
         repo.update_user = AsyncMock(return_value=None)
 
         with pytest.raises(UserNotFoundError):
@@ -180,7 +156,6 @@ class TestUpdateProfile:
         user = _make_user(display_name="Old", age_verified_at=None)
         updated = _make_user(id=user.id, display_name="New", age_verified_at=None)
         svc, repo, _ = _make_service(user)
-        repo.email_exists = AsyncMock(return_value=False)
         repo.update_user = AsyncMock(return_value=updated)
 
         result = await svc.update_profile(
@@ -197,7 +172,6 @@ class TestUpdateProfile:
         user = _make_user(age_verified_at=None)
         verified_user = _make_user(id=user.id, age_verified_at=datetime.now(UTC))
         svc, repo, _ = _make_service(user)
-        repo.email_exists = AsyncMock(return_value=False)
         repo.update_user = AsyncMock(return_value=verified_user)
 
         result = await svc.update_profile(
@@ -214,7 +188,6 @@ class TestUpdateProfile:
         existing_ts = datetime(2024, 1, 1, tzinfo=UTC)
         user = _make_user(age_verified_at=existing_ts)
         svc, repo, _ = _make_service(user)
-        repo.email_exists = AsyncMock(return_value=False)
         repo.update_user = AsyncMock(return_value=user)
 
         await svc.update_profile(
@@ -228,8 +201,7 @@ class TestUpdateProfile:
 
     async def test_age_confirmed_false_raises(self) -> None:
         user = _make_user(age_verified_at=None)
-        svc, repo, _ = _make_service(user)
-        repo.email_exists = AsyncMock(return_value=False)
+        svc, _repo, _ = _make_service(user)
 
         with pytest.raises(AgeVerificationError, match="18 or older"):
             await svc.update_profile(
@@ -242,7 +214,6 @@ class TestUpdateProfile:
         dob = date(1990, 6, 15)
         user = _make_user(date_of_birth=dob, age_verified_at=datetime.now(UTC))
         svc, repo, _ = _make_service(user)
-        repo.email_exists = AsyncMock(return_value=False)
         repo.update_user = AsyncMock(return_value=user)
 
         # Same DOB → no-op, no raise
@@ -259,8 +230,7 @@ class TestUpdateProfile:
             date_of_birth=date(1990, 6, 15),
             age_verified_at=datetime.now(UTC),
         )
-        svc, repo, _ = _make_service(user)
-        repo.email_exists = AsyncMock(return_value=False)
+        svc, _repo, _ = _make_service(user)
 
         with pytest.raises(AgeVerificationError, match="cannot be changed"):
             await svc.update_profile(
@@ -275,7 +245,6 @@ class TestUpdateProfile:
             id=user.id, age_verified_at=datetime.now(UTC), date_of_birth=date(1999, 9, 9)
         )
         svc, mock_repo, _ = _make_service(user)
-        mock_repo.email_exists = AsyncMock(return_value=False)
         mock_repo.update_user = AsyncMock(return_value=verified_user)
 
         await svc.update_profile(
@@ -295,7 +264,6 @@ class TestUpdateProfile:
             id=user.id, age_verified_at=datetime.now(UTC), date_of_birth=dob_exactly_18
         )
         svc, mock_repo, _ = _make_service(user)
-        mock_repo.email_exists = AsyncMock(return_value=False)
         mock_repo.update_user = AsyncMock(return_value=verified_user)
 
         await svc.update_profile(
@@ -310,7 +278,6 @@ class TestUpdateProfile:
     async def test_dob_under_18_rejects_and_persists_nothing(self) -> None:
         user = _make_user(age_verified_at=None, date_of_birth=None)
         svc, mock_repo, _ = _make_service(user)
-        mock_repo.email_exists = AsyncMock(return_value=False)
         today = datetime.now(UTC).date()
 
         with pytest.raises(AgeVerificationError, match="at least 18"):
@@ -331,7 +298,6 @@ class TestUpdateProfile:
             date_of_birth=date(1999, 9, 9),
         )
         svc, mock_repo, _ = _make_service(user)
-        mock_repo.email_exists = AsyncMock(return_value=False)
         mock_repo.update_user = AsyncMock(return_value=verified_user)
 
         await svc.update_profile(

@@ -19,6 +19,7 @@ from src.api.schemas.ops_events import (
     OpsEventEnvelope,
     OpsEventType,
     PushSubscriptionsCleanupFailedOpsPayload,
+    SignupBonusHeldOpsPayload,
     TokenRevocationFailedOpsPayload,
     UserRegisteredOpsPayload,
     VideoTaskOrphanedOpsPayload,
@@ -69,6 +70,8 @@ def map_ops_event(envelope: OpsEventEnvelope) -> OpsNotification | None:
         return _map_video_task_orphaned(envelope)
     if envelope.event_type is OpsEventType.VIDEO_TASK_RECEIPT_UNRECORDED:
         return _map_video_task_receipt_unrecorded(envelope)
+    if envelope.event_type is OpsEventType.SIGNUP_BONUS_HELD:
+        return _map_signup_bonus_held(envelope)
     return None
 
 
@@ -249,6 +252,20 @@ def _map_video_task_receipt_unrecorded(envelope: OpsEventEnvelope) -> OpsNotific
     )
     return OpsNotification(
         notification_class=NotificationClass.VIDEO_TASK_RECEIPT_UNRECORDED,
+        product_id=envelope.product_id,
+        text=text,
+    )
+
+
+def _map_signup_bonus_held(envelope: OpsEventEnvelope) -> OpsNotification:
+    payload = msgspec.json.decode(envelope.payload, type=SignupBonusHeldOpsPayload)
+    text = (
+        f"{_tag(envelope.product_id)} ⏸ <b>Sign-up bonuses on hold</b>\n"
+        f"daily limit reached: <b>{payload.daily_limit}</b> · new users can still sign up, but "
+        f"their bonus waits until you release it in the admin panel"
+    )
+    return OpsNotification(
+        notification_class=NotificationClass.SIGNUP_BONUS_HELD,
         product_id=envelope.product_id,
         text=text,
     )

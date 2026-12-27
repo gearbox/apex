@@ -99,6 +99,14 @@ class AuthUserResponse(msgspec.Struct, kw_only=True):
     created_at: datetime
 
 
+class VerifyEmailResponse(msgspec.Struct, kw_only=True):
+    """Result of verifying an email address."""
+
+    message: str
+    bonus_tokens: int
+    """Sign-up bonus added to the balance by this request; 0 when there was none."""
+
+
 class MessageResponse(msgspec.Struct, kw_only=True):
     """Generic message response."""
 

@@ -8,7 +8,9 @@ import msgspec
 from litestar import Controller, get
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.api.schemas.signup_bonus import PublicSignupBonusResponse
 from src.api.services.payment_provider_state import PaymentProviderStateService
+from src.api.services.signup_bonus import SignupBonusService
 from src.core.config import Settings
 from src.core.product import PaymentProvider, ProductConfig
 from src.db.repositories.payment_currency import PaymentCurrencyRepository
@@ -62,6 +64,18 @@ class BillingPublicController(Controller):
             )
             for info in providers
         ]
+
+    @get("/signup-bonus")
+    async def get_signup_bonus(
+        self,
+        session: AsyncSession,
+        product_id: str,
+        signup_bonus_service: SignupBonusService,
+    ) -> PublicSignupBonusResponse:
+        """The tokens a new user gets now for verifying an email address."""
+        return PublicSignupBonusResponse(
+            tokens=await signup_bonus_service.current_tokens(product_id, session=session)
+        )
 
     @get("/currencies")
     async def list_currencies(

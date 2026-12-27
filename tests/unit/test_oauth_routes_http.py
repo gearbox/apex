@@ -54,6 +54,7 @@ from tests.oauth_support import (
     oauth_settings,
     query_params,
 )
+from tests.signup_bonus_support import no_signup_bonus
 
 if TYPE_CHECKING:
     from src.api.services.oauth.registry import OAuthProviderRegistry
@@ -139,6 +140,7 @@ class Harness:
             sessions=self.sessions,
             session=self.session,
             settings=self.settings,
+            signup_bonus=no_signup_bonus(),
         )
 
     def app(self) -> Litestar:

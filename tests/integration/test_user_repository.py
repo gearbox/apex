@@ -206,22 +206,7 @@ async def test_w2_b_email_lookups_are_scoped_to_the_product(
     assert found_synthara.id == synthara.id
     assert await user_repo.get_active_user_by_email("both@example.com", product_id="nope") is None
     assert await user_repo.email_exists("both@example.com", product_id="synthara") is True
-    # A vex user may take an address only synthara knows: excluding the vex row leaves no vex match.
-    assert (
-        await user_repo.email_exists("both@example.com", product_id="vex", exclude_user_id=vex.id)
-        is False
-    )
-
-
-async def test_email_exists_excludes_given_user(user_repo: UserRepository, make_user) -> None:
-    """email_exists with exclude_user_id excludes the given user from the check."""
-    user = await make_user(email="selfcheck@example.com", is_active=True)
-    assert (
-        await user_repo.email_exists(
-            "selfcheck@example.com", product_id="vex", exclude_user_id=user.id
-        )
-        is False
-    )
+    assert await user_repo.email_exists("both@example.com", product_id="nope") is False
 
 
 # ---------------------------------------------------------------------------
@@ -237,11 +222,11 @@ async def test_update_user_changes_fields(user_repo: UserRepository, make_user) 
     updated = await user_repo.update_user(
         user.id,
         display_name="After",
-        email="updated@example.com",
+        locale="sr",
     )
     assert updated is not None
     assert updated.display_name == "After"
-    assert updated.email == "updated@example.com"
+    assert updated.locale == "sr"
     assert updated.updated_at >= original_updated_at
 
 
@@ -282,19 +267,42 @@ async def test_soft_delete_user_unknown_returns_none(
 
 
 # ---------------------------------------------------------------------------
-# mark_email_verified
+# mark_email_verified_once
 # ---------------------------------------------------------------------------
 
 
-async def test_mark_email_verified_sets_timestamp(user_repo: UserRepository, make_user) -> None:
-    """mark_email_verified sets email_verified_at to a timezone-aware datetime."""
+async def test_the_first_verification_sets_an_aware_timestamp(
+    user_repo: UserRepository, make_user
+) -> None:
     user = await make_user(email="verify@example.com")
-    assert user.email_verified_at is None
 
-    updated = await user_repo.mark_email_verified(user.id)
+    updated, first = await user_repo.mark_email_verified_once(user.id)
+
+    assert first is True
     assert updated is not None
     assert updated.email_verified_at is not None
     assert updated.email_verified_at.tzinfo is not None
+
+
+async def test_a_second_verification_keeps_the_first_timestamp(
+    user_repo: UserRepository, make_user
+) -> None:
+    user = await make_user(email="twice@example.com")
+    await user_repo.mark_email_verified_once(user.id)
+    verified_at = user.email_verified_at
+
+    updated, first = await user_repo.mark_email_verified_once(user.id)
+
+    assert first is False
+    assert updated is not None
+    assert updated.email_verified_at == verified_at
+
+
+async def test_a_closed_account_is_not_verified(user_repo: UserRepository, make_user) -> None:
+    user = await make_user(email="closed@example.com", is_active=False)
+
+    assert await user_repo.mark_email_verified_once(user.id) == (None, False)
+    assert user.email_verified_at is None
 
 
 # ---------------------------------------------------------------------------

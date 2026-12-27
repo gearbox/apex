@@ -73,6 +73,10 @@ _CATALOG_DESCRIPTIONS: dict[NotificationClass, str] = {
         "A video task was accepted by a provider but its receipt could not be written — "
         "cancel or audit it by hand using the task id in the alert."
     ),
+    NotificationClass.SIGNUP_BONUS_HELD: (
+        "More users earned a sign-up bonus in 24 hours than your limit allows. Further bonuses "
+        "wait until you release them in the admin panel."
+    ),
 }
 # Fail at import time, not at GET /v1/admin/notifications/classes request
 # time: get_class_catalog() indexes this dict by every NotificationClass
