@@ -34,6 +34,7 @@ from src.db.repositories.user import UserRepository
 from src.db.repositories.user_identity import UserIdentityRepository
 from tests.legal_support import TEST_REQUEST_CONTEXT, make_legal_acceptance_service
 from tests.revocation_support import make_session_termination
+from tests.signup_bonus_support import no_signup_bonus
 
 if TYPE_CHECKING:
     from uuid import UUID
@@ -198,6 +199,7 @@ class TestResetPasswordDeletesPushSubscriptions:
                 token_revocation=_noop_token_revocation(),
                 ops_event_bus=OpsEventBus(enabled=False),
             ),
+            signup_bonus=no_signup_bonus(),
         )
 
         await svc.reset_password(raw_token, "new-password", session=db_session)
@@ -390,6 +392,7 @@ class TestPushDeletionFailureDoesNotBlockPrimaryAction:
             session_termination_factory=make_session_termination_factory(
                 token_revocation=_noop_token_revocation(), ops_event_bus=ops_event_bus
             ),
+            signup_bonus=no_signup_bonus(),
         )
 
         with patch.object(

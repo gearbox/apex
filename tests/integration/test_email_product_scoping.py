@@ -39,6 +39,7 @@ from src.db.repositories.user_identity import UserIdentityRepository
 from tests.email_support import RecordingEmailService
 from tests.legal_support import make_legal_acceptance_service
 from tests.revocation_support import make_session_termination, make_session_termination_factory_noop
+from tests.signup_bonus_support import no_signup_bonus
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -95,6 +96,7 @@ def _app(engine: AsyncEngine, email: RecordingEmailService) -> Litestar:
         app_url_for=settings.app_url_for,
         brand_for=lambda slug: get_product_config_by_slug(slug).display_name,
         session_termination_factory=make_session_termination_factory_noop(),
+        signup_bonus=no_signup_bonus(),
     )
 
     async def session_provider() -> AsyncGenerator[AsyncSession]:

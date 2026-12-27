@@ -1,6 +1,6 @@
 # Payments
 
-Scope: billing events, top-up pricing, and NowPayments operations in `src/api/services/`.
+Scope: billing events, top-up pricing, the sign-up bonus, and NowPayments operations in `src/api/services/`.
 
 ## Invariants
 
@@ -9,6 +9,11 @@ Scope: billing events, top-up pricing, and NowPayments operations in `src/api/se
    - Balance-event targets are resolved from the account row (owner / org members), not from the caller. `credit` takes no `user_id` param — like `admin_adjust`, it resolves SSE targets via the shared `BillingService._resolve_event_targets` helper (personal account → `account.user_id`; enterprise account → all org members).
 
 11. **Tiered free-amount top-up** — `POST /v1/billing/topup/{stripe,nowpayments}` take `amount_usd: int` (whole USD, not a `package_id`). Discount tiers (`Settings.billing_pricing_tiers`, e.g. `{10: 0, 50: 0, 100: 5, 250: 10}`) apply the highest threshold at or below the amount to the **price paid**, never the token count — `tokens_granted = amount_usd * Settings.billing_tokens_per_usd` is always the full pre-discount value; `Payment.amount_usd` stores `total_due` (the discounted charge). `src/core/topup_pricing.py` (`build_quote`, `resolve_discount`, `topup_tiers_for`) is the single pure-math source of truth — both `PaymentService` (the actual charge) and `GET /v1/billing/topup/options` (the UI summary) call it, so they can never disagree. NowPayments IPN crediting is proportional and **uncapped** on overpayment (`target = floor(tokens_granted * ratio)`, ratio in `[0.99, 1.01]` snaps to full) — deliberately overpaying a low-tier invoice buys tokens at that tier's worse discount than the correct higher-tier invoice would, so uncapped crediting is arbitrage-free. There is no DB-backed tier table or admin CRUD yet (env-config + restart); `topup_tiers_for(product_id, settings)` is the seam for per-product pricing later.
+
+**Sign-up bonus** (`src/api/services/signup_bonus.py`) — every path that sets `email_verified_at` for the first time calls `SignupBonusService.grant` in the same transaction: the verification link, a password reset, a Google claim, a Google signup. A new such path must do the same.
+   - `signup_bonuses` allows one row per user and one per `(product_id, inbox_key)`. `inbox_key` folds case, `+tags` and Gmail dots, so a closed account or an alias earns nothing. Never check for an earlier bonus in the ledger.
+   - Over `daily_limit` in 24 hours, a bonus is recorded as `held` at its amount, never dropped. Only an admin's release pays it.
+   - The amount lives in `signup_bonus_settings`, never in `Settings`: admins change it at runtime.
 
 ## NowPayments dashboard requirements
 
@@ -24,6 +29,7 @@ Per-product dashboard config that has no code-side representation — must be se
 
 ## Locks
 
+- Sign-up bonus: `signup_bonus_settings` → `signup_bonuses` → `token_accounts`. The settings row serializes the bonuses of a product, so decide a bonus last in its transaction.
 - Keep billing account and ledger changes inside one transaction; publish the resulting balance event only after commit.
 
 ## Gotchas
@@ -32,5 +38,6 @@ Per-product dashboard config that has no code-side representation — must be se
 
 ## Tests that guard this
 
+- `tests/integration/test_signup_bonus.py`
 - `tests/unit/payments/test_payment_service.py`
 - `tests/unit/payments/test_nowpayments_gateway.py`

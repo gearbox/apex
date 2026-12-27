@@ -18,6 +18,7 @@ from src.api.services.session_termination import (
     make_session_termination_factory,
 )
 from src.api.services.token_revocation import TokenRevocationService
+from tests.signup_bonus_support import no_signup_bonus
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio, pytest.mark.usefixtures("no_mcp_grants")]
 
@@ -49,6 +50,7 @@ def _make_user(
     user.display_name = display_name
     user.locale = locale
     user.product_id = product_id
+    user.email_verified_at = None
     return user
 
 
@@ -69,6 +71,7 @@ def _make_svc(email_service=None, token_revocation_service=None):
             ),
             ops_event_bus=OpsEventBus(enabled=False),
         ),
+        signup_bonus=no_signup_bonus(),
     )
 
 
@@ -126,12 +129,36 @@ class TestVerifyEmail:
             token_repo_cls.return_value = token_repo
 
             user_repo = AsyncMock()
-            user_repo.mark_email_verified = AsyncMock(return_value=user)
+            user_repo.mark_email_verified_once = AsyncMock(return_value=(user, True))
             user_repo_cls.return_value = user_repo
 
             result = await svc.verify_email("valid-token", session=session)
 
-        assert result is user
+        assert result.user is user
+        assert result.bonus is None
+
+    async def test_already_verified_account_does_not_get_a_bonus_from_an_old_link(self) -> None:
+        user = _make_user()
+        user.email_verified_at = object()
+        session = AsyncMock()
+        svc = _make_svc()
+
+        with (
+            patch("src.api.services.email_verification.UserRepository") as user_repo_cls,
+            patch("src.api.services.email_verification.AuthTokenRepository") as token_repo_cls,
+        ):
+            token_repo = AsyncMock()
+            token_repo.consume_verification_token = AsyncMock(return_value=user.id)
+            token_repo_cls.return_value = token_repo
+            user_repo = AsyncMock()
+            user_repo.mark_email_verified_once = AsyncMock(return_value=(user, False))
+            user_repo_cls.return_value = user_repo
+
+            result = await svc.verify_email("old-token", session=session)
+
+        assert result.user is user
+        assert result.bonus is None
+        svc._signup_bonus.grant.assert_not_awaited()
 
     async def test_raises_invalid_token_error(self) -> None:
         session = AsyncMock()
@@ -159,7 +186,7 @@ class TestVerifyEmail:
             token_repo_cls.return_value = token_repo
 
             user_repo = AsyncMock()
-            user_repo.mark_email_verified = AsyncMock(return_value=None)
+            user_repo.mark_email_verified_once = AsyncMock(return_value=(None, False))
             user_repo_cls.return_value = user_repo
 
             with pytest.raises(UserNotFoundError):
@@ -228,6 +255,7 @@ class TestResetPassword:
 
             user_repo = AsyncMock()
             user_repo.update_user = AsyncMock(return_value=user)
+            user_repo.mark_email_verified_once = AsyncMock(return_value=(user, True))
             user_repo.revoke_all_refresh_tokens = AsyncMock(return_value=3)
             user_repo_cls.return_value = user_repo
 
@@ -240,6 +268,7 @@ class TestResetPassword:
 
         assert result is user
         user_repo.revoke_all_refresh_tokens.assert_awaited_once()
+        svc._signup_bonus.grant.assert_awaited_once_with(user, session=session)
 
     async def test_bulk_revokes_access_tokens(self) -> None:
         """R1 (issue #142) — the highest-impact bulk-revocation gap: password
@@ -262,6 +291,7 @@ class TestResetPassword:
 
             user_repo = AsyncMock()
             user_repo.update_user = AsyncMock(return_value=user)
+            user_repo.mark_email_verified_once = AsyncMock(return_value=(user, True))
             user_repo.revoke_all_refresh_tokens = AsyncMock(return_value=3)
             user_repo_cls.return_value = user_repo
 
@@ -288,7 +318,37 @@ class TestResetPassword:
             app_url_for=_APP_URLS.__getitem__,
             brand_for=_BRANDS.__getitem__,
             session_termination_factory=factory,
+            signup_bonus=no_signup_bonus(),
         )
+
+        with (
+            patch("src.api.services.email_verification.UserRepository") as user_repo_cls,
+            patch("src.api.services.email_verification.AuthTokenRepository") as token_repo_cls,
+            patch("src.api.security.PasswordService") as pwd_cls,
+        ):
+            token_repo = AsyncMock()
+            token_repo.consume_reset_token = AsyncMock(return_value=user.id)
+            token_repo_cls.return_value = token_repo
+            user_repo = AsyncMock()
+            user_repo.update_user = AsyncMock(return_value=user)
+            user_repo.mark_email_verified_once = AsyncMock(return_value=(user, True))
+            user_repo_cls.return_value = user_repo
+            pwd_instance = MagicMock()
+            pwd_instance.ahash = AsyncMock(return_value="hashed_pw")
+            pwd_cls.return_value = pwd_instance
+
+            await svc.reset_password("token", "new_password", session=session)
+
+        factory.assert_called_once_with(session, user_repo)
+        terminator.terminate_all.assert_awaited_once_with(
+            user.id, op="reset_password", source="email"
+        )
+
+    async def test_later_password_reset_does_not_call_the_bonus_service(self) -> None:
+        user = _make_user()
+        user.email_verified_at = object()
+        session = _make_session()
+        svc = _make_svc()
 
         with (
             patch("src.api.services.email_verification.UserRepository") as user_repo_cls,
@@ -307,10 +367,8 @@ class TestResetPassword:
 
             await svc.reset_password("token", "new_password", session=session)
 
-        factory.assert_called_once_with(session, user_repo)
-        terminator.terminate_all.assert_awaited_once_with(
-            user.id, op="reset_password", source="email"
-        )
+        user_repo.mark_email_verified_once.assert_not_awaited()
+        svc._signup_bonus.grant.assert_not_awaited()
 
     async def test_raises_invalid_token_on_bad_token(self) -> None:
         session = AsyncMock()

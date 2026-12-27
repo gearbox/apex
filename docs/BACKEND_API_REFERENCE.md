@@ -1,5 +1,11 @@
 # Backend API Reference — Apex REST API
 
+> _Last updated: 2026-12-27 — **Sign-up bonus (migration 076).** The first verified email of an
+> account earns the product's sign-up bonus. New routes: public `GET /v1/billing/signup-bonus`,
+> and `GET` / `PATCH /v1/admin/signup-bonus` plus `POST /v1/admin/signup-bonus/release`.
+> `POST /v1/auth/verify-email` also returns `bonus_tokens`. New transaction type `signup_bonus`
+> and notification class `signup_bonus.held`. **Frontend must re-run `gen:api`.**_
+
 > _Last updated: 2026-12-16 — **Studio final cut (migration 073).** A storyboard's picked takes and
 > its song are assembled into one music video for a flat price. New routes: the final-cut quote,
 > queue, list, read and delete (below), the `studio.final_cut.updated` event, and the errors
@@ -572,9 +578,12 @@ Note:     Does NOT delete the caller's Web Push subscription server-side — del
 
 ```
 Request:  { token: string }  // from email link query param (20-100 chars)
-Response: { message: string }
+Response: { message: string, bonus_tokens: int }
 Errors:   400 (invalid_token | expired)
 ```
+
+`bonus_tokens` is the sign-up bonus this request added to the balance. It is `0` when the product
+has no bonus, the inbox already had one, or the bonus is held (see `GET /v1/admin/signup-bonus`).
 
 #### `POST /v1/auth/forgot-password`
 
@@ -2189,7 +2198,7 @@ Response: {
 #### `GET /v1/billing/transactions`
 
 ```
-Query:    limit? (default 50), type? ("debit" | "credit" | "refund" | "admin_adjustment"), cursor? (opaque token)
+Query:    limit? (default 50), type? ("debit" | "credit" | "refund" | "admin_adjustment" | "signup_bonus"), cursor? (opaque token)
 Response: CursorPage<TransactionResponse>
 
 TransactionResponse: {
@@ -2338,6 +2347,16 @@ Returns the ordered effective provider set for the product resolved from the req
 Effective means the provider is present in the product's static capability set and is not disabled
 by a runtime override. An absent override row means enabled. Disabled providers are omitted.
 Checkout UIs should render this list rather than hardcoding provider availability.
+
+#### `GET /v1/billing/signup-bonus`
+
+```
+Auth:     none
+Response: { tokens: int }  // 0: no bonus
+```
+
+What a new user gets now for verifying an email address. The amount is fixed when the email is
+verified, so it can differ from the one shown at registration.
 
 #### `GET /v1/billing/currencies`
 
@@ -2686,6 +2705,48 @@ state, so a broken rule can always be deactivated.
 Response: { message: string }
 Note:     Deactivates the rule (sets is_active=false), does not hard-delete
 ```
+
+### Sign-up Bonus
+
+Scoped to the product of the request. Any admin may read; writes need SUPERADMIN, or ADMIN with
+`billing_adjust` (`401` otherwise). Changes and releases are written to the admin audit log
+(`signup_bonus.configure`, `signup_bonus.release`).
+
+#### `GET /v1/admin/signup-bonus`
+
+```
+Response: SignupBonusResponse
+
+SignupBonusResponse: {
+  tokens: int,                // 0: off
+  daily_limit: int,           // bonuses paid out in any 24 hours before further ones are held
+  updated_at: datetime | null,
+  granted_last_24h: int,
+  granted_total: int,
+  granted_tokens_total: int,
+  held: int                   // waiting for a release; closed accounts are left out
+}
+```
+
+#### `PATCH /v1/admin/signup-bonus`
+
+```
+Request:  { tokens?: int (0-10000), daily_limit?: int (1-10000) }  // at least one
+Response: SignupBonusResponse
+Errors:   400
+```
+
+Applies to the next verified email. Bonuses already granted or held keep their amount.
+
+#### `POST /v1/admin/signup-bonus/release`
+
+```
+Response: { released: int, held: int }
+```
+
+Pays out the oldest held bonuses, at most 200 per call: repeat until `held` is `0`. Each is paid
+once, so no `Idempotency-Key` is needed. A released bonus counts towards the limit on the day it
+was earned, so raise `daily_limit` first if sign-ups are still coming in.
 
 ### Payment Management
 
@@ -3159,7 +3220,7 @@ interface BalanceUpdatedPayload {
   account_id: string;       // UUID
   balance: number;          // new balance (tokens)
   delta: number;            // change (negative = debit)
-  transaction_type: string; // "debit" | "credit" | "refund" | "admin_adjustment"
+  transaction_type: string; // "debit" | "credit" | "refund" | "admin_adjustment" | "signup_bonus"
 }
 
 // system.notification
@@ -3193,7 +3254,7 @@ Events are automatically published by the backend at:
 | `gpu_session.deployment_status_changed` | A deployment is attached, provisioned, restarted, activated, removed, or has its routing state changed |
 | `gpu_session.operation_updated` | A durable GPU operation receives a new accepted telemetry state |
 | `gpu_session.credit_warning` | `SessionCreditGuard` cycle detects balance at warning or critical level (emitted once per upward transition) |
-| `balance.updated` | `check_and_reserve` (debit), `refund`, `credit`, `admin_adjustment`, `settle_session_usage` |
+| `balance.updated` | `check_and_reserve` (debit), `refund`, `credit`, `admin_adjustment`, `signup_bonus`, `settle_session_usage` |
 | `system.notification` | Admin calls `POST /v1/admin/broadcast` |
 
 ### Admin Broadcast
@@ -3723,7 +3784,7 @@ Values: `"info"`, `"warning"`, `"critical"`
 
 ### TransactionType
 
-Values: `"debit"`, `"credit"`, `"refund"`, `"admin_adjustment"`
+Values: `"debit"`, `"credit"`, `"refund"`, `"admin_adjustment"`, `"signup_bonus"`
 
 ### SubscriptionTier
 

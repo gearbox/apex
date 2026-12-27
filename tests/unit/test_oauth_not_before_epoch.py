@@ -67,6 +67,7 @@ class _Harness:
         nested.__aexit__ = AsyncMock(return_value=False)
         session = MagicMock()
         session.begin_nested = MagicMock(return_value=nested)
+        self.signup_bonus = MagicMock(grant=AsyncMock(return_value=None))
         self.service = OAuthService(
             registry=fake_registry(self.settings, FakeProviderClient(identity())),
             store=self.store,
@@ -76,6 +77,7 @@ class _Harness:
             sessions=self.sessions,
             session=session,
             settings=self.settings,
+            signup_bonus=self.signup_bonus,
         )
 
     async def callback(self) -> LoginOutcome:
@@ -108,6 +110,7 @@ class TestClaimReturnsEpoch:
         outcome = await h.callback()
         assert outcome.user_id == h.user.id
         assert outcome.not_before_epoch == _EPOCH
+        h.signup_bonus.grant.assert_awaited_once()
 
     async def test_v1_c_lost_race_returns_none(self) -> None:
         h = _Harness()
@@ -115,6 +118,8 @@ class TestClaimReturnsEpoch:
         outcome = await h.callback()
         assert outcome.not_before_epoch is None
         h.sessions.terminate_all.assert_not_awaited()
+        # The request that won the race verified the email, so it grants the bonus.
+        h.signup_bonus.grant.assert_not_awaited()
 
     async def test_v1_c_failed_epoch_write_returns_none(self) -> None:
         h = _Harness()

@@ -38,6 +38,7 @@ from .library import (
 from .mcp_oauth import McpOAuthClient, McpOAuthGrant, McpOAuthToken
 from .media_hash import MediaHash
 from .push_subscription import PushSubscription
+from .signup_bonus import SignupBonus, SignupBonusSettings
 from .storage import (
     GenerationJob,
     GenerationJobSource,
@@ -119,6 +120,8 @@ __all__ = [
     "PricingRule",
     "PushSubscription",
     "RefreshToken",
+    "SignupBonus",
+    "SignupBonusSettings",
     "StorageCleanupRecord",
     "StudioArtist",
     "StudioArtistChat",

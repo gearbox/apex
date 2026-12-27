@@ -39,6 +39,7 @@ class OpsEventType(StrEnum):
     FEEDBACK_SUBMITTED = "ops.feedback.submitted"
     VIDEO_TASK_ORPHANED = "ops.video_task.orphaned"
     VIDEO_TASK_RECEIPT_UNRECORDED = "ops.video_task.receipt_unrecorded"
+    SIGNUP_BONUS_HELD = "ops.signup_bonus.held"
 
 
 class OpsEventEnvelope(msgspec.Struct, kw_only=True):
@@ -156,3 +157,9 @@ class VideoTaskReceiptUnrecordedOpsPayload(msgspec.Struct, kw_only=True):
     job_id: UUID
     user_id: UUID
     model: str
+
+
+class SignupBonusHeldOpsPayload(msgspec.Struct, kw_only=True):
+    """The first bonus held since the last quiet day: sign-ups passed the product's daily limit."""
+
+    daily_limit: int

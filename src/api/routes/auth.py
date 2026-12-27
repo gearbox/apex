@@ -30,6 +30,7 @@ from src.api.schemas.auth import (
     ResetPasswordRequest,
     TokenResponse,
     VerifyEmailRequest,
+    VerifyEmailResponse,
 )
 from src.api.schemas.errors import ErrorEnvelope
 from src.api.security import CLEAR_SITE_DATA_HEADER, auth_guard, extract_token_from_header
@@ -52,6 +53,7 @@ from src.api.services.email_verification import (
     InvalidTokenError,
     UserNotFoundError,
 )
+from src.api.services.event_bus import EventBus
 from src.api.services.legal.acceptance import RequestContext
 from src.api.services.oauth.registry import OAuthProviderRegistry
 from src.core.config import Settings
@@ -150,17 +152,25 @@ class AuthController(Controller):
         data: Annotated[VerifyEmailRequest, Body()],
         session: AsyncSession,
         email_verification_service: EmailVerificationService,
-    ) -> Response[MessageResponse | ErrorEnvelope]:
+        event_bus: EventBus,
+    ) -> Response[VerifyEmailResponse | ErrorEnvelope]:
         """Verify a user's email address using a token from the verification link.
 
+        The first verification also pays out the product's sign-up bonus, if it has one.
         The token is single-use and expires after 24 hours.
         Returns 400 for invalid, expired, or already-used tokens.
         """
         try:
-            await email_verification_service.verify_email(data.token, session=session)
+            verified = await email_verification_service.verify_email(data.token, session=session)
             await session.commit()
+            bonus = verified.bonus
+            if bonus is not None:
+                await event_bus.publish_balance(bonus.event)
             return Response(
-                content=MessageResponse(message="Email verified successfully"),
+                content=VerifyEmailResponse(
+                    message="Email verified successfully",
+                    bonus_tokens=bonus.tokens if bonus is not None else 0,
+                ),
                 status_code=HTTP_200_OK,
             )
         except InvalidTokenError:

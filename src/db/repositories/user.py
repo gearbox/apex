@@ -245,20 +245,29 @@ class UserRepository:
         """
         return await self.update_user(user_id, is_active=False)
 
-    async def mark_email_verified(self, user_id: UUID) -> User | None:
-        """Set email_verified_at to now() for a user.
+    async def mark_email_verified_once(self, user_id: UUID) -> tuple[User | None, bool]:
+        """Mark an active user's email verified only if it was not already verified.
 
         Args:
             user_id: User to verify.
 
         Returns:
-            Updated User, or None if not found.
+            The active user and whether this call changed the timestamp. The boolean is the
+            atomic first-verification decision used for sign-up bonuses.
         """
-        await self._session.execute(
-            update(User).where(User.id == user_id).values(email_verified_at=datetime.now(UTC))
+        result = await self._session.execute(
+            update(User)
+            .where(
+                User.id == user_id,
+                User.is_active.is_(True),
+                User.email_verified_at.is_(None),
+            )
+            .values(email_verified_at=datetime.now(UTC))
+            .returning(User.id)
         )
         await self._session.flush()
-        return await self.get_active_user(user_id)
+        first_verified = result.scalar_one_or_none() is not None
+        return await self.get_active_user(user_id), first_verified
 
     async def claim_unverified_email(self, user_id: UUID) -> bool:
         """Atomically mark the email verified AND clear the password, only if still unverified.

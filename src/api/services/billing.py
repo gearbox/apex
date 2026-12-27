@@ -83,6 +83,7 @@ class BillingService:
     | ``admin_adjust`` (negative)| **Refuse** | raises when ``new_balance < 0``. Unchanged.                |
     | ``settle_session_usage``   | **Record** | records full incurred usage; may drive balance negative.   |
     | ``refund`` / ``partial_refund`` / ``credit`` | n/a | credits only; never create debt. |
+    | ``grant_signup_bonus``     | n/a        | credit only; never creates debt.                           |
 
     No other code path calls ``create_transaction`` with a negative amount.
     A future chargeback/clawback handler MUST route through a *recording* primitive
@@ -672,6 +673,49 @@ class BillingService:
             transaction_type=TransactionType.CREDIT.value,
         )
 
+        return BillingResult(txn=txn, event=event)
+
+    async def grant_signup_bonus(
+        self,
+        account_id: UUID,
+        amount: int,
+        *,
+        bonus_id: UUID,
+        session: AsyncSession,
+        product_id: str,
+    ) -> BillingResult:
+        """Credit a sign-up bonus. Paying it once is the job of the ``signup_bonuses`` row."""
+        repo = BillingRepository(session)
+
+        account = await repo.get_account_for_update(account_id)
+        if account is None:
+            raise AccountNotFoundError(f"Token account {account_id} not found")
+
+        new_balance = await repo.get_balance(account_id) + amount
+        txn = await repo.create_transaction(
+            id=new_id(),
+            account_id=account_id,
+            transaction_type=TransactionType.SIGNUP_BONUS.value,
+            amount=amount,
+            balance_after=new_balance,
+            description="Sign-up bonus",
+            metadata={"signup_bonus_id": str(bonus_id)},
+            product_id=product_id,
+        )
+        logger.info(
+            "billing.signup_bonus_granted",
+            account_id=str(account_id),
+            bonus_id=str(bonus_id),
+            amount=amount,
+            balance_after=new_balance,
+        )
+        event = self._build_balance_event(
+            user_ids=await self._resolve_event_targets(account, repo),
+            account_id=account_id,
+            balance=new_balance,
+            delta=amount,
+            transaction_type=TransactionType.SIGNUP_BONUS.value,
+        )
         return BillingResult(txn=txn, event=event)
 
     async def admin_adjust(

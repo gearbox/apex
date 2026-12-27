@@ -1581,7 +1581,8 @@ class TestAuthRouteHandlers:
 
         session = AsyncMock()
         svc = AsyncMock()
-        svc.verify_email = AsyncMock(return_value=MagicMock())
+        svc.verify_email = AsyncMock(return_value=MagicMock(bonus=None))
+        event_bus = AsyncMock()
         data = MagicMock()
         data.token = "tok"
 
@@ -1590,8 +1591,11 @@ class TestAuthRouteHandlers:
             data=data,
             session=session,
             email_verification_service=svc,
+            event_bus=event_bus,
         )
         assert response.status_code == 200
+        assert response.content.bonus_tokens == 0
+        event_bus.publish_balance.assert_not_awaited()
 
     async def test_verify_email_invalid_token(self) -> None:
         from src.api.routes.auth import AuthController
@@ -1608,6 +1612,7 @@ class TestAuthRouteHandlers:
             data=data,
             session=session,
             email_verification_service=svc,
+            event_bus=AsyncMock(),
         )
         assert response.status_code == 400
 

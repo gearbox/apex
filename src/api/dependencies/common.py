@@ -101,6 +101,7 @@ from src.api.services.session_termination import (
     SessionTerminationService,
     make_session_termination_factory,
 )
+from src.api.services.signup_bonus import SignupBonusService
 from src.api.services.sse_ticket import SSETicketService
 from src.api.services.storage import R2StorageService, R2StorageSettings, StorageError
 from src.api.services.studio_final_cuts.assembler import build_final_cut_assembler
@@ -227,6 +228,7 @@ class ServiceContainer:
     password_service: PasswordService | None = None
     billing_service: BillingService | None = None
     payment_provider_state_service: PaymentProviderStateService | None = None
+    signup_bonus_service: SignupBonusService | None = None
     payment_service: PaymentService | None = None
     payment_currency_sync_service: PaymentCurrencySyncService | None = None
     payment_currency_sync_worker: PaymentCurrencySyncWorker | None = None
@@ -549,6 +551,7 @@ def get_oauth_service(session: AsyncSession) -> OAuthService:
         user_repo=UserRepository(session),
         auth_service=get_auth_service(session),
         sessions=get_session_termination_service(session),
+        signup_bonus=get_signup_bonus_service(),
         session=session,
         settings=get_settings(),
     )
@@ -702,6 +705,13 @@ def get_payment_provider_state_service() -> PaymentProviderStateService:
     if _services.payment_provider_state_service is None:
         raise RuntimeError("PaymentProviderStateService not initialized")
     return _services.payment_provider_state_service
+
+
+def get_signup_bonus_service() -> SignupBonusService:
+    """Provide the sign-up bonus service singleton."""
+    if _services.signup_bonus_service is None:
+        raise RuntimeError("SignupBonusService not initialized")
+    return _services.signup_bonus_service
 
 
 def get_payment_currency_sync_service() -> PaymentCurrencySyncService:
@@ -1648,6 +1658,9 @@ async def init_services(settings: Settings) -> JWTService:
     # EventBus.publish_balance), so one instance safely serves every caller.
     _services.billing_service = BillingService()
     logger.info("billing_service.initialized")
+    _services.signup_bonus_service = SignupBonusService(
+        billing=_services.billing_service, ops_event_bus=_services.ops_event_bus
+    )
 
     # Built once and shared with PaymentCurrencySyncService below — gateways
     # are stateless wrappers over settings, but a single registry instance
@@ -1947,6 +1960,7 @@ async def init_services(settings: Settings) -> JWTService:
         app_url_for=settings.app_url_for,
         brand_for=lambda slug: get_product_config_by_slug(slug).display_name,
         session_termination_factory=_services.session_termination_factory,
+        signup_bonus=_services.signup_bonus_service,
     )
 
     # Initialize and start Aisha job poller
@@ -2705,6 +2719,7 @@ dependencies = {
     "pricing_service": Provide(get_pricing_service, sync_to_thread=False),
     "organization_service": Provide(get_organization_service, sync_to_thread=False),
     "payment_service": Provide(get_payment_service, sync_to_thread=False),
+    "signup_bonus_service": Provide(get_signup_bonus_service, sync_to_thread=False),
     "payment_provider_state_service": Provide(
         get_payment_provider_state_service, sync_to_thread=False
     ),

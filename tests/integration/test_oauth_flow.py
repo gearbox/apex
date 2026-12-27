@@ -57,6 +57,7 @@ from src.api.security import JWTConfig, JWTService, PasswordService, auth_guard
 from src.api.security.guards import _enforce_legal_acceptance
 from src.api.security.oauth_tx_cookie import OAUTH_TX_COOKIE, binding_hash
 from src.api.services.auth import AuthService, InvalidCredentialsError, InvalidRefreshTokenError
+from src.api.services.billing import BillingService
 from src.api.services.email_verification import EmailVerificationService
 from src.api.services.legal.acceptance import LegalAcceptanceService, RequestContext
 from src.api.services.legal.errors import (
@@ -73,15 +74,17 @@ from src.api.services.session_termination import (
     SessionTerminationService,
     make_session_termination_factory,
 )
+from src.api.services.signup_bonus import SignupBonusService
 from src.api.services.token_revocation import TokenRevocationService
 from src.api.services.user import UserService
 from src.core.enums import LegalAcceptanceSource, RefreshTokenRevocationReason
 from src.core.product import OAuthProvider
 from src.core.product_registry import VEX_CONFIG
 from src.core.uid import new_id
-from src.db.models.billing import TokenAccount
+from src.db.models.billing import TokenAccount, TokenTransaction
 from src.db.models.legal import LegalAcceptance
 from src.db.models.push_subscription import PushSubscription
+from src.db.models.signup_bonus import SignupBonusSettings
 from src.db.models.user import RefreshToken, User
 from src.db.models.user_identity import UserIdentity
 from src.db.repositories.legal import LegalAcceptanceRepository
@@ -101,6 +104,7 @@ from tests.oauth_support import (
     query_params,
 )
 from tests.revocation_support import FakeRedis, make_session_termination
+from tests.signup_bonus_support import no_signup_bonus
 
 if TYPE_CHECKING:
     import contextlib
@@ -143,6 +147,7 @@ class Flow:
         subject: str = SUBJECT,
         settings: Settings | None = None,
         token_revocation: TokenRevocationService | None = None,
+        signup_bonus: SignupBonusService | None = None,
     ) -> None:
         self.session = session
         self.settings = settings or oauth_settings()
@@ -164,6 +169,7 @@ class Flow:
             ops=self.ops,
             settings=self.settings,
             token_revocation=self.token_revocation,
+            signup_bonus=signup_bonus,
         )
 
     def client(self) -> contextlib.AbstractAsyncContextManager[httpx.AsyncClient]:
@@ -245,6 +251,7 @@ def build_service(
     ops: Any = None,
     settings: Settings | None = None,
     token_revocation: TokenRevocationService | None = None,
+    signup_bonus: SignupBonusService | None = None,
 ) -> OAuthService:
     settings = settings or oauth_settings()
     token_revocation = token_revocation or TokenRevocationService(None, max_token_ttl_seconds=0)
@@ -281,6 +288,7 @@ def build_service(
         sessions=sessions,
         session=session,
         settings=settings,
+        signup_bonus=signup_bonus or no_signup_bonus(),
     )
 
 
@@ -1045,6 +1053,64 @@ class TestClaimUnverifiedAccount:
         assert guarded.json() == {"user_id": str(user.id)}
 
 
+class TestSignupBonus:
+    """Google proves the inbox, so both the signup and the claim pay the bonus, once."""
+
+    @staticmethod
+    async def _flow(session: AsyncSession) -> Flow:
+        session.add(SignupBonusSettings(product_id="vex", tokens=300, daily_limit=100))
+        await session.flush()
+        bonus = SignupBonusService(
+            billing=BillingService(), ops_event_bus=OpsEventBus(enabled=False)
+        )
+        return Flow(session, signup_bonus=bonus)
+
+    @staticmethod
+    async def _amounts(session: AsyncSession, user_id: UUID) -> list[int]:
+        rows = await session.scalars(
+            select(TokenTransaction.amount)
+            .join(TokenAccount, TokenAccount.id == TokenTransaction.account_id)
+            .where(TokenAccount.user_id == user_id)
+        )
+        return list(rows.all())
+
+    async def test_a_new_google_user_gets_it_at_signup(self, db_session: AsyncSession) -> None:
+        flow = await self._flow(db_session)
+        async with flow.client() as client:
+            params = await flow.callback(client)
+            response = await flow.complete(client, params["ticket"])
+            again = await flow.callback(client)
+
+        assert response.status_code == 201
+        assert again["result"] == "login"
+        user = (
+            await db_session.execute(select(User).where(User.email == "person@example.com"))
+        ).scalar_one()
+        assert await self._amounts(db_session, user.id) == [300]
+
+    async def test_claiming_an_unverified_account_gets_it(
+        self, db_session: AsyncSession, make_user: UserFactory
+    ) -> None:
+        user = await make_user(email="person@example.com")
+        flow = await self._flow(db_session)
+        async with flow.client() as client:
+            params = await flow.callback(client)
+
+        assert params["result"] == "login"
+        assert await self._amounts(db_session, user.id) == [300]
+
+    async def test_linking_a_verified_account_does_not(
+        self, db_session: AsyncSession, make_user: UserFactory
+    ) -> None:
+        user = await _verified_user(make_user, db_session, email="person@example.com")
+        flow = await self._flow(db_session)
+        async with flow.client() as client:
+            params = await flow.callback(client)
+
+        assert params["result"] == "login"
+        assert await self._amounts(db_session, user.id) == []
+
+
 class TestCallbackRejections:
     """I4 — every broken flow redirects with flow_expired, and the provider is never called."""
 
@@ -1150,6 +1216,7 @@ class TestResetPasswordVerifiesEmail:
                 token_revocation=TokenRevocationService(None, max_token_ttl_seconds=0),
                 ops_event_bus=OpsEventBus(enabled=False),
             ),
+            signup_bonus=no_signup_bonus(),
         )
 
     async def test_sets_when_null(

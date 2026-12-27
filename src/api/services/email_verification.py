@@ -9,10 +9,12 @@ Depends on:
   - ``UserRepository`` — read/write user records
   - ``AuthTokenRepository`` — manage token hashes
   - ``EmailService`` — send the actual emails
+  - ``SignupBonusService`` — the bonus a first verification earns
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import structlog
@@ -28,6 +30,7 @@ if TYPE_CHECKING:
 
     from src.api.services.email import EmailService
     from src.api.services.session_termination import SessionTerminationFactory
+    from src.api.services.signup_bonus import GrantedSignupBonus, SignupBonusService
     from src.db.models.user import User
 
 logger = structlog.get_logger(__name__)
@@ -44,6 +47,15 @@ class InvalidTokenError(Exception):
 
 class UserNotFoundError(Exception):
     """Referenced user does not exist."""
+
+
+@dataclass(frozen=True, slots=True)
+class VerifiedEmail:
+    """Result of :meth:`EmailVerificationService.verify_email`."""
+
+    user: User
+    bonus: GrantedSignupBonus | None
+    """Paid out in the same transaction; publish its event after the commit."""
 
 
 # ---------------------------------------------------------------------------
@@ -64,6 +76,7 @@ class EmailVerificationService:
         app_url_for: Callable[[str], str],
         brand_for: Callable[[str], str],
         session_termination_factory: SessionTerminationFactory,
+        signup_bonus: SignupBonusService,
     ) -> None:
         """Initialise the service.
 
@@ -83,11 +96,13 @@ class EmailVerificationService:
                 tokens. Required so the choice is visible; tests that want
                 revocation to no-op pass a factory over
                 ``TokenRevocationService(None, max_token_ttl_seconds=0)``.
+            signup_bonus: Grants the sign-up bonus when an email is first proven.
         """
         self._email = email_service
         self._app_url_for = app_url_for
         self._brand_for = brand_for
         self._session_termination = session_termination_factory
+        self._signup_bonus = signup_bonus
 
     # -------------------------------------------------------------------------
     # Email verification
@@ -137,15 +152,15 @@ class EmailVerificationService:
         raw_token: str,
         *,
         session: AsyncSession,
-    ) -> User:
-        """Consume a verification token and mark the user's email as verified.
+    ) -> VerifiedEmail:
+        """Consume a verification token, mark the email as verified and grant the sign-up bonus.
 
         Args:
             raw_token: Token from the verification URL query parameter.
             session: DB session (caller commits).
 
         Returns:
-            The updated User object.
+            The updated user and the bonus paid out, if any.
 
         Raises:
             InvalidTokenError: If the token is invalid, expired, or already used.
@@ -157,13 +172,14 @@ class EmailVerificationService:
             raise InvalidTokenError("Invalid or expired verification token")
 
         user_repo = UserRepository(session)
-        user = await user_repo.mark_email_verified(user_id)
+        user, first_verified = await user_repo.mark_email_verified_once(user_id)
 
         if user is None:
             raise UserNotFoundError(f"User {user_id} not found after token verification")
 
+        bonus = await self._signup_bonus.grant(user, session=session) if first_verified else None
         logger.info("email.verified", user_id=str(user_id))
-        return user
+        return VerifiedEmail(user=user, bonus=bonus)
 
     # -------------------------------------------------------------------------
     # Password reset
@@ -266,8 +282,11 @@ class EmailVerificationService:
 
         # A consumed reset link proves control of the inbox. Never overwrites
         # an existing timestamp.
+        verified_user: User | None = user
+        first_verified = False
         if user.email_verified_at is None:
-            await user_repo.mark_email_verified(user_id)
+            verified_user, first_verified = await user_repo.mark_email_verified_once(user_id)
+        if first_verified:
             logger.info("user.email_verified_via_reset", user_id=str(user_id))
 
         # Terminate every session — refresh tokens (re-authentication on all
@@ -283,5 +302,10 @@ class EmailVerificationService:
             revoked_tokens=terminated.revoked_refresh_tokens,
             bulk_access_revoked=terminated.bulk_access_revoked,
         )
+
+        # Last, so the product-wide lock is held briefly. The balance event is dropped: every
+        # session was just ended, and the next one reads the balance.
+        if first_verified and verified_user is not None:
+            await self._signup_bonus.grant(verified_user, session=session)
 
         return user

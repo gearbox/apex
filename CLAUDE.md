@@ -31,7 +31,7 @@ Python 3.13; Litestar 2.25+; msgspec for API DTOs; Pydantic Settings; SQLAlchemy
 
 Routes → services → repositories → models. Routes validate and format HTTP only; services own business logic; all DB queries live in repositories, which use the injected `AsyncSession` and are never imported by routes. Never name a Litestar handler argument `query`, `headers`, `cookies`, `state`, `scope`, `socket`, or `body`; these are reserved kwargs. Use `Parameter(query=...)` to retain a wire name.
 
-Litestar DI is configured in `src/api/dependencies/common.py`. Services receive injected dependencies; `JobRepository`, `OutputRepository`, and `UserImageRepository` are constructed inside services that need them. `BillingService` is a stateless process-wide singleton. Auth DI reads the user ID set by `auth_guard`; admin access uses `get_current_admin_user`. `lifespan` in `app.py` starts and stops services. There is one repository per aggregate (47 today; see `docs/MAP.md`).
+Litestar DI is configured in `src/api/dependencies/common.py`. Services receive injected dependencies; `JobRepository`, `OutputRepository`, and `UserImageRepository` are constructed inside services that need them. `BillingService` is a stateless process-wide singleton. Auth DI reads the user ID set by `auth_guard`; admin access uses `get_current_admin_user`. `lifespan` in `app.py` starts and stops services. There is one repository per aggregate (48 today; see `docs/MAP.md`).
 
 ## Invariants everywhere
 

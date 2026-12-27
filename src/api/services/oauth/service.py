@@ -61,6 +61,7 @@ if TYPE_CHECKING:
     from src.api.services.oauth.models import CallbackOutcome
     from src.api.services.oauth.registry import OAuthProviderRegistry
     from src.api.services.session_termination import SessionTerminationService
+    from src.api.services.signup_bonus import SignupBonusService
     from src.core.config import Settings
     from src.core.product import OAuthProvider, ProductConfig
     from src.db.models import User
@@ -115,6 +116,7 @@ class OAuthService:
         user_repo: UserRepository,
         auth_service: AuthService,
         sessions: SessionTerminationService,
+        signup_bonus: SignupBonusService,
         session: AsyncSession,
         settings: Settings,
     ) -> None:
@@ -124,6 +126,7 @@ class OAuthService:
         self._users = user_repo
         self._auth = auth_service
         self._sessions = sessions
+        self._signup_bonus = signup_bonus
         self._session = session
         self._settings = settings
 
@@ -322,6 +325,9 @@ class OAuthService:
         result = await self._sessions.terminate_all(
             local.id, op="oauth_claim_unverified", source="oauth"
         )
+        # Only the request that verified the email grants: a lost race returned above. The
+        # balance event is dropped, because every session was just ended.
+        await self._signup_bonus.grant(local, session=self._session)
         logger.info(
             "auth.oauth.unverified_account_claimed",
             user_id=str(local.id),
@@ -514,6 +520,8 @@ class OAuthService:
                 email_verified_at=datetime.now(UTC),
             )
             await self._add_identity(user_id, identity, product)
+            # Its balance event is dropped: the user has no session yet.
+            await self._signup_bonus.grant(user, session=self._session)
 
         # 6. First credential mint — carries the lgl digest just earned.
         tokens = await self._auth.issue_session(user_id, product_id=product.slug, context=context)

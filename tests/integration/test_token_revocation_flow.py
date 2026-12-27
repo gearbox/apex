@@ -48,6 +48,7 @@ from src.db.repositories.user_identity import UserIdentityRepository
 from tests.legal_support import TEST_REQUEST_CONTEXT, make_legal_acceptance_service
 from tests.revocation_support import FakeRedis as _FakeRedis
 from tests.revocation_support import make_session_termination
+from tests.signup_bonus_support import no_signup_bonus
 
 # The session is a mock here, so revoking MCP grants has its own stand-in.
 pytestmark = pytest.mark.usefixtures("no_mcp_grants")
@@ -510,6 +511,7 @@ def _make_email_verification_service(
         session_termination_factory=make_session_termination_factory(
             token_revocation=token_revocation, ops_event_bus=OpsEventBus(enabled=False)
         ),
+        signup_bonus=no_signup_bonus(),
     )
 
 

@@ -37,6 +37,8 @@ Scope: database models, repositories, migrations, and conventions in `src/db/` a
 | `GenerationOutput` | `generation_outputs` | Generated output images metadata |
 | `TokenAccount` | `token_accounts` | Token balance accounts (personal or enterprise) |
 | `TokenTransaction` | `token_transactions` | Append-only token ledger (debits, credits, refunds) |
+| `SignupBonusSettings` | `signup_bonus_settings` | One row per product: `tokens` (0 = off), `daily_limit`; edited by admins; locked while a bonus is decided |
+| `SignupBonus` | `signup_bonuses` | A bonus earned by verifying an email: `granted` or `held`; unique per user and per `(product_id, inbox_key)`; `CASCADE` from `users` |
 | `PricingRule` | `pricing_catalog` | Token cost catalog: flat `token_cost`, per-input `input_token_cost`, per-video-second `per_second_token_cost`, optional `video_resolution` |
 | `Payment` | `payments` | Stripe payment records |
 | `Organization` | `organizations` | Teams with shared token accounts |
