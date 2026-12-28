@@ -277,7 +277,7 @@ deployed.
      rule, because it wins over it.
 2. Create an R2 API token with **Object Read & Write** for this bucket only. Never reuse the
    application's token, and never give the application's token access to this bucket.
-3. In healthchecks.io, create two checks and connect the Telegram or email alert:
+3. In Better Stack (betterstack.com), create two heartbeat checks and connect the email alert:
    - `backup`: period 1 hour, grace time 1 hour;
    - `restore-test`: period 1 week, grace time 1 day.
 4. Add the bucket name to `config.env`, and the token's two keys and the two ping URLs to the
