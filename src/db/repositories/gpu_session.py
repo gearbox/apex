@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import exists, or_, select, update
+from sqlalchemy import exists, func, or_, select, update
 
 from src.core.enums import TERMINAL_GPU_SESSION_STATUSES, GpuSessionStatus, TransactionType
 from src.db.models.billing import TokenTransaction
 from src.db.models.gpu_session import GpuSession
+from src.db.models.user import User
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -483,7 +484,7 @@ class GpuSessionRepository:
         *,
         terminal_statuses: Sequence[GpuSessionStatus],
         stopped_before: datetime,
-        created_after: datetime,
+        ended_after: datetime,
         limit: int = 50,
     ) -> Sequence[GpuSession]:
         """Sessions in terminal state where we may have failed to destroy the instance.
@@ -492,7 +493,11 @@ class GpuSessionRepository:
             AND vastai_instance_id IS NOT NULL
             AND vastai_instance_destroyed_at IS NULL
             AND (stopped_at IS NULL OR stopped_at < stopped_before)  -- grace period
-            AND created_at > created_after                           -- horizon cap
+            AND (COALESCE(stopped_at, created_at) > ended_after      -- horizon cap
+                 OR the owner closed the account)
+
+        A closed account has no horizon: ``AccountErasureRepository`` keeps it until every instance
+        is confirmed destroyed, and this sweep is what confirms it.
 
         ``limit`` caps per-sweep work so a backlog doesn't blow the sweep budget.
         """
@@ -503,7 +508,10 @@ class GpuSessionRepository:
                 GpuSession.vastai_instance_id.isnot(None),
                 GpuSession.vastai_instance_destroyed_at.is_(None),
                 or_(GpuSession.stopped_at.is_(None), GpuSession.stopped_at < stopped_before),
-                GpuSession.created_at > created_after,
+                or_(
+                    func.coalesce(GpuSession.stopped_at, GpuSession.created_at) > ended_after,
+                    GpuSession.user_id.in_(select(User.id).where(User.closed_at.is_not(None))),
+                ),
             )
             .order_by(GpuSession.created_at.asc())
             .limit(limit)

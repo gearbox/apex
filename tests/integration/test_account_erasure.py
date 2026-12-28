@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
 import pytest
@@ -16,10 +17,17 @@ from structlog.testing import capture_logs
 from src.api.routes.admin import validate_and_patch_user
 from src.api.schemas.admin import AdminPatchUserRequest
 from src.api.services.account_erasure import AccountErasureService, ErasureResult
+from src.api.services.gpu_session.cleanup_worker import OrphanedTunnelCleanupWorker
 from src.api.services.storage.exceptions import StorageDeleteError
 from src.cli.account_erasure import pending, set_hold
+from src.core.config import Settings
 from src.core.constants import SYSTEM_USER_ID
-from src.core.enums import LegalAcceptanceSource, LegalAction, LegalDocumentType
+from src.core.enums import (
+    TERMINAL_GPU_SESSION_STATUSES,
+    LegalAcceptanceSource,
+    LegalAction,
+    LegalDocumentType,
+)
 from src.core.uid import new_id
 from src.db.models.admin import AdminAuditLog
 from src.db.models.base import Base
@@ -36,6 +44,7 @@ from src.db.models.legal import LegalAcceptance
 from src.db.models.signup_bonus import SignupBonusSettings
 from src.db.models.storage import GenerationJob
 from src.db.models.user import User
+from src.db.repositories.gpu_session import GpuSessionRepository
 from src.db.repositories.user import UserRepository
 from tests.integration.test_signup_bonus import PRODUCT as BONUS_PRODUCT
 from tests.integration.test_signup_bonus import World as BonusWorld
@@ -266,6 +275,73 @@ async def test_a_running_gpu_session_blocks_before_anything_is_deleted(
     assert (await _rows_of(hold_world.factory, user.id))["gpu_sessions"] == 1
 
 
+def _ended_gpu_session(
+    user_id: UUID, *, created_days_ago: float, stopped_days_ago: float
+) -> GpuSession:
+    """A stopped session whose teardown failed: nothing confirms that its instance is gone."""
+    now = datetime.now(UTC)
+    return GpuSession(
+        id=uuid4(),
+        user_id=user_id,
+        product_id="vex",
+        bundle_name="b",
+        model_type="aisha-image",
+        status="stopped",
+        vastai_instance_id=4711,
+        created_at=now - timedelta(days=created_days_ago),
+        stopped_at=now - timedelta(days=stopped_days_ago),
+    )
+
+
+async def test_an_instance_nobody_confirmed_destroyed_blocks_until_the_sweep_destroys_it(
+    hold_world: HoldWorld,
+) -> None:
+    """The row holds the only copy of the instance id, and the sweep must still look at it."""
+    user = await hold_world.user()
+    async with hold_world.factory.begin() as session:
+        session.add(_ended_gpu_session(user.id, created_days_ago=40, stopped_days_ago=40))
+    await _close(hold_world.factory, user.id)
+
+    blocked = await _run(hold_world.factory, files := _Files())
+
+    assert (blocked, files.deleted) == (ErasureResult(erased=0, failed=1), [])
+
+    vastai = AsyncMock()
+    await OrphanedTunnelCleanupWorker(
+        session_factory=hold_world.factory,
+        cf_client=AsyncMock(),
+        vastai_client=vastai,
+        settings=Settings(),
+        redis_client_factory=MagicMock(),
+    )._sweep_instances()
+
+    vastai.destroy_instance.assert_any_await(4711)
+    assert await _run(hold_world.factory, _Files()) == ErasureResult(erased=1, failed=0)
+
+
+async def test_the_instance_sweep_looks_at_recently_ended_sessions_and_all_of_closed_accounts(
+    hold_world: HoldWorld,
+) -> None:
+    open_account, closed = await hold_world.user(), await hold_world.user()
+    long_run = _ended_gpu_session(open_account.id, created_days_ago=5, stopped_days_ago=0.5)
+    forgotten = _ended_gpu_session(open_account.id, created_days_ago=5, stopped_days_ago=4)
+    of_closed = _ended_gpu_session(closed.id, created_days_ago=5, stopped_days_ago=4)
+    async with hold_world.factory.begin() as session:
+        session.add_all([long_run, forgotten, of_closed])
+    await _close(hold_world.factory, closed.id, days_ago=0)
+    now = datetime.now(UTC)
+
+    async with hold_world.factory() as session:
+        found = await GpuSessionRepository(session).list_orphaned_instance_candidates(
+            terminal_statuses=tuple(TERMINAL_GPU_SESSION_STATUSES),
+            stopped_before=now - timedelta(minutes=5),
+            ended_after=now - timedelta(days=1),
+        )
+
+    mine = {long_run.id, forgotten.id, of_closed.id}
+    assert {row.id for row in found} & mine == {long_run.id, of_closed.id}
+
+
 async def test_payments_refuse_the_erasure_and_the_log_says_which_constraint(
     hold_world: HoldWorld,
 ) -> None:
@@ -385,9 +461,9 @@ async def test_the_ledger_stays_immutable_outside_an_erasure(
         else delete(TokenTransaction).where(row)
     )
 
-    with pytest.raises(DBAPIError, match="token_transactions rows are immutable"):
-        async with hold_world.factory.begin() as session:
-            await session.execute(select(func.set_config("apex.erasing_user", named, True)))
+    async with hold_world.factory() as session:
+        await session.execute(select(func.set_config("apex.erasing_user", named, True)))
+        with pytest.raises(DBAPIError, match="token_transactions rows are immutable"):
             await session.execute(statement)
 
     # Clean up the way production does.
@@ -411,9 +487,10 @@ async def test_closing_records_the_first_date_and_a_closed_account_cannot_just_b
         assert first is not None
         assert again.closed_at == first
 
-    with pytest.raises(IntegrityError, match="ck_users_closed_is_inactive"):
-        async with hold_world.factory.begin() as session:
-            await session.execute(update(User).where(User.id == user.id).values(is_active=True))
+    reactivate = update(User).where(User.id == user.id).values(is_active=True)
+    async with hold_world.factory() as session:
+        with pytest.raises(IntegrityError, match="ck_users_closed_is_inactive"):
+            await session.execute(reactivate)
 
 
 async def test_an_admin_can_reactivate_what_an_admin_deactivated_but_not_a_closed_account(

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import os
+import random
 
 import pytest
 
@@ -142,7 +142,9 @@ def _synchsafe(value: int) -> bytes:
 
 def test_random_trailing_data_uses_few_frame_length_checks(tmp_path, monkeypatch) -> None:
     source = frames_only(_mp3(tmp_path / "random-junk.mp3")).frames
-    data = source + os.urandom(10 * 1024 * 1024)
+    # Seeded: in 3 of 100 truly random samples, two valid headers lie exactly one frame apart, and
+    # the scanner rightly takes that for a frame.
+    data = source + random.Random(0).randbytes(10 * 1024 * 1024)  # noqa: S311 - test data
     original = mp3_frames._frame_length
     calls = 0
 

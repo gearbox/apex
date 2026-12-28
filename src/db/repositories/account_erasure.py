@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, cast
 
-from sqlalchemy import delete, exists, func, select, update
+from sqlalchemy import and_, delete, exists, func, or_, select, update
 
 from src.core.enums import TERMINAL_GPU_SESSION_STATUSES
 from src.db.models.billing import TokenAccount, TokenTransaction
@@ -50,12 +50,23 @@ class AccountErasureRepository:
         return result.scalar_one_or_none() is not None
 
     async def has_live_gpu_session(self, user_id: UUID) -> bool:
-        """Whether a GPU node may still be running for this user."""
+        """Whether a GPU node may still be running for this user.
+
+        A session can be ``stopped`` or ``failed`` although destroying its instance didn't succeed.
+        Its row holds the only copy of the instance id, so it stays until the destruction is
+        confirmed. ``OrphanedTunnelCleanupWorker`` keeps trying for closed accounts.
+        """
         result = await self._session.execute(
             select(
                 exists().where(
                     GpuSession.user_id == user_id,
-                    GpuSession.status.not_in(tuple(TERMINAL_GPU_SESSION_STATUSES)),
+                    or_(
+                        GpuSession.status.not_in(tuple(TERMINAL_GPU_SESSION_STATUSES)),
+                        and_(
+                            GpuSession.vastai_instance_id.is_not(None),
+                            GpuSession.vastai_instance_destroyed_at.is_(None),
+                        ),
+                    ),
                 )
             )
         )

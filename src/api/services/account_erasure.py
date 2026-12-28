@@ -30,6 +30,9 @@ logger = structlog.get_logger(__name__)
 class LiveGpuSessionError(RuntimeError):
     """A GPU node may still be running; its row is what the sweeps use to destroy it."""
 
+    def __init__(self) -> None:
+        super().__init__("a GPU session is live, or its instance is not confirmed destroyed")
+
 
 class UserFiles(Protocol):
     """Where a user's files are."""

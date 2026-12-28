@@ -266,6 +266,8 @@ apex release <user-id>
 
 A hold keeps the rows. Files still expire under the normal retention rules, so copy them first if they must be preserved.
 
+If `account_erasure.failed` names a `LiveGpuSessionError`, a Vast.ai instance may still be running and costing money. The hourly sweep keeps trying to destroy it. If it can't, look for the instance in the Vast.ai console and destroy it there. The next sweep finds it gone, and the erasure goes ahead.
+
 ## Operational notes
 
 - Never pass secrets through `docker compose --env-file`; that file is for non-secret production

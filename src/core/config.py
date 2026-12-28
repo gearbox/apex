@@ -570,7 +570,8 @@ class Settings(BaseSettings):
         ge=60,
         le=10080,
         description=(
-            "Don't query Vast.ai for orphan candidates older than this. After "
+            "Don't query Vast.ai for sessions that ended longer ago than this, unless "
+            "the owner closed the account (its erasure waits for the answer). After "
             "24h, an instance that wasn't destroyed has almost certainly been "
             "garbage-collected by Vast.ai. Bounded to keep the orphan sweep cost "
             "constant as the gpu_sessions table grows."

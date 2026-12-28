@@ -45,8 +45,9 @@ async def test_a_clean_run_is_a_healthy_tick() -> None:
 
 
 async def test_a_failed_erasure_fails_the_tick_so_health_reports_it() -> None:
+    worker = _worker(ErasureResult(erased=1, failed=2))
     with pytest.raises(AccountErasureIncompleteError, match="2 account"):
-        await _worker(ErasureResult(erased=1, failed=2)).run_once()
+        await worker.run_once()
 
 
 @pytest.mark.parametrize("days", [0, 26])
@@ -127,8 +128,9 @@ async def test_every_page_under_the_users_prefix_is_deleted(
 async def test_a_file_that_may_remain_is_an_error_not_an_empty_list(
     monkeypatch: pytest.MonkeyPatch, bucket: _Bucket
 ) -> None:
+    storage = _storage(monkeypatch, bucket)
     with pytest.raises(StorageDeleteError):
-        await _storage(monkeypatch, bucket).delete_user_files(uuid4())
+        await storage.delete_user_files(_USER_ID)
 
 
 # -- command line ------------------------------------------------------------------------------
