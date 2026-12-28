@@ -36,7 +36,7 @@ Scope: database models, repositories, migrations, and conventions in `src/db/` a
 | `UserImage` | `user_images` | Uploaded input images metadata; `origin` `upload` \| `studio_final_cut` (a literal `CHECK`) |
 | `GenerationOutput` | `generation_outputs` | Generated output images metadata |
 | `TokenAccount` | `token_accounts` | Token balance accounts (personal or enterprise) |
-| `TokenTransaction` | `token_transactions` | Append-only token ledger (debits, credits, refunds) |
+| `TokenTransaction` | `token_transactions` | Append-only token ledger (debits, credits, refunds). A trigger refuses every update and delete, except a closed user's own rows during `AccountErasureRepository.erase` |
 | `SignupBonusSettings` | `signup_bonus_settings` | One row per product: `tokens` (0 = off), `daily_limit`; edited by admins; locked while a bonus is decided |
 | `SignupBonus` | `signup_bonuses` | A bonus earned by verifying an email: `granted` or `held`; unique per user and per `(product_id, inbox_key)`; `CASCADE` from `users` |
 | `PricingRule` | `pricing_catalog` | Token cost catalog: flat `token_cost`, per-input `input_token_cost`, per-video-second `per_second_token_cost`, optional `video_resolution` |

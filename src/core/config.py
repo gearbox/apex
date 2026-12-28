@@ -570,7 +570,8 @@ class Settings(BaseSettings):
         ge=60,
         le=10080,
         description=(
-            "Don't query Vast.ai for orphan candidates older than this. After "
+            "Don't query Vast.ai for sessions that ended longer ago than this, unless "
+            "the owner closed the account (its erasure waits for the answer). After "
             "24h, an instance that wasn't destroyed has almost certainly been "
             "garbage-collected by Vast.ai. Bounded to keep the orphan sweep cost "
             "constant as the gpu_sessions table grows."
@@ -2024,6 +2025,29 @@ class Settings(BaseSettings):
         ge=1,
         le=200,
         description="Upper bound on batches drained in a single sweep run (backlog control).",
+    )
+    # Erasure of closed accounts
+    account_erasure_enabled: bool = Field(
+        default=True,
+        description=(
+            "Erase closed accounts. The privacy policy promises it, so switch it off only to stop "
+            "a malfunction."
+        ),
+    )
+    account_erasure_delay_days: int = Field(
+        default=14,
+        ge=1,
+        le=25,
+        description=(
+            "Days between closing an account and erasing it. The policy promises 30 at most; the "
+            "rest is time to notice and fix a failed erasure."
+        ),
+    )
+    account_erasure_interval_seconds: int = Field(
+        default=3600,
+        ge=60,
+        le=86400,
+        description="Seconds between erasure runs.",
     )
     max_upload_size_mb: int = Field(
         default=20,

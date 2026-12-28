@@ -56,6 +56,14 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 
+async def _refuse_reactivating_closed_account(repo: UserRepository, user_id: UUID) -> None:
+    user = await repo.get_user(user_id)
+    if user is not None and user.closed_at is not None:
+        raise ValidationException(
+            detail="The owner closed this account, and it will be erased. It can't be reactivated"
+        )
+
+
 async def validate_and_patch_user(
     *,
     admin_user_id: UUID,
@@ -69,7 +77,8 @@ async def validate_and_patch_user(
 
     Raises:
         PermissionDeniedException: Self-modification or target is superadmin.
-        ValidationException: Invalid role value (system, superadmin).
+        ValidationException: Invalid role value (system, superadmin), or reactivating an account
+            its owner closed.
         NotFoundException: User not found.
     """
     if user_id == admin_user_id:
@@ -91,6 +100,8 @@ async def validate_and_patch_user(
             raise PermissionDeniedException(
                 detail="Cannot modify superadmin users via this endpoint. Use /v1/admin/manage/"
             )
+    elif data.is_active:
+        await _refuse_reactivating_closed_account(repo, user_id)
 
     user = await repo.update_user_admin(
         user_id,

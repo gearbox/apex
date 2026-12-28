@@ -169,6 +169,7 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 ## `src/api/services/`
 
 - `src/api/services/__init__.py` — API services module.
+- `src/api/services/account_erasure.py` — Erase accounts some time after their owner closed them.
 - `src/api/services/admin_management.py` — Service for admin role and permission management.
 - `src/api/services/admin_notifications.py` — Service for admin ops-notification preferences and the Telegram link flow.
 - `src/api/services/age_verification.py` — Age verification service.
@@ -296,6 +297,7 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 - `src/api/services/gpu_session/_provisioning.py` — Shared Vast.ai instance provisioning logic.
 - `src/api/services/gpu_session/billing_reconciler_worker.py` — Background worker: reconciles sessions with NULL billing_finalized_at, plus 'failed' pre-active sessions whose base reservation was never refunded (S3).
 - `src/api/services/gpu_session/cleanup_worker.py` — Background worker: reconciles CF tunnels and Vast.ai instances against gpu_sessions.
+- `src/api/services/gpu_session/closure.py` — Stopping the GPU sessions of a user who is closing their account.
 - `src/api/services/gpu_session/command_payload.py` — Single source of truth for the Apex -> aisha-agent command wire format (D28).
 - `src/api/services/gpu_session/command_service.py` — Enqueue and claim GPU session commands (P3).
 - `src/api/services/gpu_session/command_sweep_worker.py` — Background worker: expires claimed GPU session commands past their deadline (P3/P6).
@@ -511,6 +513,7 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 
 - `src/cli/__init__.py` — CLI tools for admin management.
 - `src/cli/__main__.py` — Allow running as: python -m src.cli.manage_admin ...
+- `src/cli/account_erasure.py` — Inspect the erasure of closed accounts, and hold one back.
 - `src/cli/backfill_audio_peaks.py` — CLI command: compute the 20 ms detail peaks of audio stored before S3a.
 - `src/cli/backfill_thumbnails.py` — CLI command: backfill sm/md WEBP thumbnail variants for pre-existing content.
 - `src/cli/manage_admin.py` — CLI tool for admin role management — break-glass recovery.
@@ -596,6 +599,7 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 
 - `src/db/repositories/__init__.py` — Database repositories module.
 - `src/db/repositories/accepted_task_receipt.py` — Data access for `accepted_task_receipts` (see `AcceptedTaskReceipt`).
+- `src/db/repositories/account_erasure.py` — Erasing closed accounts: which are due, and the delete itself.
 - `src/db/repositories/admin.py` — Repository for admin permission and audit operations.
 - `src/db/repositories/admin_notifications.py` — Repository for admin notification preferences and Telegram links.
 - `src/db/repositories/audio_analysis_jobs.py` — Repository for audio-analysis jobs.
@@ -869,6 +873,7 @@ One line per module: the first paragraph of its docstring. Grep this file to fin
 ## `src/workers/`
 
 - `src/workers/__init__.py` — Apex background workers.
+- `src/workers/account_erasure.py` — Periodic erasure of closed accounts.
 - `src/workers/aisha_job_poller.py` — Background worker: polls ComfyUI for in-progress Aisha generation jobs.
 - `src/workers/audio_analysis.py` — The standalone analyzer process and its worker for audio-analysis jobs.
 - `src/workers/audio_analysis_sweep.py` — Periodic sweep of the audio-analysis queue, run in the API process.

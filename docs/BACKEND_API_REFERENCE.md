@@ -1,5 +1,10 @@
 # Backend API Reference — Apex REST API
 
+> _Last updated: 2026-12-27 — **Account erasure (migration 077).** `DELETE /v1/users/me` now closes
+> an account for good: it is erased 14 days later, and its running GPU sessions are stopped at once.
+> `PATCH /v1/admin/users/{user_id}` answers `400` when asked to reactivate such an account. No
+> schema changed._
+
 > _Last updated: 2026-12-27 — **Sign-up bonus (migration 076).** The first verified email of an
 > account earns the product's sign-up bonus. New routes: public `GET /v1/billing/signup-bonus`,
 > and `GET` / `PATCH /v1/admin/signup-bonus` plus `POST /v1/admin/signup-bonus/release`.
@@ -879,12 +884,13 @@ Note:     Revokes ALL refresh tokens, plus all live access tokens and the conten
 ```
 Response: { message: string, deactivated_at: datetime }
 Headers:  Clear-Site-Data: "cache", "storage" — the caller's own session ends here too.
-Note:     Soft delete — account can be recovered. Revokes ALL refresh tokens, plus all live
+Note:     Closes the account for good; there is no way to reopen it. It is erased with
+          everything in it ACCOUNT_ERASURE_DELAY_DAYS (14) later. Revokes ALL refresh tokens, plus all live
           access tokens and the content cookie (issue #142). Also deletes every Web Push
           subscription the user has (§15b) — best-effort, never blocks deactivation itself
           from succeeding. Connected external accounts (Suno, §2d) are disconnected: their
           stored tokens are deleted with the closure, then revoked at the provider
-          (best-effort; a reactivated account connects again).
+          (best-effort). Running GPU sessions are stopped (best-effort).
 ```
 
 #### `GET /v1/users/me/stats`
@@ -2580,7 +2586,7 @@ Request:  {
 }
           // All fields optional — only provided fields are updated
 Response: AdminUserResponse
-Errors:   400 (role=system or role=superadmin),
+Errors:   400 (role=system or role=superadmin; is_active=true on an account its owner closed),
           403 (patching own account, or target user is a superadmin),
           404 (user not found)
 Notes:    - Admins cannot modify their own account via this endpoint.
@@ -2723,7 +2729,7 @@ SignupBonusResponse: {
   daily_limit: int,           // of the bonuses earned in the last 24 hours, how many are paid immediately
   updated_at: datetime | null,
   granted_last_24h: int,      // earned in the last 24 hours and paid: what daily_limit counts
-  granted_total: int,
+  granted_total: int,         // both totals fall when a closed account is erased with its bonus
   granted_tokens_total: int,
   held: int                   // waiting for a release; closed accounts are left out
 }

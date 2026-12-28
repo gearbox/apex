@@ -360,6 +360,7 @@ class TestUserRouteHandlers:
             request_context=MagicMock(),
             session=AsyncMock(),
             external_account_closure=AsyncMock(),
+            gpu_session_closure=AsyncMock(),
         )
         assert response.status_code == HTTP_200_OK
         assert response.headers["Clear-Site-Data"] == '"cache", "storage"'
@@ -381,6 +382,9 @@ class TestUserRouteHandlers:
         order.attach_mock(session.commit, "commit")
         order.attach_mock(closure.revoke, "revoke")
 
+        gpu = AsyncMock()
+        order.attach_mock(gpu.stop_all, "stop_gpu")
+
         await UserController.delete_account.fn(  # type: ignore[attr-defined]
             MagicMock(),
             current_user_id=user_id,
@@ -389,6 +393,7 @@ class TestUserRouteHandlers:
             request_context=MagicMock(),
             session=session,
             external_account_closure=closure,
+            gpu_session_closure=gpu,
         )
 
         assert [name for name, _, _ in order.mock_calls] == [
@@ -396,6 +401,7 @@ class TestUserRouteHandlers:
             "detach",
             "commit",
             "revoke",
+            "stop_gpu",
         ]
         closure.detach.assert_awaited_once_with(user_id)
         closure.revoke.assert_awaited_once_with(grants)
@@ -418,6 +424,7 @@ class TestUserRouteHandlers:
                 request_context=MagicMock(),
                 session=session,
                 external_account_closure=closure,
+                gpu_session_closure=AsyncMock(),
             )
         closure.detach.assert_not_awaited()
         session.commit.assert_not_awaited()

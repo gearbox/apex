@@ -182,8 +182,9 @@ class OrphanedTunnelCleanupWorker(PeriodicWorker):
         """Find terminal sessions with potentially-undestroyed Vast.ai instances.
 
         Selects: status IN (stopped, failed) AND vastai_instance_id IS NOT NULL
-        AND vastai_instance_destroyed_at IS NULL AND created_at > horizon
-        AND (stopped_at IS NULL OR stopped_at < grace_cutoff).
+        AND vastai_instance_destroyed_at IS NULL
+        AND (stopped_at IS NULL OR stopped_at < grace_cutoff)
+        AND (it ended within the horizon OR its owner closed the account).
 
         For each candidate, calls get_instance:
           - 404 / null envelope → mark destroyed_at (instance already gone)
@@ -195,14 +196,14 @@ class OrphanedTunnelCleanupWorker(PeriodicWorker):
         horizon_minutes = self._settings.orphaned_instance_cleanup_horizon_minutes
         now = datetime.now(UTC)
         stopped_before = now - timedelta(minutes=grace_minutes)
-        created_after = now - timedelta(minutes=horizon_minutes)
+        ended_after = now - timedelta(minutes=horizon_minutes)
 
         async with self._session_factory() as db:
             repo = GpuSessionRepository(db)
             candidates = await repo.list_orphaned_instance_candidates(
                 terminal_statuses=tuple(TERMINAL_GPU_SESSION_STATUSES),
                 stopped_before=stopped_before,
-                created_after=created_after,
+                ended_after=ended_after,
             )
 
         logger.info(

@@ -19,6 +19,7 @@ from src.api.dependencies import suno as suno_wiring
 from src.api.dependencies.request_context import provide_request_context
 from src.api.middleware.rate_limit import init_rate_limiter
 from src.api.security import JWTConfig, JWTService, PasswordService
+from src.api.services.account_erasure import AccountErasureService
 from src.api.services.admin_notifications import AdminNotificationService
 from src.api.services.age_verification import AgeVerificationService
 from src.api.services.audio_analysis.events import AudioAnalysisEvents
@@ -44,6 +45,7 @@ from src.api.services.github.token_provider import (
 )
 from src.api.services.gpu_session.billing_reconciler_worker import BillingReconcilerWorker
 from src.api.services.gpu_session.cleanup_worker import OrphanedTunnelCleanupWorker
+from src.api.services.gpu_session.closure import GpuSessionClosure
 from src.api.services.gpu_session.command_service import GpuSessionCommandService
 from src.api.services.gpu_session.command_sweep_worker import GpuSessionCommandSweepWorker
 from src.api.services.gpu_session.credit_guard import SessionCreditGuard
@@ -175,6 +177,7 @@ from src.studio.services.track import TrackService
 from src.studio.services.track_audio import TrackAudioService
 from src.studio.services.track_release import TrackReleaseService
 from src.studio.services.version import DocumentVersionService
+from src.workers.account_erasure import AccountErasureWorker
 from src.workers.aisha_job_poller import AishaJobPoller, AishaPollerConfig
 from src.workers.audio_analysis_sweep import AudioAnalysisSweepWorker
 from src.workers.content_retention import ContentRetentionWorker
@@ -263,6 +266,7 @@ class ServiceContainer:
     studio_final_cut_worker: StudioFinalCutWorker | None = None
     audio_analysis_sweep_worker: AudioAnalysisSweepWorker | None = None
     content_retention_worker: ContentRetentionWorker | None = None
+    account_erasure_worker: AccountErasureWorker | None = None
     media_ingestor: MediaIngestService | None = None
     provider_video_ingestor: MediaIngestService | None = None
     generation_service: GenerationService | None = None
@@ -742,6 +746,11 @@ def get_health_service() -> HealthService:
     if _services.health_service is None:
         raise RuntimeError("HealthService not initialized")
     return _services.health_service
+
+
+def get_gpu_session_closure() -> GpuSessionClosure:
+    """Works without a GPU stack: then there is nothing to stop."""
+    return GpuSessionClosure(_services.gpu_session_service)
 
 
 def get_gpu_session_service() -> GpuSessionService:
@@ -1774,6 +1783,22 @@ async def init_services(settings: Settings) -> JWTService:
             batch_size=settings.content_cleanup_batch_size,
         )
 
+    if workers_enabled and settings.account_erasure_enabled and _services.r2_storage is not None:
+        _services.account_erasure_worker = AccountErasureWorker(
+            service=AccountErasureService(
+                session_factory=_services.db_manager.session_factory,
+                files=_services.r2_storage,
+                delay_days=settings.account_erasure_delay_days,
+            ),
+            interval=settings.account_erasure_interval_seconds,
+            redis_enabled=redis_enabled,
+            redis_client_factory=get_operational_redis_client,
+        )
+        await _services.account_erasure_worker.start()
+        logger.info(
+            "account_erasure_worker.started", delay_days=settings.account_erasure_delay_days
+        )
+
     # User uploads and provider-generated videos have different byte budgets
     # (MAX_UPLOAD_SIZE_MB vs MEDIA_INGEST_PROVIDER_VIDEO_MAX_MB), so they are two
     # services — but they share one pair of semaphores, keeping a single
@@ -2514,6 +2539,7 @@ async def init_services(settings: Settings) -> JWTService:
             _services.studio_final_cut_worker,
             _services.audio_analysis_sweep_worker,
             _services.content_retention_worker,
+            _services.account_erasure_worker,
             _services.aisha_job_poller,
             _services.gpu_provisioning_worker,
             _services.orphaned_tunnel_cleanup_worker,
@@ -2619,6 +2645,9 @@ async def shutdown_services() -> None:
 
     if _services.content_retention_worker is not None:
         await _services.content_retention_worker.stop()
+
+    if _services.account_erasure_worker is not None:
+        await _services.account_erasure_worker.stop()
 
     if _services.payment_currency_sync_worker is not None:
         await _services.payment_currency_sync_worker.stop()
@@ -2815,6 +2844,7 @@ dependencies = {
     "health_service": Provide(get_health_service, sync_to_thread=False),
     # GPU sessions
     "gpu_session_service": Provide(get_gpu_session_service, sync_to_thread=False),
+    "gpu_session_closure": Provide(get_gpu_session_closure, sync_to_thread=False),
     # Internal operation events (node bearer auth validated in handler)
     "operation_event_service": Provide(get_operation_event_service, sync_to_thread=False),
     # Internal command queue claim (node bearer auth validated in handler)

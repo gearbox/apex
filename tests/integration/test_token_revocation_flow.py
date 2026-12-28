@@ -340,6 +340,7 @@ class TestDeactivateAccountRevokesAccessTokens:
             request_context=TEST_REQUEST_CONTEXT,
             session=AsyncMock(),
             external_account_closure=AsyncMock(),
+            gpu_session_closure=AsyncMock(),
         )
         assert delete_account_response.headers["Clear-Site-Data"] == '"cache", "storage"'
 
