@@ -1,0 +1,9 @@
+[Unit]
+Description=Test the newest Apex backup every week
+
+[Timer]
+OnCalendar=Mon *-*-* 04:30:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

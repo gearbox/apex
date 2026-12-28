@@ -14,7 +14,7 @@ an existing SSH session open while changing the firewall.
 ```bash
 sudo apt update
 sudo apt install -y sudo git curl ca-certificates ufw unattended-upgrades systemd-timesyncd \
-  util-linux python3
+  util-linux python3 rclone
 sudo ufw allow OpenSSH
 sudo ufw enable
 sudo ufw status verbose
@@ -124,6 +124,10 @@ file; the secrets-repository validator rejects `CHANGE_ME` and secret-looking ke
 `EMAIL_FROM_ADDRESS` and `SUPPORT_EMAIL` must use real product addresses, never the Compose
 `@apex.ai` defaults.
 
+Backups need `BACKUP_R2_BUCKET` in `config.env`, and four values in the encrypted document:
+`BACKUP_R2_ACCESS_KEY_ID`, `BACKUP_R2_SECRET_ACCESS_KEY`, `BACKUP_HEARTBEAT_URL` and
+`RESTORE_TEST_HEARTBEAT_URL`. Section 10 says where they come from. No container receives them.
+
 ### Publish the legal documents
 
 Production serves the copies in `legal/published/` of the secrets repository, which the Compose
@@ -191,10 +195,11 @@ sudo env SOPS_AGE_KEY_FILE=/etc/apex/age/prod.txt API_IMAGE=unused \
 ```
 
 The script checks configuration and secret forwarding, pulls the pinned images, runs preflight,
-checks the analyzer when its profile is active, starts the database services, runs migrations,
-starts the stack and checks the reported build SHA. Deploying the previous SHA in `releases.log` is
-the rollback procedure. A rollback does not downgrade the schema; if a migration is incompatible
-with the previous image, fix forward with a new release. `API_IMAGE=unused` is only for read-only
+checks the analyzer when its profile is active, starts the database services, backs up the database
+if anybody has registered, runs migrations, starts the stack and checks the reported build SHA.
+Deploying the previous SHA in `releases.log` is the rollback procedure. A rollback does not downgrade the schema; if a migration is incompatible
+with the previous image, fix forward with a new release, or restore the backup this deploy made
+(section 10). `API_IMAGE=unused` is only for read-only
 Compose commands such as `logs` and `ps`.
 
 ### Studio audio analyzer
@@ -252,6 +257,126 @@ deployed.
 | `EXTERNAL_TOKEN_KEYS` | Add a key and select its id with `EXTERNAL_TOKEN_ACTIVE_KEY`. Keep the old key until no rows use it. |
 | Leaked age identity | Remove its recipient, run `sops updatekeys` and `sops rotate -i`, then replace every credential it could decrypt. Old Git revisions remain decryptable with the old identity. |
 
+## 10. Back up and restore the database
+
+| | |
+|---|---|
+| What | The whole PostgreSQL database, every hour and before every migration |
+| Where | A separate private R2 bucket, encrypted for this host's key and the offline recovery key |
+| At most lost | About 1 hour of data |
+| Kept | 28 days. The privacy policy promises that deleted data leaves backups within 30 days, and R2 can take a day to delete. |
+| Alarm | An external dead man's switch, so a dead host is noticed too |
+| Not included | Users' files in R2, and Redis (sessions, rate limits, live events) |
+
+### Set up once
+
+1. In the Cloudflare dashboard, create the private bucket `apex-prod-backups`. In its settings, add:
+   - a lifecycle rule for the whole bucket: delete objects after **28 days**;
+   - a bucket lock rule for the whole bucket: retain objects for **14 days**. Until then nobody can
+     delete or overwrite a backup with the host's token. The lock must stay shorter than the lifecycle
+     rule, because it wins over it.
+2. Create an R2 API token with **Object Read & Write** for this bucket only. Never reuse the
+   application's token, and never give the application's token access to this bucket.
+3. In healthchecks.io, create two checks and connect the Telegram or email alert:
+   - `backup`: period 1 hour, grace time 1 hour;
+   - `restore-test`: period 1 week, grace time 1 day.
+4. Add the bucket name to `config.env`, and the token's two keys and the two ping URLs to the
+   encrypted document (section 4). Commit, and pull on the host.
+5. Register the first account. A database without one is never backed up: it would hide a lost volume.
+6. Run both scripts by hand, then turn on the timers:
+
+```bash
+sudo git -C /opt/apex-secrets pull --ff-only
+sudo /opt/apex/deploy/backup.sh
+sudo /opt/apex/deploy/restore.sh test
+sudo install -m 0644 /opt/apex/deploy/systemd/apex-* /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now apex-backup.timer apex-restore-test.timer
+systemctl list-timers 'apex-*'
+```
+
+Repeat the `install` and `daemon-reload` lines when a release changes a file in `deploy/systemd/`.
+
+The weekly test restores the newest backup into a throwaway container without a network, then runs the
+migrations and `alembic check` of the running release on it. It can't test the recovery key, which is
+offline. **Test that by hand before launch and every 3 months**, on the Mac (`brew install libpq` has
+`pg_restore`): download the newest object from the dashboard, then
+
+```bash
+age -d -i /Volumes/<offline>/recovery-prod.txt apex-<time>.dump.age | pg_restore -l | tail -n 3
+```
+
+### When the alarm rings
+
+```bash
+journalctl -u apex-backup.service -n 50 --no-pager
+```
+
+| Message | Meaning |
+|---|---|
+| `nobody has registered in this database` | The database is empty. Suspect a lost or wrong volume. Stop, and look before you restore. |
+| `less than half the size` | The backup was uploaded, but much data is gone since the last one. |
+| `another backup, a deploy or a restore holds the lock` | Something has hung for 15 minutes. |
+| No ping, and nothing in the journal | The host, Docker or the timer is down, or SOPS can't decrypt. |
+
+### Restore
+
+`load` changes nothing live. `switch` stops the API, ends all sessions and swaps the names of the two
+databases. The old one stays as `apex_before_<time>`.
+
+```bash
+sudo /opt/apex/deploy/restore.sh list
+sudo /opt/apex/deploy/restore.sh load apex-<time>.dump.age
+sudo docker exec -it apex-postgres psql -U apex -d apex_restored    # look at it first
+sudo /opt/apex/deploy/restore.sh switch
+sudo tail -n 1 /var/lib/apex/releases.log
+sudo /opt/apex/deploy/deploy.sh <sha>     # migrates if needed, and starts the API
+```
+
+Choose the backup from the list. The newest one may already contain the damage. If the last release
+caused it, deploy the SHA before it, or a fixed one: the last one would run the same migration again.
+
+Afterwards:
+
+1. **Closed accounts.** An account closed after the backup is open again. If the old database is still
+   readable, list them, and close them again:
+
+   ```bash
+   sudo docker exec apex-postgres psql -U apex -d apex_before_<time> -c \
+     "SELECT id, closed_at FROM users WHERE closed_at > '<time of the backup>'"
+   sudo docker exec apex-postgres psql -U apex -d apex -c \
+     "UPDATE users SET is_active = false, closed_at = '<closed_at>' WHERE id = '<id>'"
+   ```
+
+2. **Erased accounts.** The erasure worker erases them again within the hour, because they were closed
+   at least 14 days before. That is only true for a backup up to 14 days old, so `load` refuses an older
+   one. If you have no other, use `APEX_RESTORE_OLD=yes`. Then every account that exists in the restored
+   database and not in the old one was erased: set `is_active = false` and `closed_at` 15 days back for
+   each of them **before** you start the API.
+3. **GPU sessions.** Compare the Vast.ai console with the admin panel. Destroy an instance that the
+   database doesn't know: it costs money.
+4. Files that were deleted after the backup are gone, although their rows are back.
+5. Drop the old database once all is well, and within 14 days: it holds personal data, and nothing
+   erases accounts in it.
+
+   ```bash
+   sudo docker exec apex-postgres psql -U apex -d apex -c 'DROP DATABASE "apex_before_<time>"'
+   ```
+
+### Restore on a new host
+
+1. Follow sections 1 to 6. Add the new host's key to the production rule and to `recipients/apex-prod.pub`.
+2. Run `deploy.sh`. It creates an empty database. **Don't turn on the backup timer yet.**
+3. The new host's key can't read the old backups. Use the recovery key for `load`, from memory only:
+
+   ```bash
+   sudo install -m 0600 /dev/stdin /run/recovery.txt      # paste the key, then Ctrl+D
+   sudo env SOPS_AGE_KEY_FILE=/run/recovery.txt /opt/apex/deploy/restore.sh load apex-<time>.dump.age
+   sudo rm /run/recovery.txt
+   ```
+
+4. Go on with `switch`, `deploy.sh` and the list above. Then turn on the timers.
+
 ## Hold or inspect an account erasure
 
 Accounts are erased 14 days after their owner closes them. To see what is waiting, or to preserve one account for a legal request:
@@ -281,6 +406,5 @@ If `account_erasure.failed` names a `LiveGpuSessionError`, a Vast.ai instance ma
 - Do not weaken the legal-document check or run production as `ENVIRONMENT=staging`. Legal
   placeholders currently prevent production preflight; resolving the current and historical
   documents is a separate product/legal decision.
-
-Postgres backups and a restore test are required before the first real user. They are not part of
-this deployment integration.
+- Don't deploy a commit older than the one that added `deploy/backup.sh`. The timers run the scripts of
+  the checked-out commit, so the backups would stop.
