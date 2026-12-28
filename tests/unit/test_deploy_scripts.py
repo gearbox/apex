@@ -10,9 +10,11 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 
+from src.api.services.token_revocation import _epoch_key
 from src.cli.preflight import check
 from src.core.config import Settings
 from src.core.enums import Product
@@ -216,8 +218,13 @@ def _deployment_fixture(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
     root = tmp_path / "apex"
     deploy = root / "deploy"
     deploy.mkdir(parents=True)
-    for name in ("with-secrets.sh", "compose.sh", "check-secrets.sh", "deploy.sh"):
+    for name in ("with-secrets.sh", "compose.sh", "check-secrets.sh", "deploy.sh", "backup-lib.sh"):
         shutil.copy2(_DEPLOY / name, deploy / name)
+    # backup.sh itself is tested end to end in tests/deploy/backup_restore.sh.
+    _write_executable(
+        deploy / "backup.sh",
+        '#!/bin/sh\necho "backup.sh" >> "$DOCKER_LOG"\nexit "${BACKUP_STATUS:-0}"\n',
+    )
     (root / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
     (root / "docker-compose.prod.yml").write_text("services: {}\n", encoding="utf-8")
     secrets = tmp_path / "apex-secrets"
@@ -260,6 +267,9 @@ def _deployment_fixture(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
         "  *'src.cli.preflight'*) [ \"${DOCKER_FAIL:-}\" = preflight ] && exit 31 ;;\n"
         "  *'audio_analysis --check'*) [ \"${DOCKER_FAIL:-}\" = analyzer ] && exit 33 ;;\n"
         "  *'migrations'*) [ \"${DOCKER_FAIL:-}\" = migrations ] && exit 32 ;;\n"
+        "  *'printenv POSTGRES_DB'*) echo apex ;;\n"
+        "  *'exec psql'*) [ \"${DOCKER_FAIL:-}\" = psql ] && exit 34; cat >/dev/null; "
+        "printf '%s\\n' \"${DATABASE_IN_USE:-t}\" ;;\n"
         '  *\'exec -T api curl\'*) printf \'{"build_sha":"%s"}\\n\' "${READY_BUILD_SHA}" ;;\n'
         "esac\n"
         "exit 0\n",
@@ -311,6 +321,7 @@ def test_deploy_orders_preflight_migrations_start_and_readiness(tmp_path: Path) 
         "src.cli.preflight",
         "config --services",
         "up -d --wait postgres redis",
+        "backup.sh",
         "run --rm migrations",
         "up -d --wait --remove-orphans",
         "exec -T api curl",
@@ -376,6 +387,99 @@ def test_deploy_failure_does_not_replace_api(tmp_path: Path, failure: str) -> No
         assert not any("run --rm migrations" in call for call in calls)
     else:
         assert any("up -d --wait postgres redis" in call for call in calls)
+
+
+def test_deploy_without_a_backup_migrates_nothing(tmp_path: Path) -> None:
+    script, _state, env = _deployment_fixture(tmp_path)
+    env["BACKUP_STATUS"] = "1"
+
+    result = _run_deploy(script, env)
+
+    assert result.returncode != 0
+    assert "backup failed: nothing was migrated" in result.stderr
+    assert not any("run --rm migrations" in call for call in _docker_calls(env))
+
+
+def test_deploy_skips_the_backup_of_a_database_nobody_uses(tmp_path: Path) -> None:
+    script, _state, env = _deployment_fixture(tmp_path)
+    env["DATABASE_IN_USE"] = "f"
+
+    result = _run_deploy(script, env)
+
+    assert result.returncode == 0, result.stderr
+    calls = _docker_calls(env)
+    assert "backup.sh" not in calls
+    assert any("run --rm migrations" in call for call in calls)
+
+
+def test_deploy_stops_when_it_cannot_tell_whether_the_database_is_in_use(tmp_path: Path) -> None:
+    script, _state, env = _deployment_fixture(tmp_path)
+    env["DOCKER_FAIL"] = "psql"
+
+    result = _run_deploy(script, env)
+
+    assert result.returncode != 0
+    assert "cannot tell whether the database is in use" in result.stderr
+    assert not any("run --rm migrations" in call for call in _docker_calls(env))
+
+
+def test_check_secrets_accepts_the_backup_keys_only_in_production(tmp_path: Path) -> None:
+    keys = (
+        "BACKUP_R2_ACCESS_KEY_ID",
+        "BACKUP_R2_SECRET_ACCESS_KEY",
+        "BACKUP_HEARTBEAT_URL",
+        "RESTORE_TEST_HEARTBEAT_URL",
+    )
+    script, _state, env = _deployment_fixture(tmp_path)
+    environments = Path(env["APEX_SECRETS_DIR"]) / "environments"
+    text = "".join(f"{key}: ENC[test-ciphertext]\n" for key in keys)
+    with (environments / "prod" / "apex.enc.yaml").open("a", encoding="utf-8") as document:
+        document.write(text)
+    (environments / "dev").mkdir()
+    (environments / "dev" / "apex.enc.yaml").write_text(text, encoding="utf-8")
+    check = script.parent / "check-secrets.sh"
+
+    prod = _run(check, "prod", env=env)
+    dev = _run(check, "dev", env=env)
+
+    assert prod.returncode == 0, prod.stderr
+    assert dev.returncode != 0
+    assert all(key in dev.stderr for key in keys)
+
+
+def test_restore_refuses_exactly_what_the_erasure_worker_cannot_repair() -> None:
+    """A backup older than the erasure delay brings back accounts that nothing would erase."""
+    source = (_DEPLOY / "restore.sh").read_text(encoding="utf-8")
+    days = re.search(r"-le \$\(\((\d+) \* 86400\)\)", source)
+
+    assert days is not None
+    assert int(days[1]) == Settings.model_fields["account_erasure_delay_days"].default
+
+
+def test_restore_revokes_access_tokens_the_way_the_api_reads_them() -> None:
+    """The script writes the API's Redis keys itself. End to end: tests/deploy/backup_restore.sh."""
+    user_id = UUID("0194F3A2-7C1B-7D7E-8F00-00000000000A")
+    lua = (_DEPLOY / "revoke-sessions.lua").read_text(encoding="utf-8")
+    source = (_DEPLOY / "restore.sh").read_text(encoding="utf-8")
+    prefix = re.search(r"'SET', '([^']+)' \.\. id, now, 'EX'", lua)
+    seconds = re.search(r"^REVOCATION_SECONDS=(\d+)$", source, re.MULTILINE)
+
+    assert prefix is not None
+    assert seconds is not None
+    # PostgreSQL prints a UUID like Python does: lower case, with dashes.
+    assert prefix[1] + str(user_id) == _epoch_key(user_id)
+    settings = Settings.model_construct()
+    assert int(seconds[1]) == settings.max_revocation_epoch_ttl_seconds
+
+
+@pytest.mark.parametrize("unit", ["apex-backup", "apex-restore-test"])
+def test_systemd_units_run_a_script_that_exists(unit: str) -> None:
+    service = (_DEPLOY / "systemd" / f"{unit}.service").read_text(encoding="utf-8")
+    command = re.search(r"^ExecStart=/opt/apex/(\S+)", service, re.MULTILINE)
+
+    assert command is not None
+    assert os.access(_ROOT / command[1], os.X_OK)
+    assert "Persistent=true" in (_DEPLOY / "systemd" / f"{unit}.timer").read_text(encoding="utf-8")
 
 
 def test_deploy_refuses_commit_that_is_not_on_master(tmp_path: Path) -> None:

@@ -1,0 +1,11 @@
+[Unit]
+Description=Back up the Apex production database
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/apex/deploy/backup.sh
+# It may wait 15 minutes for a deploy to finish.
+TimeoutStartSec=45min
+Nice=10

@@ -1,0 +1,10 @@
+[Unit]
+Description=Restore the newest Apex backup into a throwaway container
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/apex/deploy/restore.sh test
+TimeoutStartSec=45min
+Nice=10

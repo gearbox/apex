@@ -13,7 +13,7 @@ die() { log "ERROR: $*" >&2; exit 1; }
 
 main() {
   local requested=${1:?usage: deploy.sh <commit-sha>}
-  local root secrets_dir state_dir sha secrets_rev deployed
+  local root secrets_dir state_dir sha secrets_rev deployed in_use
   root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
   secrets_dir=${APEX_SECRETS_DIR:-$root/../apex-secrets}
   state_dir=${APEX_STATE_DIR:-/var/lib/apex}
@@ -48,8 +48,21 @@ main() {
       python -m src.workers.audio_analysis --check || die "analyzer check failed"
   fi
 
-  log "migrating"
   "${compose[@]}" up -d --wait postgres redis
+  # shellcheck source=deploy/backup-lib.sh
+  . "$root/deploy/backup-lib.sh"
+  in_use=$(database_in_use) || die "cannot tell whether the database is in use"
+  if [ "$in_use" = t ]; then
+    log "backing up"
+    "$root/deploy/backup.sh" || die "backup failed: nothing was migrated"
+  else
+    log "no backup: nobody has registered in this database"
+  fi
+  # Until the deploy ends: a dump holds locks that a migration would wait for.
+  exec 8>"$state_dir/backup.lock"
+  flock -w 900 8 || die "a backup is still running"
+
+  log "migrating"
   "${compose[@]}" run --rm migrations
 
   log "starting"
