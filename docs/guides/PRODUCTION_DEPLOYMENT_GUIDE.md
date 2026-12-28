@@ -321,8 +321,13 @@ journalctl -u apex-backup.service -n 50 --no-pager
 
 ### Restore
 
-`load` changes nothing live. `switch` stops the API, ends all sessions and swaps the names of the two
-databases. The old one stays as `apex_before_<time>`.
+`load` changes nothing live. If it fails, it removes what it had loaded. `switch` stops the API, signs
+everyone out and swaps the names of the two databases. The old one stays as `apex_before_<time>`.
+
+Signing out covers refresh tokens, access tokens, the cookie that opens images and audio, connected AI
+assistants, push notifications and unused email links. Access tokens and the cookie are ended in Redis,
+so `switch` needs Redis and stops if it can't reach it. Nothing is renamed then: start Redis and run
+`switch` again.
 
 ```bash
 sudo /opt/apex/deploy/restore.sh list
@@ -348,15 +353,26 @@ Afterwards:
      "UPDATE users SET is_active = false, closed_at = '<closed_at>' WHERE id = '<id>'"
    ```
 
-2. **Erased accounts.** The erasure worker erases them again within the hour, because they were closed
+2. **Passwords and staff roles.** A change made after the backup is undone: an old password works again,
+   and so does a role you took away. Compare the two databases:
+
+   ```bash
+   access() { sudo docker exec apex-postgres psql -U apex -d "$1" -Atc \
+     "SELECT id, role, md5(password_hash) FROM users UNION ALL
+      SELECT user_id, permission, product_id FROM admin_permissions ORDER BY 1, 2, 3"; }
+   diff <(access apex_before_<time>) <(access apex)
+   ```
+
+   Correct roles with `python -m src.cli.manage_admin`. Ask the users with another password to reset it.
+3. **Erased accounts.** The erasure worker erases them again within the hour, because they were closed
    at least 14 days before. That is only true for a backup up to 14 days old, so `load` refuses an older
    one. If you have no other, use `APEX_RESTORE_OLD=yes`. Then every account that exists in the restored
    database and not in the old one was erased: set `is_active = false` and `closed_at` 15 days back for
    each of them **before** you start the API.
-3. **GPU sessions.** Compare the Vast.ai console with the admin panel. Destroy an instance that the
+4. **GPU sessions.** Compare the Vast.ai console with the admin panel. Destroy an instance that the
    database doesn't know: it costs money.
-4. Files that were deleted after the backup are gone, although their rows are back.
-5. Drop the old database once all is well, and within 14 days: it holds personal data, and nothing
+5. Files that were deleted after the backup are gone, although their rows are back.
+6. Drop the old database once all is well, and within 14 days: it holds personal data, and nothing
    erases accounts in it.
 
    ```bash

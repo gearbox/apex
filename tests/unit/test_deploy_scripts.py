@@ -10,9 +10,11 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 
+from src.api.services.token_revocation import _epoch_key
 from src.cli.preflight import check
 from src.core.config import Settings
 from src.core.enums import Product
@@ -452,6 +454,22 @@ def test_restore_refuses_exactly_what_the_erasure_worker_cannot_repair() -> None
 
     assert days is not None
     assert int(days[1]) == Settings.model_fields["account_erasure_delay_days"].default
+
+
+def test_restore_revokes_access_tokens_the_way_the_api_reads_them() -> None:
+    """The script writes the API's Redis keys itself. End to end: tests/deploy/backup_restore.sh."""
+    user_id = UUID("0194F3A2-7C1B-7D7E-8F00-00000000000A")
+    lua = (_DEPLOY / "revoke-sessions.lua").read_text(encoding="utf-8")
+    source = (_DEPLOY / "restore.sh").read_text(encoding="utf-8")
+    prefix = re.search(r"'SET', '([^']+)' \.\. id, now, 'EX'", lua)
+    seconds = re.search(r"^REVOCATION_SECONDS=(\d+)$", source, re.MULTILINE)
+
+    assert prefix is not None
+    assert seconds is not None
+    # PostgreSQL prints a UUID like Python does: lower case, with dashes.
+    assert prefix[1] + str(user_id) == _epoch_key(user_id)
+    settings = Settings.model_construct()
+    assert int(seconds[1]) == settings.max_revocation_epoch_ttl_seconds
 
 
 @pytest.mark.parametrize("unit", ["apex-backup", "apex-restore-test"])

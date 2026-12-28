@@ -12,7 +12,7 @@ die() { log "ERROR: $*" >&2; exit 1; }
 
 workdir=""
 finished=no
-# shellcheck disable=SC2329  # called by the EXIT trap
+# shellcheck disable=SC2317,SC2329  # called by the EXIT trap; the code depends on the version
 finish() {
   local status=$?
   # When a signal ends the script, $? can be 0. systemd ends it that way after a timeout.

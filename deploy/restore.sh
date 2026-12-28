@@ -12,17 +12,26 @@ set -euo pipefail
 log() { printf '%s restore: %s\n' "$(date -u +%FT%TZ)" "$*"; }
 die() { log "ERROR: $*" >&2; exit 1; }
 
+REDIS_CONTAINER=apex-redis
 RESTORED=apex_restored
+# A database gets the name above only once it is complete, so `switch` can't meet half of one.
+LOADING=apex_loading
+# Settings.max_revocation_epoch_ttl_seconds: the longest that an access token or content cookie may live.
+REVOCATION_SECONDS=604800
 TEST_CONTAINER=apex-restore-test
 workdir=""
 heartbeat=""
+loading=no
 finished=no
-# shellcheck disable=SC2329  # called by the EXIT trap
+# shellcheck disable=SC2317,SC2329  # called by the EXIT trap; the code depends on the version
 finish() {
   local status=$?
   # When a signal ends the script, $? can be 0. systemd ends it that way after a timeout.
   [ "$finished" = yes ] || [ "$status" -ne 0 ] || status=1
   [ -z "$workdir" ] || rm -rf "$workdir"
+  if [ "$loading" = yes ]; then
+    drop_loading || log "WARNING: $LOADING is still there and holds personal data: drop it"
+  fi
   if [ -n "$heartbeat" ]; then
     docker rm -fv "$TEST_CONTAINER" >/dev/null 2>&1 || true
     report "$heartbeat" "$status"
@@ -35,6 +44,13 @@ age_of() {
   local taken
   taken=$(date -u -d "${BASH_REMATCH[1]} ${BASH_REMATCH[2]}:${BASH_REMATCH[3]}:${BASH_REMATCH[4]}" +%s)
   echo $(($(date +%s) - taken))
+}
+
+drop_loading() {
+  psql_in "$DB_CONTAINER" postgres <<SQL
+SET client_min_messages = warning;
+DROP DATABASE IF EXISTS $LOADING WITH (FORCE);
+SQL
 }
 
 # restore_into <name> <container> <database>
@@ -99,13 +115,35 @@ load() {
     die "$name is older than 14 days and would bring back erased accounts: read 'Restore' in the production guide"
   exists=$(psql_in "$DB_CONTAINER" postgres <<<"SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = '$RESTORED')")
   [ "$exists" = f ] || die "$RESTORED already exists: drop it first"
-  psql_in "$DB_CONTAINER" postgres <<<"CREATE DATABASE $RESTORED TEMPLATE template0"
-  restore_into "$name" "$DB_CONTAINER" "$RESTORED"
+  loading=yes
+  drop_loading
+  psql_in "$DB_CONTAINER" postgres <<<"CREATE DATABASE $LOADING TEMPLATE template0"
+  restore_into "$name" "$DB_CONTAINER" "$LOADING"
+  psql_in "$DB_CONTAINER" postgres <<<"ALTER DATABASE $LOADING RENAME TO $RESTORED"
+  loading=no
   log "$name is in $RESTORED. Nothing live has changed. Next: restore.sh switch"
+}
+
+# End every access token and content cookie issued so far, in Redis. The API must be stopped, or it
+# would go on issuing them. Includes people who registered after the backup, if the live database can
+# still be read: their tokens would otherwise lead to errors instead of the sign-in page.
+revoke_access_tokens() { # <live database>
+  local ids users revoked
+  ids=$({
+    psql_in "$DB_CONTAINER" "$1" <<<"SELECT id FROM public.users" ||
+      log "WARNING: cannot read the users of $1" >&2
+    psql_in "$DB_CONTAINER" "$RESTORED" <<<"SELECT id FROM public.users"
+  } | sort -u) || die "cannot read the users of $RESTORED"
+  users=$(wc -l <<<"$ids")
+  revoked=$(REDISCLI_AUTH=$REDIS_PASSWORD docker exec -i -e REDISCLI_AUTH "$REDIS_CONTAINER" \
+    redis-cli -e -x EVAL "$(cat "$root/deploy/revoke-sessions.lua")" 0 "$REVOCATION_SECONDS" <<<"$ids") ||
+    die "cannot revoke the access tokens in Redis: $revoked"
+  [ "$revoked" = "$users" ] || die "cannot revoke the access tokens: $revoked of $users users"
 }
 
 switch() {
   local live old container
+  : "${REDIS_PASSWORD:?not in the secrets document}"
   exec 9>"$state_dir/deploy.lock"
   flock -n 9 || die "a deploy is running"
   exec 8>"$state_dir/backup.lock"
@@ -118,6 +156,7 @@ switch() {
   for container in apex-api apex-audio-analyzer; do
     if docker inspect "$container" >/dev/null 2>&1; then docker stop "$container" >/dev/null; fi
   done
+  revoke_access_tokens "$live"
   psql_in "$DB_CONTAINER" postgres <<SQL
 BEGIN;
 ALTER DATABASE "$live" RENAME TO "$old";

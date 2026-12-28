@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Backup and restore, end to end: real PostgreSQL, age and rclone, and the real API image.
+# Backup and restore, end to end: real PostgreSQL, Redis, age and rclone, and the real API image.
 #
 #   API_IMAGE=apex-api:ci tests/deploy/backup_restore.sh
 #
@@ -10,10 +10,11 @@ set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 api_image=${API_IMAGE:?the API image to test with}
 postgres_image=${POSTGRES_IMAGE:-postgres:16-alpine}
+redis_image=${REDIS_IMAGE:-redis:7-alpine}
 backup="$root/deploy/backup.sh"
 restore="$root/deploy/restore.sh"
 
-for name in apex-postgres apex-api; do
+for name in apex-postgres apex-redis apex-api; do
   if docker inspect "$name" >/dev/null 2>&1; then
     echo "a container named $name exists: not a test machine" >&2
     exit 1
@@ -22,10 +23,10 @@ done
 
 work=$(mktemp -d)
 listener=""
-# shellcheck disable=SC2317  # called by the EXIT trap
+# shellcheck disable=SC2317,SC2329  # called by the EXIT trap
 cleanup() {
   [ -z "$listener" ] || kill "$listener" 2>/dev/null || true
-  docker rm -fv apex-api apex-postgres apex-restore-test >/dev/null 2>&1 || true
+  docker rm -fv apex-api apex-postgres apex-redis apex-restore-test >/dev/null 2>&1 || true
   docker network rm apex-backup-test >/dev/null 2>&1 || true
   rm -rf "$work"
 }
@@ -41,6 +42,13 @@ refused() { # refused <message> <command...>
   grep -qF "$message" <<<"$output" || fail "expected '$message', got: $output"
 }
 sql() { docker exec -i apex-postgres psql -X -qAt -v ON_ERROR_STOP=1 -U apex -d "${1:-apex}"; }
+probe() { # the token check of the running release, against the real Redis
+  docker run --rm -i --network apex-backup-test -e REDIS_URL=redis://:test@apex-redis:6379/0 \
+    -e JWT_SECRET_KEY=backup-restore-test-secret-32-bytes -e PYTHONPATH=/app \
+    -v "$root/tests/deploy/token_probe.py:/tmp/token_probe.py:ro" \
+    "$api_image" python /tmp/token_probe.py "$@"
+}
+database_exists() { sql postgres <<<"SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = '$1')"; }
 heartbeats() { tr '\n' ' ' <"$work/heartbeats"; : >"$work/heartbeats"; }
 files() { find "$work/r2/apex-test-backups" -type f | wc -l | tr -d ' '; }
 
@@ -78,6 +86,7 @@ export NO_PROXY=127.0.0.1 no_proxy=127.0.0.1
 export APEX_BACKUP_SECRETS=loaded APEX_SECRETS_DIR="$work/secrets" APEX_STATE_DIR="$work/state"
 export SOPS_AGE_KEY_FILE="$work/apex-prod.txt"
 export BACKUP_HEARTBEAT_URL="$url/backup" RESTORE_TEST_HEARTBEAT_URL="$url/restore"
+export REDIS_PASSWORD=test
 export RCLONE_CONFIG_BACKUPS_TYPE=alias RCLONE_CONFIG_BACKUPS_REMOTE="$work/r2"
 
 # --- the stack
@@ -85,6 +94,8 @@ docker network create apex-backup-test >/dev/null
 docker run -d --name apex-postgres --network apex-backup-test \
   -e POSTGRES_USER=apex -e POSTGRES_PASSWORD=test -e POSTGRES_DB=apex \
   -v "$root/scripts/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro" "$postgres_image" >/dev/null
+docker run -d --name apex-redis --network apex-backup-test "$redis_image" \
+  redis-server --requirepass test >/dev/null
 for _ in $(seq 60); do
   if docker exec apex-postgres pg_isready -q -h 127.0.0.1; then break; fi
   sleep 1
@@ -111,6 +122,17 @@ SELECT gen_random_uuid(), id, 'signup_bonus', 300, 300, 'synthara' FROM token_ac
 INSERT INTO refresh_tokens (id, user_id, token_hash, family_id, product_id, expires_at)
 SELECT gen_random_uuid(), id, md5(id::text), gen_random_uuid(), 'synthara', now() + interval '7 days'
 FROM users WHERE role = 'user';
+INSERT INTO push_subscriptions (id, user_id, product_id, endpoint, p256dh, auth)
+SELECT gen_random_uuid(), id, 'synthara', 'https://push.invalid/' || id, 'k', 'a'
+FROM users WHERE role = 'user';
+INSERT INTO mcp_oauth_clients (id, product_id, client_id, redirect_uris)
+VALUES (gen_random_uuid(), 'synthara', 'test', '{https://client.invalid}');
+INSERT INTO mcp_oauth_grants (id, product_id, user_id, client_pk, scope, resource, refresh_expires_at)
+SELECT gen_random_uuid(), 'synthara', u.id, c.id, 'studio:read', 'https://api.invalid', now() + interval '9 days'
+FROM users u, mcp_oauth_clients c WHERE u.role = 'user';
+INSERT INTO mcp_oauth_tokens (id, product_id, grant_id, kind, token_hash, expires_at)
+SELECT gen_random_uuid(), 'synthara', id, 'refresh', md5(id::text) || md5(id::text), now() + interval '9 days'
+FROM mcp_oauth_grants;
 SQL
 "$backup"
 equal "heartbeats" "$(heartbeats)" "/backup/0 "
@@ -151,7 +173,27 @@ sql <<<"UPDATE users SET display_name = 'LOST' WHERE role = 'user'"
 equal "live rows" "$(sql <<<"SELECT count(*) FROM users WHERE display_name = 'LOST'")" 500
 refused "already exists" "$restore" load "$newest"
 
+step "C17 a load that fails leaves nothing to switch to"
+sql postgres <<<"DROP DATABASE apex_restored"
+printf 'damaged!' | dd of="$work/r2/apex-test-backups/$newest" bs=1 seek=$((size - 1000)) conv=notrunc 2>/dev/null
+refused "failed to decrypt and authenticate" "$restore" load "$newest"
+equal "restored database exists" "$(database_exists apex_restored)" f
+equal "partial database exists" "$(database_exists apex_loading)" f
+cp "$work/good" "$work/r2/apex-test-backups/$newest"
+"$restore" load "$newest"
+
 step "C8 the switch is all or nothing, then live"
+sql <<<"INSERT INTO users (id, email, product_id) VALUES (gen_random_uuid(), 'late@example.invalid', 'synthara')"
+# Somebody from the backup, and somebody who registered after it.
+mapfile -t people < <(sql <<<"(SELECT id FROM users WHERE email = 'user1@example.invalid')
+  UNION ALL (SELECT id FROM users WHERE email = 'late@example.invalid')")
+probe mint "${people[@]}" >"$work/tokens"
+equal "tokens accepted before the switch" "$(probe check <"$work/tokens")" 4
+docker stop -t 0 apex-redis >/dev/null
+refused "cannot revoke the access tokens" "$restore" switch
+equal "databases without Redis" "$(database_exists apex)$(database_exists apex_restored)" tt
+docker start apex-redis >/dev/null
+docker start apex-api >/dev/null
 docker stop -t 0 apex-api >/dev/null
 docker exec apex-postgres psql -U apex -d apex -c 'SELECT pg_sleep(12)' >/dev/null &
 sleep 1
@@ -163,7 +205,12 @@ docker start apex-api >/dev/null
 equal "API running" "$(docker inspect --format '{{.State.Running}}' apex-api)" false
 equal "restored rows" "$(sql <<<"SELECT count(*) FROM users WHERE display_name LIKE 'PLAINTEXT-MARKER%'")" 500
 equal "ledger" "$(sql <<<"SELECT sum(amount) FROM token_transactions")" 150000
-equal "sessions" "$(sql <<<"SELECT count(*) FROM refresh_tokens")" 0
+for table in refresh_tokens mcp_oauth_tokens mcp_oauth_grants push_subscriptions; do
+  equal "rows in $table" "$(sql <<<"SELECT count(*) FROM $table")" 0
+done
+equal "old access tokens and content cookies accepted" "$(probe check <"$work/tokens")" 0
+sleep 1
+equal "new tokens accepted" "$(probe mint "${people[0]}" | probe check)" 2
 equal "old database kept" "$(sql postgres <<<"SELECT count(*) FROM pg_database WHERE datname LIKE 'apex_before_%'")" 1
 refused "token_transactions rows are immutable" docker exec apex-postgres \
   psql -v ON_ERROR_STOP=1 -U apex -d apex -c 'UPDATE token_transactions SET amount = 1'
