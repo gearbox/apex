@@ -110,6 +110,9 @@ production credentials; do not copy credentials from development or staging.
 |---|---|
 | `POSTGRES_PASSWORD`, `REDIS_PASSWORD`, `JWT_SECRET_KEY`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `VAPID_PRIVATE_KEY`, `CLOUDFLARE_TUNNEL_TOKEN` | `XAI_API_KEY`, `MODEL_STUDIO_API_KEY`, `RESEND_API_KEY`, `TELEGRAM_BOT_TOKEN` (a different bot from staging), `SUNO_CLIENT_SECRET`, `EXTERNAL_TOKEN_KEYS`, `GOOGLE_OAUTH_CLIENT_SECRET_*`, `VASTAI_API_KEY`, `AISHA_CF_API_TOKEN`, `GITHUB_APP_PRIVATE_KEY_B64`, `HF_TOKEN`, `CIVITAI_API_TOKEN`, `NOWPAYMENTS_*_VEX` |
 
+`TELEGRAM_BOT_TOKEN` alone sends no alerts: an admin must also link a chat and choose them. Follow
+[TELEGRAM_OPS_SETUP_GUIDE.md](TELEGRAM_OPS_SETUP_GUIDE.md) after the first deploy.
+
 Generate the database passwords with `openssl rand -hex 32`. These values are embedded in
 connection URLs, so do not use `@`, `/`, `#` or `%` in them.
 
